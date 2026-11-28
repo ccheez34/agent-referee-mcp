@@ -1,0 +1,70 @@
+// review-5 in the MCP: the route, the paid-only and panel guards before anything is sent, and the receipt check
+// (the client's review-5 checks) on a vector from the server's own code (5.0's review5-vectors.json, f1e49a462ce2).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildTools, loadConfig } from "../src/server.mjs";
+import { PRICES } from "../src/tools.mjs";
+
+const V = JSON.parse(readFileSync(new URL("./review5-vectors.json", import.meta.url), "utf8"));
+const TEST_TOKEN = "test-token-not-a-secret-".padEnd(40, "x");
+const ok = V.cases.find((c) => c.id === "valid-pass");
+
+function setup({ teamOn = true, reply } = {}) {
+  const sent = [];
+  const baseFetch = async (input, init = {}) => {
+    const url = typeof input === "string" ? input : input.url;
+    sent.push({ url, method: init.method, member: new Headers(init.headers).get("x-team-member"), body: init.body ? JSON.parse(init.body) : null });
+    const r = reply ? reply(url) : { result: ok.receipt.payload.result, receipt: ok.receipt };
+    return new Response(JSON.stringify(r), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const env = { AGENT_REFEREE_PUBLIC_KEYS: V.public_key, AGENT_REFEREE_DATA_DIR: mkdtempSync(join(tmpdir(), "ar5-")), AGENT_REFEREE_SAVE_RECEIPTS: "false" };
+  if (teamOn) Object.assign(env, { AGENT_REFEREE_TEAM_MEMBER: "core-test", AGENT_REFEREE_TEAM_TOKEN: TEST_TOKEN });
+  const tools = buildTools(loadConfig(env), { baseFetch });
+  const t = tools.find((x) => x.name === "sealed_review");
+  return { sent, call: (args) => t.handler(args, { progress: () => {} }), schema: t.inputSchema };
+}
+const base = { task: ok.given.task, output: ok.given.output, tier: "review-5" };
+
+test("schema and price list name review-5", () => {
+  const { schema } = setup();
+  assert.ok(schema.properties.tier.enum.includes("review-5"));
+  assert.equal(PRICES["review-5"], 1_000_000);
+});
+
+test("a team review-5 posts to /team/review-5 and the receipt's review-5 checks pass", async () => {
+  const { sent, call } = setup();
+  const r = await call(base);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].url.endsWith("/team/review-5"), sent[0].url);
+  assert.equal(sent[0].member, "core-test");
+  const find = (x) => { if (x && typeof x === "object") { if (Array.isArray(x.problems)) return x.problems; for (const v of Object.values(x)) { const f = find(v); if (f) return f; } } return null; };
+  // The vector is wallet-funded, so the one problem expected is the team-funding one: every review-5 check passed.
+  assert.deepEqual(find(r), ['A team-allowance receipt should say "funding": "team" and name no payer.']);
+  assert.match(JSON.stringify(r), /Verdict: pass \(4 pass, 1 needs_changes\)/);
+});
+
+test("free, no wallet or team, and bad panels are refused with nothing sent", async () => {
+  const five = ok.receipt.payload.reviewers.models;
+  const cases = [
+    [{ ...base, free: true }, true, /no free allowance/],
+    [base, false, /paid only/],
+    [{ ...base, panel: five.slice(0, 4) }, true, /5 model ids/],
+    [{ ...base, panel: [...five.slice(0, 4), "openai/gpt-6-luna"] }, true, /5 different AI companies/],
+    [{ ...base, tier: "review-3", panel: five }, true, /at most 3 model ids/],
+  ];
+  for (const [args, teamOn, msg] of cases) {
+    const { sent, call } = setup({ teamOn });
+    await assert.rejects(call(args), msg);
+    assert.equal(sent.length, 0, JSON.stringify(args.panel ?? args.free ?? "no-team"));
+  }
+});
+
+test("a flipped unanimous flag on the returned receipt is reported", async () => {
+  const bad = structuredClone(ok.receipt);
+  bad.payload.result.unanimous = !bad.payload.result.unanimous;
+  const { call } = setup({ reply: () => ({ result: bad.payload.result, receipt: bad }) });
+  assert.match(JSON.stringify(await call(base)), /unanimous flag/);
+});

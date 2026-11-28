@@ -8,8 +8,8 @@ import { createJudgeTool } from "./judge-tool.mjs";
 import { proofRequest, checkProof, checksLine, PROOF_FORMAT, NEVER_AN_APPROVAL } from "./proof.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
 
-/** What each paid call costs, in micro-USDC. Also the most a single request may pay, so a price change can never overcharge. */
-export const PRICES = { review: 50_000, "review-3": 200_000, "review-3x2": 600_000, "review-3x3": 700_000 };
+/** What each paid call costs, in micro-USDC. Also the most a single request may pay, so a price change can never overcharge. review-5's entry is that cap, $1.00 (the price planned after launch); it launches at $0.35. */
+export const PRICES = { review: 50_000, "review-3": 200_000, "review-5": 1_000_000, "review-3x2": 600_000, "review-3x3": 700_000 };
 /** Multi-part tiers: how many pieces each takes. Paid only; three reviewers from three companies read every piece. */
 export const MULTI_PIECES = { "review-3x2": 2, "review-3x3": 3 };
 const companyOf = (m) => (m.includes("/") ? m.split("/")[0] : m.startsWith("claude") ? "anthropic" : "other");
@@ -23,7 +23,23 @@ function multiPanelProblem(panel) {
   if (panel.every((x) => typeof x === "string")) return okSet(panel) ? null : err;
   return panel.length <= 5 && panel.every(okSet) ? null : err;
 }
-const reviewersLabel = (tier) => (tier === "review" ? "the reviewer" : "three reviewers");
+/** review-5 takes five reviewers from five AI companies: "rotate", one set of 5 model ids, or up to 5 such sets.
+ * Checked before any payment is set up. */
+function review5PanelProblem(panel) {
+  if (panel === undefined || panel === "rotate") return null;
+  const err = 'For review-5, panel must be "rotate", 5 model ids from 5 different AI companies, or up to 5 such sets.';
+  if (!Array.isArray(panel) || !panel.length) return err;
+  const okSet = (x) => Array.isArray(x) && x.length === 5 && x.every((m) => typeof m === "string" && m.length > 0 && m.length <= 80) && new Set(x).size === 5 && new Set(x.map(companyOf)).size === 5;
+  if (panel.every((x) => typeof x === "string")) return okSet(panel) ? null : err;
+  return panel.length <= 5 && panel.every(okSet) ? null : err;
+}
+/** review and review-3 take at most 3 model ids per set (the panel schema allows 5 for review-5). */
+function smallPanelProblem(panel) {
+  if (!Array.isArray(panel)) return null;
+  const sets = panel.every((x) => typeof x === "string") ? [panel] : panel;
+  return sets.some((x) => Array.isArray(x) && x.length > 3) ? "For review and review-3, a panel set has at most 3 model ids (5 are for review-5)." : null;
+}
+const reviewersLabel = (tier) => (tier === "review" ? "the reviewer" : tier === "review-5" ? "five reviewers" : "three reviewers");
 
 /** A fetch that adds the team allowance's headers, only on requests under `${serviceUrl}/team/`. The token is never
  * logged, returned or sent anywhere else, and team requests refuse redirects, so a 3xx can't carry it to another host
@@ -94,11 +110,11 @@ const modelId = { type: "string", minLength: 1, maxLength: 80 };
 const panelSchema = {
   anyOf: [
     { type: "string", enum: ["rotate"] },
-    { type: "array", items: modelId, minItems: 1, maxItems: 3, uniqueItems: true },
-    { type: "array", items: { type: "array", items: modelId, minItems: 1, maxItems: 3, uniqueItems: true }, minItems: 1, maxItems: 5 },
+    { type: "array", items: modelId, minItems: 1, maxItems: 5, uniqueItems: true },
+    { type: "array", items: { type: "array", items: modelId, minItems: 1, maxItems: 5, uniqueItems: true }, minItems: 1, maxItems: 5 },
   ],
   description:
-    'Optional choice of reviewers. "rotate" picks one model per AI company at random; a list of model ids (1 for review, 3 for review-3) uses exactly those; a list of up to 5 such lists has one drawn at random. Leave it out for the default reviewers. Every panel uses different AI companies. Models: GET https://agentreferee.ai/reviewers',
+    'Optional choice of reviewers. "rotate" picks one model per AI company at random; a list of model ids (1 for review, 3 for review-3, 5 for review-5) uses exactly those; a list of up to 5 such lists has one drawn at random. Leave it out for the default reviewers. Every panel uses different AI companies. Models: GET https://agentreferee.ai/reviewers',
 };
 
 const toFriendlySpec = ({ tier = "weighted", seats = ["alpha", "beta"], weights, title }) => {
@@ -325,7 +341,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         },
         description: "For review-3x2 (exactly 2 pieces) and review-3x3 (exactly 3), instead of output: the work in parts that belong together, e.g. code and its tests. Up to 36,000 characters in all. Every reviewer reads every piece. The receipt is tied to each piece's exact text, its name and the order.",
       },
-      tier: { type: "string", enum: ["review", "review-3", "review-3x2", "review-3x3"], description: "review: one reviewer (by default Claude Sonnet), $0.05. review-3: three reviewers from three AI companies (by default Claude Opus, GPT-6 Luna and Gemini 3.7 Flash), majority verdict, $0.20. review-3x2 / review-3x3: the work as 2 or 3 pieces (use pieces, not output), three reviewers from three companies each read every piece, $0.60 / $0.70, paid only (needs the owner's wallet or team allowance; no free allowance). Default review. The exact models are in the receipt and at GET https://agentreferee.ai/reviewers." },
+      tier: { type: "string", enum: ["review", "review-3", "review-5", "review-3x2", "review-3x3"], description: "review: one reviewer (by default Claude Sonnet), $0.05. review-3: three reviewers from three AI companies (by default Claude Opus, GPT-6 Luna and Gemini 3.7 Flash), majority verdict, $0.20. review-5: five reviewers from five AI companies, 3 of 5 decide (else split), $0.35 at launch (GET https://agentreferee.ai/reviewers has the current price), paid only (no free allowance); team allowance only until the service opens it to everyone. review-3x2 / review-3x3: the work as 2 or 3 pieces (use pieces, not output), three reviewers from three companies each read every piece, $0.60 / $0.70, paid only (needs the owner's wallet or team allowance; no free allowance). Default review. The exact models are in the receipt and at GET https://agentreferee.ai/reviewers." },
       title: titleSchema,
       criteria: {
         type: "array",
@@ -350,7 +366,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       free: {
         type: "boolean",
         description:
-          "Use one of today's free reviews instead of paying (each address gets 3 single-reviewer and 1 review-3 a day, inside a daily budget shared by everyone, so they can run out). With the owner's team allowance set up, reviews use it unless this is true. Otherwise, without a wallet, reviews are always free, and with one they are paid unless this is true. Not available for review-3x2 and review-3x3.",
+          "Use one of today's free reviews instead of paying (each address gets 3 single-reviewer and 1 review-3 a day, inside a daily budget shared by everyone, so they can run out). With the owner's team allowance set up, reviews use it unless this is true. Otherwise, without a wallet, reviews are always free, and with one they are paid unless this is true. Not available for review-5, review-3x2 and review-3x3.",
       },
     },
     additionalProperties: false,
@@ -553,6 +569,15 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     } else {
       if (args.pieces !== undefined) throw new ToolError(`pieces are for review-3x2 and review-3x3; ${tier} takes one output. Nothing was charged.`);
       if (typeof args.output !== "string" || !args.output.trim()) throw new ToolError("output is empty.");
+      if (tier === "review-5") {
+        if (args.free === true) throw new ToolError("review-5 is paid only: there's no free allowance for it. Use review or review-3 for a free review. Nothing was charged.");
+        if (!config.privateKey && !team) throw new ToolError(`review-5 is paid only (${usd(PRICES[tier])}), and no wallet or team allowance is set up for this server. For a free check, use review or review-3. Nothing was charged.`);
+        const pe = review5PanelProblem(args.panel);
+        if (pe) throw new ToolError(`${pe} Nothing was charged.`);
+      } else {
+        const pe = smallPanelProblem(args.panel);
+        if (pe) throw new ToolError(`${pe} Nothing was charged.`);
+      }
     }
     if (args.criteria && new Set(args.criteria.map((c) => c.name.trim())).size !== args.criteria.length) throw new ToolError("criteria names must be unique.");
     if (args.criteria?.some((c) => !c.name.trim() || /[\n\r]/.test(c.name))) throw new ToolError("Each criteria name must be text on one line. Nothing was charged.");
@@ -934,7 +959,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       name: "sealed_review",
       title: "Sealed review of your own output (free daily allowance, then paid)",
       description:
-        "FREE OR PAID. Free: each address gets 3 single-reviewer reviews and 1 review-3 a day, inside a daily budget shared by everyone (used whenever no wallet is set up, or with free: true). Paid: $0.05, or $0.20 for review-3, in USDC on Base from the wallet the owner configured; charged only if the review completes, and capped per day by the owner. Multi-part (paid only, $0.60 for review-3x2, $0.70 for review-3x3): send the work as 2 or 3 pieces instead of one output, and three reviewers from three companies each read every piece. Team allowance: when the owner has set one up (AGENT_REFEREE_TEAM_MEMBER), reviews are paid from it instead of the wallet, at the same prices; check what's left with team_allowance. Independent AI reviewers check one agent's output against the task it was given and return a verdict (pass, needs_changes, fail, cannot_assess; review-3 can also be split), the problems found, and a signed receipt the agent can hand to whoever receives the work. Use it when someone else needs to trust the check, not for routine self-checks. The task and output are sent to the AI companies running the reviewers: leave out secrets and personal data. Can take a few minutes: the call waits up to wait_seconds (default 45), then returns status \"running\" and a job_id while the review carries on; get it with review_result. The receipt is saved to disk automatically either way. " + SCOPE_NOTE,
+        "FREE OR PAID. Free: each address gets 3 single-reviewer reviews and 1 review-3 a day, inside a daily budget shared by everyone (used whenever no wallet is set up, or with free: true). Paid: $0.05, or $0.20 for review-3, or $0.35 at launch for review-5 (five reviewers from five companies, paid only, team allowance only until the service opens it), in USDC on Base from the wallet the owner configured; charged only if the review completes, and capped per day by the owner. Multi-part (paid only, $0.60 for review-3x2, $0.70 for review-3x3): send the work as 2 or 3 pieces instead of one output, and three reviewers from three companies each read every piece. Team allowance: when the owner has set one up (AGENT_REFEREE_TEAM_MEMBER), reviews are paid from it instead of the wallet, at the same prices; check what's left with team_allowance. Independent AI reviewers check one agent's output against the task it was given and return a verdict (pass, needs_changes, fail, cannot_assess; review-3 can also be split), the problems found, and a signed receipt the agent can hand to whoever receives the work. Use it when someone else needs to trust the check, not for routine self-checks. The task and output are sent to the AI companies running the reviewers: leave out secrets and personal data. Can take a few minutes: the call waits up to wait_seconds (default 45), then returns status \"running\" and a job_id while the review carries on; get it with review_result. The receipt is saved to disk automatically either way. " + SCOPE_NOTE,
       inputSchema: reviewSchema,
       annotations: { title: "Sealed review", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       handler: sealedReview,
