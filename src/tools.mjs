@@ -413,7 +413,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       progress(`Sending to ${reviewersLabel(tier)} (team allowance, member ${team.member})…`);
       r = await ref._call("POST", `/team/${tier}`, body);
     } catch (e) {
-      throw new ToolError(explainTeam(e, { review: true }));
+      // A team call that failed (502) may still carry each reviewer call's record (model, try, ms, outcome, tokens).
+      const calls = Array.isArray(e?.body?.calls) ? e.body.calls : null;
+      throw new ToolError(explainTeam(e, { review: true }), calls ? { calls } : undefined);
     }
     if (!r?.result || !r?.receipt) throw new ToolError("The service answered, but its review couldn't be read, so there's no receipt to show. It may have been counted against the team allowance: check with team_allowance.");
     let check;
@@ -671,6 +673,11 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     } catch (e) {
       saveProblem = `Couldn't save the receipt to disk (${String(e?.message ?? e).slice(0, 200)}). Save the receipt from this response yourself: the service keeps no copy.`;
     }
+    // Each reviewer call's record (model, try, ms, outcome, tokens), which the service sends to team and operator
+    // callers only, never in the receipt: passed on, and saved beside the receipt as calls-<review id>.json.
+    const calls = Array.isArray(r.calls) ? r.calls : null;
+    let callsFile = null;
+    if (calls) callsFile = await receipts.save("calls", r.review_id, { summary: `reviewer calls of review ${r.review_id} (${tier})`, review_id: r.review_id, tier, calls }).catch(() => null);
     // A free review never touches the local spending cap, so it doesn't report it either.
     const today = paid ? await budget.status().catch(() => null) : null;
 
@@ -686,6 +693,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       check: r.check,
       receipt: r.receipt,
       receipt_file: receiptFile,
+      ...(calls ? { calls, calls_file: callsFile } : {}),
       ...(saveProblem ? { save_problem: saveProblem } : {}),
       ...(warnings.length ? { warnings } : {}),
       ...(viaTeam
