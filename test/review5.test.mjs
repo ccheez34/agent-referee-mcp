@@ -12,7 +12,7 @@ const V = JSON.parse(readFileSync(new URL("./review5-vectors.json", import.meta.
 const TEST_TOKEN = "test-token-not-a-secret-".padEnd(40, "x");
 const ok = V.cases.find((c) => c.id === "valid-pass");
 
-function setup({ teamOn = true, reply } = {}) {
+function setup({ teamOn = true, wallet = false, reply } = {}) {
   const sent = [];
   const baseFetch = async (input, init = {}) => {
     const url = typeof input === "string" ? input : input.url;
@@ -21,6 +21,7 @@ function setup({ teamOn = true, reply } = {}) {
     return new Response(JSON.stringify(r), { status: 200, headers: { "content-type": "application/json" } });
   };
   const env = { AGENT_REFEREE_PUBLIC_KEYS: V.public_key, AGENT_REFEREE_DATA_DIR: mkdtempSync(join(tmpdir(), "ar5-")), AGENT_REFEREE_SAVE_RECEIPTS: "false" };
+  if (wallet) env.AGENT_REFEREE_PRIVATE_KEY = "0x" + "1".repeat(64); // a test value, never a real key
   if (teamOn) Object.assign(env, { AGENT_REFEREE_TEAM_MEMBER: "core-test", AGENT_REFEREE_TEAM_TOKEN: TEST_TOKEN });
   const tools = buildTools(loadConfig(env), { baseFetch });
   const t = tools.find((x) => x.name === "sealed_review");
@@ -31,7 +32,7 @@ const base = { task: ok.given.task, output: ok.given.output, tier: "review-5" };
 test("schema and price list name review-5", () => {
   const { schema } = setup();
   assert.ok(schema.properties.tier.enum.includes("review-5"));
-  assert.equal(PRICES["review-5"], 1_000_000);
+  assert.equal(PRICES["review-5"], 350_000);
 });
 
 test("a team review-5 posts to /team/review-5 and the receipt's review-5 checks pass", async () => {
@@ -46,17 +47,18 @@ test("a team review-5 posts to /team/review-5 and the receipt's review-5 checks 
   assert.match(JSON.stringify(r), /Verdict: pass \(4 pass, 1 needs_changes\)/);
 });
 
-test("free, no wallet or team, and bad panels are refused with nothing sent", async () => {
+test("free, no team allowance (with or without a wallet), and bad panels are refused with nothing sent", async () => {
   const five = ok.receipt.payload.reviewers.models;
   const cases = [
     [{ ...base, free: true }, true, /no free allowance/],
-    [base, false, /paid only/],
+    [base, false, /team allowance only/],
     [{ ...base, panel: five.slice(0, 4) }, true, /5 model ids/],
     [{ ...base, panel: [...five.slice(0, 4), "openai/gpt-6-luna"] }, true, /5 different AI companies/],
     [{ ...base, tier: "review-3", panel: five }, true, /at most 3 model ids/],
   ];
+  cases.push([base, "wallet", /team allowance only/]);
   for (const [args, teamOn, msg] of cases) {
-    const { sent, call } = setup({ teamOn });
+    const { sent, call } = setup(teamOn === "wallet" ? { teamOn: false, wallet: true } : { teamOn });
     await assert.rejects(call(args), msg);
     assert.equal(sent.length, 0, JSON.stringify(args.panel ?? args.free ?? "no-team"));
   }

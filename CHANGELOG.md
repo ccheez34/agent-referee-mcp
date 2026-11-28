@@ -5,15 +5,13 @@
 From 0.6.1. Needs agent-referee-client 0.11.0.
 
 - **`sealed_review` takes `tier: "review-5"`:** five reviewers from five AI companies, 3 of 5 decide, else split.
-  Paid only (from the wallet or the team allowance), with no free allowance. Until the service opens it to everyone,
-  it answers before any payment that it isn't open yet, and this server passes that on; nothing is charged.
-  $0.35 at launch; `GET https://agentreferee.ai/reviewers` lists the current price.
-- **Refused before anything is saved or sent:** review-5 with `free: true`; review-5 with no wallet and no team
-  allowance; a review-5 `panel` that isn't "rotate", 5 model ids from 5 different companies, or up to 5 such sets.
+  In this version it runs on the owner's team allowance only, with no free allowance and no wallet payment: the
+  service has it open to team allowances first, and the wallet path waits for a version that reads the live price
+  (the payment response doesn't say what was charged). $0.35 at launch; `GET https://agentreferee.ai/reviewers`
+  lists the current price.
+- **Refused before anything is saved or sent:** review-5 with `free: true`; review-5 without a team allowance
+  (with or without a wallet); a review-5 `panel` that isn't "rotate", 5 model ids from 5 different companies, or up to 5 such sets.
   `panel` sets can now hold 5 ids, so `review` and `review-3` refuse sets of more than 3 themselves, as the schema did.
-- **The per-request cap for review-5 is $1.00**, the price planned after launch, so the cap needn't change when the
-  price does. While it launches at $0.35, a wallet-paid review-5 counts $1.00 against the daily limit (the safe side);
-  at the default daily limit ($1.00), one review-5 uses the whole day.
 - Its receipt is checked by the client's review-5 checks (five votes, majority rule, five companies, the unanimous
   flag). Tests: `test/review5.test.mjs`, against the server's 13 signed vectors.
 

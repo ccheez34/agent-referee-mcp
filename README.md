@@ -112,10 +112,9 @@ With no wallet set up, `sealed_review` uses the free daily allowance: **3 single
 
 `tier: "review-5"` asks for five reviewers from five AI companies; 3 of 5 decide, else the verdict is `split`. $0.35 at launch (`GET https://agentreferee.ai/reviewers` lists the current price).
 
-- **Paid only,** from the wallet or the team allowance; there's no free allowance. Without either, the tool says so and charges nothing.
-- **Not open to everyone yet:** until the service opens it, a request is refused before any payment, and nothing is charged.
+- **Team allowance only, in this version:** no free allowance and no wallet payment. Without a team allowance, the tool says so and charges nothing.
+- **Not open to everyone yet:** the service opens it to team allowances first; a later version of this server adds wallet payment.
 - **`panel`:** "rotate", 5 model ids from 5 different companies, or up to 5 such sets; anything else is refused before any payment is set up.
-- **The cap:** a review-5 payment is capped at $1.00 (the price planned after launch) and counts $1.00 against the daily limit, so at the default `AGENT_REFEREE_DAILY_LIMIT_USD` ($1.00) one review-5 uses the whole day.
 
 ## Multi-part review (`review-3x2`, `review-3x3`)
 
