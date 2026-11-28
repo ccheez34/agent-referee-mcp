@@ -406,7 +406,8 @@ test("sealed_review: a malformed key, a cap of 0 or bad input never reach the se
   assert.match((await c.call("sealed_review", { task: "          abc          ", output: "x" })).text, /actual text/);
   assert.match((await c.call("sealed_review", { task, output: "   \n  " })).text, /output is empty/);
   assert.match((await c.call("sealed_review", { task, output: "x".repeat(12001) })).text, /at most 12000/);
-  assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-5" })).text, /must be one of/);
+  assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-6" })).text, /must be one of/);
+  assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-5" })).text, /team allowance only/);
   assert.match((await c.call("sealed_review", { task, output: "x", criteria: [{ name: "a", weight: 1 }, { name: "a", weight: 2 }] })).text, /unique/);
   assert.deepEqual(svc.stats, before, "nothing reached the service");
 });
