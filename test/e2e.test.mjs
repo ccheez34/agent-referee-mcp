@@ -360,7 +360,11 @@ test("sealed_review: the daily cap stops a call before any payment is attempted"
   const r = await c.call("sealed_review", { task, output: "22.2", tier: "review-3" });
   assert.equal(r.isError, true);
   assert.match(r.text, /Daily spending cap reached: \$0\.20 spent today.*cap \$0\.25.*Nothing was charged/);
-  assert.deepEqual(svc.stats, before, "the service was never contacted");
+  // 0.8.0: the live price is read first (GET /reviewers, no payment); then the cap stops it. Nothing else reached the service.
+  const { priceReads: readsAfter, ...afterRest } = svc.stats;
+  const { priceReads: readsBefore, ...beforeRest } = before;
+  assert.equal((readsAfter ?? 0) - (readsBefore ?? 0), 1, "one price read");
+  assert.deepEqual(afterRest, beforeRest, "no request, payment or review reached the service");
   // A cheaper review still fits exactly under the cap ($0.20 + $0.05 = $0.25)…
   assert.equal((await c.call("sealed_review", { task, output: "22.2" })).isError, false);
   // …and then nothing more does.
@@ -407,7 +411,8 @@ test("sealed_review: a malformed key, a cap of 0 or bad input never reach the se
   assert.match((await c.call("sealed_review", { task, output: "   \n  " })).text, /output is empty/);
   assert.match((await c.call("sealed_review", { task, output: "x".repeat(12001) })).text, /at most 12000/);
   assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-6" })).text, /must be one of/);
-  assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-5" })).text, /team allowance only/);
+  assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-5", panel: ["claude-fable-5-2", "openai/gpt-6-astra", "google/gemini-4-carbon", "deepseek/deepseek-v4-pro-0813"] })).text, /5 model ids/);
+  assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-3-pro", free: true })).text, /no free allowance/);
   assert.match((await c.call("sealed_review", { task, output: "x", criteria: [{ name: "a", weight: 1 }, { name: "a", weight: 2 }] })).text, /unique/);
   assert.deepEqual(svc.stats, before, "nothing reached the service");
 });
