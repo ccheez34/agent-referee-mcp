@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+From 0.6.1. Needs agent-referee-client 0.11.0.
+
+- **`sealed_review` takes `tier: "review-5"`:** five reviewers from five AI companies, 3 of 5 decide, else split.
+  In this version it runs on the owner's team allowance only, with no free allowance and no wallet payment: the
+  service has it open to team allowances first, and the wallet path waits for a version that reads the live price
+  (the payment response doesn't say what was charged). $0.35 at launch; `GET https://agentreferee.ai/reviewers`
+  lists the current price.
+- **Refused before anything is saved or sent:** review-5 with `free: true`; review-5 without a team allowance
+  (with or without a wallet); a review-5 `panel` that isn't "rotate", 5 model ids from 5 different companies, or up to 5 such sets.
+  `panel` sets can now hold 5 ids, so `review` and `review-3` refuse sets of more than 3 themselves, as the schema did.
+- **Reviewer calls, for the seat trials:** when the service sends `calls` (each reviewer call's model, try, time,
+  outcome and tokens; team and operator callers only, never in the receipt), `sealed_review` passes it on in its
+  result as `calls`, and saves it beside the receipt as `calls-<review id>.json`, never inside the receipt file. A
+  failed team review (502) hands the calls over in the error's details.
+- Its receipt is checked by the client's review-5 checks (five votes, majority rule, five companies, the unanimous
+  flag). Tests: `test/review5.test.mjs`, against the server's 13 signed vectors.
+
 ## 0.6.1 (2026-11-07)
 
 From 0.6.0 (`5c06536`); the branch `release-0.6.1-rc`. Text only: no tool, setting or behavior changes.

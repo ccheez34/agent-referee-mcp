@@ -108,6 +108,18 @@ With no wallet set up, `sealed_review` uses the free daily allowance: **3 single
 - **Receipts are saved automatically** to `~/.agent-referee/receipts/`. The service keeps no copy of a review, so this file may be the only record. The receipt is saved even if your client stops waiting before the review finishes; find it with `saved_receipts`.
 - **Long reviews don't need a long call.** A `review-3` can take a few minutes, and some links between an agent and this server give up after 60 seconds. So `sealed_review` waits at most `wait_seconds` (default 45), then answers `status: "running"` with a `job_id`; the review carries on, and `review_result` with that `job_id` returns it (again waiting up to 45 seconds per call; nothing more is charged). Before anything is sent, a `pending-<job_id>.json` record (the tier, the time, and SHA-256 fingerprints of the task and output, not the text) is saved next to the receipts and marked `done` with the `review_id` when the receipt lands, so a server stopped mid-review still leaves a trace in `saved_receipts`.
 
+## Reviewer calls (team allowance)
+
+When the service sends each reviewer call's record (model, try, time, outcome and tokens: to team allowance callers only, never in the receipt), `sealed_review` returns it as `calls` and saves it beside the receipt as `calls-<review id>.json` in `~/.agent-referee/receipts/`. A failed team review still hands the calls over, in the error's details.
+
+## Five reviewers (`review-5`)
+
+`tier: "review-5"` asks for five reviewers from five AI companies; 3 of 5 decide, else the verdict is `split`. $0.35 at launch (`GET https://agentreferee.ai/reviewers` lists the current price).
+
+- **Team allowance only, in this version:** no free allowance and no wallet payment. Without a team allowance, the tool says so and charges nothing.
+- **Not open to everyone yet:** the service opens it to team allowances first; a later version of this server adds wallet payment.
+- **`panel`:** "rotate", 5 model ids from 5 different companies, or up to 5 such sets; anything else is refused before any payment is set up.
+
 ## Multi-part review (`review-3x2`, `review-3x3`)
 
 For work in parts that belong together (code and its tests, a spec and its implementation), `sealed_review` takes `pieces` instead of `output`: 2 pieces with `tier: "review-3x2"` ($0.60) or 3 with `"review-3x3"` ($0.70), each `{name?, text}` of up to 12,000 characters (36,000 in all). Three reviewers from three companies each read every piece in one call.
