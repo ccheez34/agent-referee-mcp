@@ -83,7 +83,7 @@ test("review-3-pro and review-5 pay their live prices from a wallet (the stand-i
 
 test("no price read, an unreadable list, a missing price or one above the ceiling: refused, nothing paid", async () => {
   const down = setup({ listStatus: 500 });
-  await assert.rejects(down.call({ task, output, tier: "review-3" }), /Couldn't read the service's current price/);
+  await assert.rejects(down.call({ task, output, tier: "review-3" }), /Couldn't read the service's current price.*Nothing was charged/);
   assert.deepEqual(down.caps, []);
   const missing = setup({ list: { tiers: { review: { price: "$0.05" } }, stronger_models: [] } });
   await assert.rejects(missing.call({ task, output, tier: "review-3-pro" }), /has no price for review-3-pro.*Nothing was charged/);
@@ -96,7 +96,7 @@ test("no price read, an unreadable list, a missing price or one above the ceilin
     malformed.push(m);
   }
   const high = setup({ list: { ...LIST, tiers: { ...LIST.tiers, review: { price: "$9.00" } } } });
-  await assert.rejects(high.call({ task, output }), /above the most this version/);
+  await assert.rejects(high.call({ task, output }), /above the most this version.*Nothing was charged/);
   assert.deepEqual(high.caps, []);
   assert.ok(PRICE_CEILINGS.review < 9_000_000);
   const plusHigh = setup({ list: { ...LIST, tiers: { ...LIST.tiers, "review-3": { price: "$0.20", price_with_one_stronger_model: "$1.50" } } } });
@@ -133,6 +133,7 @@ test("review-3-pro: free, bad panels and no wallet or team are refused before an
   const none = setup({ key: null });
   await assert.rejects(none.call({ task, output, tier: "review-3-pro" }), /no wallet or team allowance.*Nothing was charged/);
   assert.equal(none.gets.length + none.posts.length, 0);
+  assert.deepEqual(none.caps, []);
   await assert.rejects(s.call({ task, output, tier: "review-3-pro", panel: ["claude-fable-5-2", "openai/gpt-6-astra"] }), /3 model ids from 3 different AI companies/);
   await assert.rejects(s.call({ task, output, tier: "review-3-pro", panel: ["claude-fable-5-2", "claude-opus-5-5", "openai/gpt-6-astra"] }), /3 different AI companies/);
   assert.equal(s.gets.length + s.posts.length, 0);
