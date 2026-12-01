@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The gate's decision log is chained:** each line of `decisions.jsonl` carries `prev`, the sha256 of the line
+  before it (the first: 64 zeros), the timelines' rule, so a line removed from, changed in or added to the log
+  shows. Parallel gate processes keep one chain (a mutex). A log from before the chain is kept aside whole, by a
+  link that never replaces a file; a cut-off or odd last line is chained onto and named, never moved.
+- **New gate tool `decision_log`** (read only): the log a page at a time, its sha256, line count, chain status and
+  the kept-aside logs, for the audit export. Lines cut off the end can't show in a chain: record the sha256 and
+  line count outside the gate.
+
 ## 0.7.0 (unreleased)
 
 From 0.6.1. Needs agent-referee-client 0.11.0.
