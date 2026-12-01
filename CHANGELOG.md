@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (unreleased)
+
+From 0.7.0. Needs agent-referee-client 0.12.0.
+
+- **Live prices:** a paid single-output review reads `GET /reviewers` just before paying and uses that tier's price as
+  the cap, the progress line, the spend record and the daily-limit reservation; a missing price, or one above this
+  version's ceiling for the tier, is refused before payment. Paid calls with the owner's daily limit at 0 are refused
+  before the price is read. (0.7.0 used a fixed table as both cap and price.)
+- **`review-3-pro`:** `tier: "review-3-pro"`, the top models from three companies, 2 of 3 decide, else `split`; paid
+  only (wallet or team allowance). review-5 can now be paid from the wallet too. Both stay closed to everyone but team
+  allowances until the service opens them.
+- **review-3's plus price:** naming one model priced above Opus in a review-3 panel pays the plus price ($0.50 on
+  Nov 29); two such models in one panel are refused before payment.
 
 - **The gate's decision log is chained:** each line of `decisions.jsonl` carries `prev`, the sha256 of the line
   before it (the first: 64 zeros), the timelines' rule, so a line removed from, changed in or added to the log
@@ -10,7 +22,7 @@
   the kept-aside logs, for the audit export. Lines cut off the end can't show in a chain: record the sha256 and
   line count outside the gate.
 
-## 0.7.0 (unreleased)
+## 0.7.0 (2026-11-29)
 
 From 0.6.1. Needs agent-referee-client 0.11.0.
 

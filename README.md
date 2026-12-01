@@ -112,13 +112,13 @@ With no wallet set up, `sealed_review` uses the free daily allowance: **3 single
 
 When the service sends each reviewer call's record (model, try, time, outcome and tokens: to team allowance callers only, never in the receipt), `sealed_review` returns it as `calls` and saves it beside the receipt as `calls-<review id>.json` in `~/.agent-referee/receipts/`. A failed team review still hands the calls over, in the error's details.
 
-## Five reviewers (`review-5`)
+## Live prices, `review-3-pro` and `review-5`
 
-`tier: "review-5"` asks for five reviewers from five AI companies; 3 of 5 decide, else the verdict is `split`. $0.35 at launch (`GET https://agentreferee.ai/reviewers` lists the current price).
+**Prices are read live.** Just before a paid single-output review, `sealed_review` reads `GET https://agentreferee.ai/reviewers` and uses that tier's price as the payment cap, the progress line, the spend record and the daily-limit reservation. A missing price, or one above this version's ceiling for the tier ($0.25 review, $1.00 review-3, $1.50 review-3-pro, $2.00 review-5), is refused before anything is paid. On Nov 29: review $0.05, review-3 $0.20 ($0.50 with one model priced above Opus named in `panel`; two are refused), review-3-pro $0.75, review-5 $1.00. Team-allowance reviews are charged by the service at the same list prices. Multi-part tiers keep their fixed prices ($0.60, $0.70).
 
-- **Team allowance only, in this version:** no free allowance and no wallet payment. Without a team allowance, the tool says so and charges nothing.
-- **Not open to everyone yet:** the service opens it to team allowances first; a later version of this server adds wallet payment.
-- **`panel`:** "rotate", 5 model ids from 5 different companies, or up to 5 such sets; anything else is refused before any payment is set up.
+- **`review-3-pro`:** the top models from three AI companies (by default Claude Fable 5.2, GPT-6 Astra and Gemini 4 Carbon); 2 of 3 decide, else `split`. `panel`: "rotate", 3 model ids from 3 different companies, or up to 5 such sets.
+- **`review-5`:** five reviewers from five AI companies; 3 of 5 decide, else `split`. `panel`: "rotate", 5 model ids from 5 different companies, or up to 5 such sets.
+- **Both are paid only** (wallet or team allowance; no free allowance), and **not open to everyone yet:** the service opens them to team allowances first and refuses other requests before any payment. A wallet review needs the owner's daily limit above 0.
 
 ## Multi-part review (`review-3x2`, `review-3x3`)
 
