@@ -7,6 +7,7 @@ import { ToolError } from "../../src/protocol.mjs";
 import { validate } from "../../src/validate.mjs";
 import { loadApprovalRecords, sortRecords, mismatch } from "./approvals.mjs";
 import { normalizeSubject, receiptId, receiptProblem } from "./receipts.mjs";
+import { checkChain } from "./state.mjs";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const LOCK = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -248,6 +249,37 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     return { released: true, name: args.name, summary: `Lock ${args.name} released.` };
   }
 
+  // ---------- decision log (read only) ----------
+  const logSchema = {
+    type: "object",
+    properties: {
+      from_line: { type: "integer", minimum: 1, description: "The first line to return (default 1)." },
+      max_lines: { type: "integer", minimum: 1, maximum: 2000, description: "At most this many lines (default 500)." },
+    },
+    additionalProperties: false,
+  };
+
+  async function decisionLog(args = {}) {
+    check(args, logSchema);
+    const { text, unchained } = await state.readLog();
+    const { lines, broken } = checkChain(text);
+    const from = args.from_line ?? 1;
+    const page = lines.slice(from - 1, from - 1 + (args.max_lines ?? 500));
+    const next = from - 1 + page.length < lines.length ? from + page.length : null;
+    return {
+      file: "decisions.jsonl",
+      sha256: sha256(text),
+      lines_total: lines.length,
+      ends_with_newline: text === "" || text.endsWith("\n"),
+      chain: broken.length ? { whole: false, broken_total: broken.length, broken_at: broken.slice(0, 20) } : { whole: true },
+      from_line: from,
+      lines: page,
+      next_from_line: next,
+      unchained_logs: unchained,
+      summary: `${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page (pages joined with newlines${text === "" || text.endsWith("\n") ? ", plus a final newline" : ", with no final newline: the file lacks one"}). A chain can't show lines cut off the end: record this sha256 and line count where the gate can't change them.${unchained.length ? ` ${unchained.length} log(s) from before the chain were kept aside.` : ""}`,
+    };
+  }
+
   // ---------- budget ----------
   const budgetSchema = {
     type: "object",
@@ -450,6 +482,14 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
           },
         ]
       : []),
+    {
+      name: "decision_log",
+      title: "Read this gate's decision log",
+      description: "Returns the gate's decision log (decisions.jsonl) a page at a time, as its exact lines, with the whole file's sha256 and whether its chain is whole (each line's prev is the sha256 of the line before, as in the timelines), for the audit export. Read only.",
+      inputSchema: logSchema,
+      annotations: { title: "Decision log", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      handler: decisionLog,
+    },
     {
       name: "budget",
       title: "Today's budget, or reserve a spend",

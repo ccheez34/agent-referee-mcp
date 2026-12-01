@@ -2,11 +2,29 @@
 // Every record that must happen once is a file linked into place from a temporary file (the link fails if the name
 // exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds (DESIGN §3B, §3D):
 // a session that can delete files here can undo its own used-nonce records.
-import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, open } from "node:fs/promises";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 
 const SAFE = /^[A-Za-z0-9._-]{1,200}$/;
+/** The decision log's chain rule is the timelines' (timeline.mjs): each line's prev is the sha256 of the line before. */
+export const GENESIS = "0".repeat(64);
+const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+
+/** Checks a decision log's text. Returns { lines, broken: [line numbers] }; an empty file is whole. */
+export function checkChain(text) {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const broken = [];
+  let prev = GENESIS;
+  lines.forEach((l, i) => {
+    let e = null;
+    try { e = JSON.parse(l); } catch {}
+    if (!e || typeof e !== "object" || Array.isArray(e) || e.prev !== prev) broken.push(i + 1);
+    prev = sha256(l);
+  });
+  return { lines, broken };
+}
 
 export class GateState {
   constructor(dir) {
@@ -108,8 +126,96 @@ export class GateState {
     }
   }
 
-  /** One line per decision, for the records. Never holds secrets: actions, targets, hashes, ids and reasons only. */
+  /**
+   * The first and last lines of a file (without newlines), and whether it ends with a newline; null if it's missing
+   * or empty. Reads only the head and the tail, so it stays fast as the log grows. Lines are the file's UTF-8 text,
+   * as checkChain and the audit tools read them; a cut through a character can only fall before the first newline
+   * of the tail read, which is dropped.
+   */
+  async ends(name) {
+    let fh;
+    try { fh = await open(this.path(name), "r"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; }
+    try {
+      const { size } = await fh.stat();
+      if (!size) return null;
+      const readAt = async (pos, len) => { const b = Buffer.alloc(len); await fh.read(b, 0, len, pos); return b; };
+      const endsWithNewline = (await readAt(size - 1, 1))[0] === 0x0a;
+      let first;
+      for (let want = Math.min(size, 65536); ; want = Math.min(size, want * 4)) {
+        const text = (await readAt(0, want)).toString("utf8");
+        const cut = text.indexOf("\n");
+        if (cut >= 0 || want === size) { first = cut >= 0 ? text.slice(0, cut) : text; break; }
+      }
+      let last;
+      for (let want = Math.min(size, 65536); ; want = Math.min(size, want * 4)) {
+        let text = (await readAt(size - want, want)).toString("utf8");
+        if (endsWithNewline) text = text.slice(0, -1);
+        const cut = text.lastIndexOf("\n");
+        if (cut >= 0 || want === size) { last = text.slice(cut + 1); break; }
+      }
+      return { first, last, endsWithNewline };
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /**
+   * One line per decision, for the records. Never holds secrets: actions, targets, hashes, ids and reasons only.
+   * Each line carries prev, the sha256 of the line before it (the first line: GENESIS), so a removed, changed or
+   * added line breaks the chain and decision_log names where. Appends wait on a mutex, so two gate processes
+   * sharing the folder can't both chain to the same line.
+   * - A log from before the chain (its FIRST line has no prev) is kept aside whole under a new name made with
+   *   link(), which never replaces a file, and a new chain starts. Nothing else is ever moved or rewritten.
+   * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
+   *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
+   *   the bad line stays in the log and checkChain names it.
+   * If the mutex can't be had (5 s), log() throws and the caller's decision fails with it (fail closed).
+   */
   async log(entry) {
-    await appendFile(this.path("decisions.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n");
+    await this.withMutex("decisions", async () => {
+      let ends = await this.ends("decisions.jsonl");
+      if (ends) {
+        let first = null;
+        try { first = JSON.parse(ends.first); } catch {}
+        if (first && typeof first === "object" && !Array.isArray(first) && first.prev === undefined) {
+          await this.keepAside("decisions.jsonl");
+          ends = null;
+        }
+      }
+      if (ends && !ends.endsWithNewline) await appendFile(this.path("decisions.jsonl"), "\n");
+      const line = JSON.stringify({ at: new Date().toISOString(), ...entry, prev: ends ? sha256(ends.last) : GENESIS });
+      await appendFile(this.path("decisions.jsonl"), line + "\n");
+    });
+  }
+
+  /** A name for a kept-aside log: decisions-unchained-<time>-<random>.jsonl. */
+  keptName() {
+    return `decisions-unchained-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.jsonl`;
+  }
+
+  /** Gives a file a new, unused name: link() fails rather than replace an existing file, and then another name is tried. */
+  async keepAside(name) {
+    for (;;) {
+      const to = this.path(this.keptName());
+      try {
+        await link(this.path(name), to);
+      } catch (e) {
+        if (e?.code === "EEXIST") continue;
+        throw e;
+      }
+      await unlink(this.path(name));
+      return;
+    }
+  }
+
+  /** The decision log as text ("" if there's none yet), and the names of any logs moved aside from before the chain. */
+  async readLog() {
+    const text = await readFile(this.path("decisions.jsonl"), "utf8").catch((e) => { if (e?.code === "ENOENT") return ""; throw e; });
+    const unchained = [];
+    for (const name of (await this.list("decisions-unchained-")).sort()) {
+      const t = await readFile(this.path(name), "utf8");
+      unchained.push({ name, sha256: sha256(t), lines: checkChain(t).lines.length });
+    }
+    return { text, unchained };
   }
 }
