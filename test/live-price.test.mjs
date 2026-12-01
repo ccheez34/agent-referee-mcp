@@ -15,7 +15,7 @@ const LIST = {
 };
 const TEST_KEY = "0x" + "1".repeat(64); // a test value, never a real key
 
-function setup({ list = LIST, listStatus = 200, team = false } = {}) {
+function setup({ list = LIST, listStatus = 200, team = false, key = TEST_KEY, limit = "5.00" } = {}) {
   const gets = [];
   const caps = [];
   const posts = [];
@@ -32,7 +32,7 @@ function setup({ list = LIST, listStatus = 200, team = false } = {}) {
     caps.push(maxMicro);
     return { wallet: "0x" + "2".repeat(40), lastSettlement: () => null, fetch: (input, init) => baseFetch(input, init) };
   };
-  const env = { AGENT_REFEREE_DATA_DIR: mkdtempSync(join(tmpdir(), "lp-")), AGENT_REFEREE_SAVE_RECEIPTS: "false", AGENT_REFEREE_PRIVATE_KEY: TEST_KEY, AGENT_REFEREE_DAILY_LIMIT_USD: "5.00" };
+  const env = { AGENT_REFEREE_DATA_DIR: mkdtempSync(join(tmpdir(), "lp-")), AGENT_REFEREE_SAVE_RECEIPTS: "false", AGENT_REFEREE_DAILY_LIMIT_USD: limit, ...(key ? { AGENT_REFEREE_PRIVATE_KEY: key } : {}) };
   if (team) Object.assign(env, { AGENT_REFEREE_TEAM_MEMBER: "core-test", AGENT_REFEREE_TEAM_TOKEN: "t".repeat(40) });
   const tools = buildTools(loadConfig(env), { baseFetch, makePayingFetch });
   const t = tools.find((x) => x.name === "sealed_review");
@@ -71,7 +71,7 @@ test("review-3 naming one stronger model pays the plus price; two in one set are
   assert.deepEqual(sets.caps, [500_000]);
 });
 
-test("review-3-pro and review-5 pay their live prices from a wallet; the service refuses them while closed", async () => {
+test("review-3-pro and review-5 pay their live prices from a wallet (the stand-in answers busy after the payment cap is set)", async () => {
   const pro = setup();
   await assert.rejects(pro.call({ task, output, tier: "review-3-pro" }), /busy/);
   assert.deepEqual(pro.caps, [750_000]);
@@ -86,17 +86,53 @@ test("no price read, an unreadable list, a missing price or one above the ceilin
   await assert.rejects(down.call({ task, output, tier: "review-3" }), /Couldn't read the service's current price/);
   assert.deepEqual(down.caps, []);
   const missing = setup({ list: { tiers: { review: { price: "$0.05" } }, stronger_models: [] } });
-  await assert.rejects(missing.call({ task, output, tier: "review-3-pro" }), /has no price for review-3-pro/);
+  await assert.rejects(missing.call({ task, output, tier: "review-3-pro" }), /has no price for review-3-pro.*Nothing was charged/);
+  assert.deepEqual(missing.caps, []);
+  const malformed = [];
+  for (const bad of ["0.50", "$abc", "$0", "", 0.2]) {
+    const m = setup({ list: { ...LIST, tiers: { ...LIST.tiers, "review-3": { price: bad } } } });
+    await assert.rejects(m.call({ task, output, tier: "review-3" }), /has no price for review-3.*Nothing was charged/, String(bad));
+    assert.deepEqual(m.caps, [], String(bad));
+    malformed.push(m);
+  }
   const high = setup({ list: { ...LIST, tiers: { ...LIST.tiers, review: { price: "$9.00" } } } });
   await assert.rejects(high.call({ task, output }), /above the most this version/);
   assert.deepEqual(high.caps, []);
   assert.ok(PRICE_CEILINGS.review < 9_000_000);
-  for (const s of [down, missing, high]) assert.equal(s.posts.length, 0, "no review request was sent");
+  const plusHigh = setup({ list: { ...LIST, tiers: { ...LIST.tiers, "review-3": { price: "$0.20", price_with_one_stronger_model: "$1.50" } } } });
+  await assert.rejects(plusHigh.call({ task, output, tier: "review-3", panel: ["claude-opus-5-5", "openai/gpt-6-astra", "google/gemini-4-neon"] }), /with one stronger model at \$1\.50, above the most.*Nothing was charged/);
+  assert.deepEqual(plusHigh.caps, []);
+  for (const s of [down, missing, high, plusHigh, ...malformed]) assert.equal(s.posts.length, 0, "no review request was sent");
+});
+
+test("a daily limit of 0 is refused before the price list is read", async () => {
+  const s = setup({ limit: "0" });
+  await assert.rejects(s.call({ task, output, tier: "review-3" }), /Paid calls are turned off.*Nothing was charged/);
+  assert.equal(s.gets.length + s.posts.length, 0);
+  assert.deepEqual(s.caps, []);
+});
+
+test("review-3: two stronger models in one set of a list of sets, or a list that doesn't name the stronger models, are refused", async () => {
+  const two = setup();
+  await assert.rejects(two.call({ task, output, tier: "review-3", panel: [["claude-opus-5-5", "openai/gpt-6-sol", "google/gemini-4-neon"], ["claude-fable-5-2", "openai/gpt-6-astra", "google/gemini-4-neon"]] }), /at most one such model.*Nothing was charged/);
+  const unnamed = setup({ list: { tiers: LIST.tiers } });
+  await assert.rejects(unnamed.call({ task, output, tier: "review-3", panel: ["claude-opus-5-5", "openai/gpt-6-astra", "google/gemini-4-neon"] }), /doesn't say which models are priced above Opus.*Nothing was charged/);
+  for (const s of [two, unnamed]) {
+    assert.deepEqual(s.caps, []);
+    assert.equal(s.posts.length, 0);
+  }
+  // with no panel, the standard price needs no list of stronger models
+  const plain = setup({ list: { tiers: LIST.tiers } });
+  await assert.rejects(plain.call({ task, output, tier: "review-3" }), /busy/);
+  assert.deepEqual(plain.caps, [200_000]);
 });
 
 test("review-3-pro: free, bad panels and no wallet or team are refused before anything is read or sent", async () => {
   const s = setup();
-  await assert.rejects(s.call({ task, output, tier: "review-3-pro", free: true }), /no free allowance/);
+  await assert.rejects(s.call({ task, output, tier: "review-3-pro", free: true }), /no free allowance.*Nothing was charged/);
+  const none = setup({ key: null });
+  await assert.rejects(none.call({ task, output, tier: "review-3-pro" }), /no wallet or team allowance.*Nothing was charged/);
+  assert.equal(none.gets.length + none.posts.length, 0);
   await assert.rejects(s.call({ task, output, tier: "review-3-pro", panel: ["claude-fable-5-2", "openai/gpt-6-astra"] }), /3 model ids from 3 different AI companies/);
   await assert.rejects(s.call({ task, output, tier: "review-3-pro", panel: ["claude-fable-5-2", "claude-opus-5-5", "openai/gpt-6-astra"] }), /3 different AI companies/);
   assert.equal(s.gets.length + s.posts.length, 0);

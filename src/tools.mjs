@@ -628,6 +628,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
     const strongList = Array.isArray(list?.stronger_models) ? list.stronger_models.filter((m) => typeof m === "string") : [];
     let plus = false;
+    if (tier === "review-3" && panelModels(panel).length && !Array.isArray(list?.stronger_models))
+      throw new ToolError("The service's price list doesn't say which models are priced above Opus, so this panel's price can't be told and nothing was paid. Try again in a minute, or leave panel out. Nothing was charged.");
     if (tier === "review-3") {
       for (const set of panelSets(panel)) {
         const strong = [...new Set(set.filter((m) => strongList.includes(m)))];

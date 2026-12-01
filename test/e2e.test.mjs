@@ -203,6 +203,22 @@ async function reviewServer({ limit = "1.00", privateKey = "0x" + "a".repeat(64)
 
 const task = "Convert 72 degrees Fahrenheit to Celsius, rounded to one decimal place. Give only the number.";
 
+test("sealed_review: a changed live price is the cap, the spend, the paid record and the saved receipt's amount", { skip }, async () => {
+  const c = await reviewServer();
+  const was = svc.prices.review;
+  svc.prices.review = "$0.07";
+  try {
+    const r = await c.call("sealed_review", { task, output: "22.2" });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.data.paid.amount, "$0.07");
+    assert.match(r.data.spent_today, /^\$0\.07 of \$1\.00/);
+    const saved = JSON.parse(await readFile(r.data.receipt_file, "utf8"));
+    assert.equal(JSON.stringify(saved).includes('"$0.07"'), true, "the saved record carries the live amount");
+  } finally {
+    svc.prices.review = was;
+  }
+});
+
 test("sealed_review: pays once, returns a checked verdict, saves the receipt, counts the spend", { skip }, async () => {
   const c = await reviewServer();
   const before = { ...svc.stats };
