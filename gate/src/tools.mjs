@@ -270,12 +270,13 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       file: "decisions.jsonl",
       sha256: sha256(text),
       lines_total: lines.length,
+      ends_with_newline: text === "" || text.endsWith("\n"),
       chain: broken.length ? { whole: false, broken_at: broken.slice(0, 20) } : { whole: true },
       from_line: from,
       lines: page,
       next_from_line: next,
       unchained_logs: unchained,
-      summary: `${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page.${unchained.length ? ` ${unchained.length} log(s) from before the chain were kept aside.` : ""}`,
+      summary: `${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page (pages joined with newlines${text === "" || text.endsWith("\n") ? ", plus a final newline" : ", with no final newline: the file lacks one"}). A chain can't show lines cut off the end: record this sha256 and line count where the gate can't change them.${unchained.length ? ` ${unchained.length} log(s) from before the chain were kept aside.` : ""}`,
     };
   }
 

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { GENESIS, checkChain } from "../src/state.mjs";
 import { gate } from "./helpers.mjs";
@@ -43,7 +44,9 @@ test("planted: a line removed from the middle breaks the chain there", async () 
 test("planted: a line edited (its holder changed) breaks the chain at the next line", async () => {
   const g = await gateWithLines(3);
   const lines = (await readFile(logPath(g), "utf8")).trimEnd().split("\n");
-  lines[1] = lines[1].replace('"holder":"3.0"', '"holder":"9.0"');
+  const edited = lines[1].replace('"holder":"3.0"', '"holder":"9.0"');
+  assert.notEqual(edited, lines[1]);
+  lines[1] = edited;
   await writeFile(logPath(g), lines.join("\n") + "\n");
   assert.deepEqual((await g.call("decision_log", {})).chain.broken_at, [3]);
 });
@@ -68,7 +71,7 @@ test("a log from before the chain is kept aside whole, and a new chain starts at
   assert.deepEqual(r.chain, { whole: true });
   assert.equal(r.lines_total, 1);
   assert.equal(JSON.parse(r.lines[0]).prev, GENESIS);
-  assert.deepEqual(r.unchained_logs, kept);
+  assert.deepEqual(r.unchained_logs, [{ name: kept[0], sha256: sha256(old), lines: 2 }]);
 });
 
 test("decisions logged in parallel still make one whole chain", async () => {
@@ -98,4 +101,56 @@ test("no log yet: empty and whole", async () => {
   assert.equal(r.lines_total, 0);
   assert.deepEqual(r.chain, { whole: true });
   assert.equal(checkChain("").broken.length, 0);
+});
+
+test("a chained log's cut-off last line (a crash mid-write) stays, gets its newline, and is named as broken", async () => {
+  const g = await gateWithLines(3);
+  const before = await readFile(logPath(g), "utf8");
+  const partial = '{"at":"2026-12-01T00:00:00.000Z","tool":"check_act';
+  await writeFile(logPath(g), before + partial);
+  await g.call("take_lock", { name: "after", expected_minutes: 5 });
+  const after = await readFile(logPath(g), "utf8");
+  assert.ok(after.startsWith(before + partial + "\n"));
+  const r = await g.call("decision_log", {});
+  assert.deepEqual(r.chain.broken_at, [4]);
+  assert.equal(JSON.parse(r.lines[4]).prev, sha256(partial));
+  assert.deepEqual(r.unchained_logs, []);
+});
+
+test("a chained log's odd last line (blank, or JSON with no prev) is never moved aside; it's named as broken", async () => {
+  for (const odd of ["", '{"tool":"stray"}']) {
+    const g = await gateWithLines(2);
+    await writeFile(logPath(g), (await readFile(logPath(g), "utf8")) + odd + "\n");
+    await g.call("take_lock", { name: "after", expected_minutes: 5 });
+    const r = await g.call("decision_log", {});
+    assert.equal(r.lines_total, 4);
+    assert.deepEqual(r.chain.broken_at, [3]);
+    assert.deepEqual(r.unchained_logs, []);
+  }
+});
+
+test("two logs from before the chain are both kept aside whole; no kept log is ever replaced", async () => {
+  const g = await gate();
+  const oldA = '{"tool":"a"}\n', oldB = '{"tool":"b"}\n';
+  await writeFile(logPath(g), oldA);
+  await g.call("take_lock", { name: "x", expected_minutes: 5 });
+  await writeFile(logPath(g), oldB);
+  await g.call("take_lock", { name: "y", expected_minutes: 5 });
+  const kept = (await g.call("decision_log", {})).unchained_logs;
+  assert.equal(kept.length, 2);
+  assert.deepEqual(kept.map((k) => k.sha256).sort(), [sha256(oldA), sha256(oldB)].sort());
+});
+
+test("gate processes writing at once (4 processes, 10 decisions each) make one whole chain", async () => {
+  const g = await gate();
+  const dir = join(g.dir, "state");
+  const stateUrl = new URL("../src/state.mjs", import.meta.url).href;
+  const script = `const { GateState } = await import(${JSON.stringify(stateUrl)}); const s = new GateState(process.argv[1]); for (let i = 0; i < 10; i++) await s.log({ tool: "test", i, pid: process.pid });`;
+  await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, ["--input-type=module", "-e", script, dir], { stdio: "inherit" });
+    c.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
+  })));
+  const r = await g.call("decision_log", { max_lines: 2000 });
+  assert.equal(r.lines_total, 40);
+  assert.deepEqual(r.chain, { whole: true });
 });

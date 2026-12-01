@@ -126,20 +126,34 @@ export class GateState {
     }
   }
 
-  /** The last line of a file (without its newline), or null if the file is missing or empty. Reads only the tail. */
-  async lastLine(name) {
+  /**
+   * The first and last lines of a file (without newlines), and whether it ends with a newline; null if it's missing
+   * or empty. Reads only the head and the tail, so it stays fast as the log grows. Lines are the file's UTF-8 text,
+   * as checkChain and the audit tools read them; a cut through a character can only fall before the first newline
+   * of the tail read, which is dropped.
+   */
+  async ends(name) {
     let fh;
     try { fh = await open(this.path(name), "r"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; }
     try {
       const { size } = await fh.stat();
       if (!size) return null;
+      const readAt = async (pos, len) => { const b = Buffer.alloc(len); await fh.read(b, 0, len, pos); return b; };
+      const endsWithNewline = (await readAt(size - 1, 1))[0] === 0x0a;
+      let first;
       for (let want = Math.min(size, 65536); ; want = Math.min(size, want * 4)) {
-        const buf = Buffer.alloc(want);
-        await fh.read(buf, 0, want, size - want);
-        const text = buf.toString("utf8").replace(/\n$/, "");
-        const cut = text.lastIndexOf("\n");
-        if (cut >= 0 || want === size) return text.slice(cut + 1);
+        const text = (await readAt(0, want)).toString("utf8");
+        const cut = text.indexOf("\n");
+        if (cut >= 0 || want === size) { first = cut >= 0 ? text.slice(0, cut) : text; break; }
       }
+      let last;
+      for (let want = Math.min(size, 65536); ; want = Math.min(size, want * 4)) {
+        let text = (await readAt(size - want, want)).toString("utf8");
+        if (endsWithNewline) text = text.slice(0, -1);
+        const cut = text.lastIndexOf("\n");
+        if (cut >= 0 || want === size) { last = text.slice(cut + 1); break; }
+      }
+      return { first, last, endsWithNewline };
     } finally {
       await fh.close();
     }
@@ -149,29 +163,54 @@ export class GateState {
    * One line per decision, for the records. Never holds secrets: actions, targets, hashes, ids and reasons only.
    * Each line carries prev, the sha256 of the line before it (the first line: GENESIS), so a removed, changed or
    * added line breaks the chain and decision_log names where. Appends wait on a mutex, so two gate processes
-   * sharing the folder can't both chain to the same line. A log from before the chain (a last line with no prev) is
-   * moved aside whole, to decisions-unchained-<time>.jsonl, and a new chained log starts.
+   * sharing the folder can't both chain to the same line.
+   * - A log from before the chain (its FIRST line has no prev) is kept aside whole under a new name made with
+   *   link(), which never replaces a file, and a new chain starts. Nothing else is ever moved or rewritten.
+   * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
+   *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
+   *   the bad line stays in the log and checkChain names it.
+   * If the mutex can't be had (5 s), log() throws and the caller's decision fails with it (fail closed).
    */
   async log(entry) {
     await this.withMutex("decisions", async () => {
-      let last = await this.lastLine("decisions.jsonl");
-      if (last !== null) {
-        let e = null;
-        try { e = JSON.parse(last); } catch {}
-        if (!e || typeof e.prev !== "string") {
-          await rename(this.path("decisions.jsonl"), this.path(`decisions-unchained-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`));
-          last = null;
+      let ends = await this.ends("decisions.jsonl");
+      if (ends) {
+        let first = null;
+        try { first = JSON.parse(ends.first); } catch {}
+        if (first && typeof first === "object" && !Array.isArray(first) && first.prev === undefined) {
+          await this.keepAside("decisions.jsonl");
+          ends = null;
         }
       }
-      const line = JSON.stringify({ at: new Date().toISOString(), ...entry, prev: last === null ? GENESIS : sha256(last) });
+      if (ends && !ends.endsWithNewline) await appendFile(this.path("decisions.jsonl"), "\n");
+      const line = JSON.stringify({ at: new Date().toISOString(), ...entry, prev: ends ? sha256(ends.last) : GENESIS });
       await appendFile(this.path("decisions.jsonl"), line + "\n");
     });
+  }
+
+  /** Gives a file a new, unused name (decisions-unchained-<time>-<random>.jsonl): link() fails rather than replace. */
+  async keepAside(name) {
+    for (;;) {
+      const to = this.path(`decisions-unchained-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.jsonl`);
+      try {
+        await link(this.path(name), to);
+      } catch (e) {
+        if (e?.code === "EEXIST") continue;
+        throw e;
+      }
+      await unlink(this.path(name));
+      return;
+    }
   }
 
   /** The decision log as text ("" if there's none yet), and the names of any logs moved aside from before the chain. */
   async readLog() {
     const text = await readFile(this.path("decisions.jsonl"), "utf8").catch((e) => { if (e?.code === "ENOENT") return ""; throw e; });
-    const unchained = (await this.list("decisions-unchained-")).sort();
+    const unchained = [];
+    for (const name of (await this.list("decisions-unchained-")).sort()) {
+      const t = await readFile(this.path(name), "utf8");
+      unchained.push({ name, sha256: sha256(t), lines: t.split("\n").length - (t.endsWith("\n") ? 1 : 0) });
+    }
     return { text, unchained };
   }
 }
