@@ -32,7 +32,7 @@ const base = { task: ok.given.task, output: ok.given.output, tier: "review-5" };
 test("schema and price list name review-5", () => {
   const { schema } = setup();
   assert.ok(schema.properties.tier.enum.includes("review-5"));
-  assert.equal(PRICES["review-5"], 350_000);
+  assert.equal(PRICES["review-5"], 1_000_000);
 });
 
 test("a team review-5 posts to /team/review-5 and the receipt's review-5 checks pass", async () => {
@@ -47,16 +47,15 @@ test("a team review-5 posts to /team/review-5 and the receipt's review-5 checks 
   assert.match(JSON.stringify(r), /Verdict: pass \(4 pass, 1 needs_changes\)/);
 });
 
-test("free, no team allowance (with or without a wallet), and bad panels are refused with nothing sent", async () => {
+test("free, no wallet and no team allowance, and bad panels are refused with nothing sent", async () => {
   const five = ok.receipt.payload.reviewers.models;
   const cases = [
     [{ ...base, free: true }, true, /no free allowance/],
-    [base, false, /team allowance only/],
+    [base, false, /no wallet or team allowance/],
     [{ ...base, panel: five.slice(0, 4) }, true, /5 model ids/],
     [{ ...base, panel: [...five.slice(0, 4), "openai/gpt-6-luna"] }, true, /5 different AI companies/],
     [{ ...base, tier: "review-3", panel: five }, true, /at most 3 model ids/],
   ];
-  cases.push([base, "wallet", /team allowance only/]);
   for (const [args, teamOn, msg] of cases) {
     const { sent, call } = setup(teamOn === "wallet" ? { teamOn: false, wallet: true } : { teamOn });
     await assert.rejects(call(args), msg);
