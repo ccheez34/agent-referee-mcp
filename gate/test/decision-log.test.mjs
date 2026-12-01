@@ -40,7 +40,7 @@ test("planted: a line removed from the middle breaks the chain there", async () 
   assert.deepEqual(r.chain.broken_at, [2]);
 });
 
-test("planted: a line edited (allowed false made true) breaks the chain at the next line", async () => {
+test("planted: a line edited (its holder changed) breaks the chain at the next line", async () => {
   const g = await gateWithLines(3);
   const lines = (await readFile(logPath(g), "utf8")).trimEnd().split("\n");
   lines[1] = lines[1].replace('"holder":"3.0"', '"holder":"9.0"');
