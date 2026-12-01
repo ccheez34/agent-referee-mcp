@@ -5,14 +5,19 @@
 From 0.7.0. Needs agent-referee-client 0.12.0.
 
 - **Live prices:** a paid single-output review reads `GET /reviewers` just before paying and uses that tier's price as
-  the cap, the progress line, the spend record and the daily-limit reservation; a missing price, or one above this
-  version's ceiling for the tier, is refused before payment. Paid calls with the owner's daily limit at 0 are refused
-  before the price is read. (0.7.0 used a fixed table as both cap and price.)
-- **`review-3-pro`:** `tier: "review-3-pro"`, the top models from three companies, 2 of 3 decide, else `split`; paid
-  only (wallet or team allowance). review-5 can now be paid from the wallet too. Both stay closed to everyone but team
-  allowances until the service opens them.
-- **review-3's plus price:** naming one model priced above Opus in a review-3 panel pays the plus price ($0.50 on
-  Nov 29); two such models in one panel are refused before payment.
+  the x402 cap, the progress line, the paid record and the daily-limit reservation. A missing or malformed price, or
+  one above this version's ceiling for the tier ($0.25 review, $1.00 review-3, $1.50 review-3-pro, $2.00 review-5), is
+  refused before payment. Paid calls with the owner's daily limit at 0 are refused before the list is read. (0.7.0
+  used a fixed table as both cap and price.) On Nov 29 the list said: review $0.05, review-3 $0.20, review-3-pro
+  $0.75, review-5 $1.00. Team-allowance reviews are charged by the service at its list prices; the multi-part tiers
+  keep their fixed prices ($0.60, $0.70).
+- **`review-3-pro`:** `tier: "review-3-pro"`, three reviewers from three companies (by default Claude Fable 5.2,
+  GPT-6 Astra and Gemini 4 Carbon), 2 of 3 decide, else `split`; `panel` is "rotate", 3 model ids from 3 companies, or
+  up to 5 such sets. Paid only (wallet or team allowance; no free allowance). review-5 can now be paid from the
+  wallet too (0.7.0: team allowance only). Both stay closed to everyone but team allowances until the service opens
+  them, and other requests are refused before payment. agent-referee-client 0.12.0 checks review-3-pro receipts.
+- **review-3's plus price:** a review-3 panel naming one model the list marks stronger (`stronger_models`, the models
+  priced above Opus) pays the plus price ($0.50 on Nov 29); two such models in one set are refused before payment.
 
 - **The gate's decision log is chained:** each line of `decisions.jsonl` carries `prev`, the sha256 of the line
   before it (the first: 64 zeros), the timelines' rule, so a line removed from, changed in or added to the log
