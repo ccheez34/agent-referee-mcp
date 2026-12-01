@@ -38,6 +38,7 @@ test("planted: a line removed from the middle breaks the chain there", async () 
   await writeFile(logPath(g), [lines[0], lines[2], lines[3]].join("\n") + "\n");
   const r = await g.call("decision_log", {});
   assert.equal(r.chain.whole, false);
+  assert.equal(r.chain.broken_total, 1);
   assert.deepEqual(r.chain.broken_at, [2]);
 });
 
@@ -153,4 +154,19 @@ test("gate processes writing at once (4 processes, 10 decisions each) make one w
   const r = await g.call("decision_log", { max_lines: 2000 });
   assert.equal(r.lines_total, 40);
   assert.deepEqual(r.chain, { whole: true });
+});
+
+test("planted: keeping a log aside never replaces a file already holding the name it tries", async () => {
+  const g = await gate();
+  const dir = join(g.dir, "state");
+  const taken = "decisions-unchained-taken.jsonl", free = "decisions-unchained-free.jsonl";
+  await writeFile(join(dir, taken), "an earlier kept log\n");
+  const names = [taken, free];
+  g.state.keptName = () => names.shift();
+  const old = '{"tool":"old"}\n';
+  await writeFile(logPath(g), old);
+  await g.call("take_lock", { name: "z", expected_minutes: 5 });
+  assert.equal(await readFile(join(dir, taken), "utf8"), "an earlier kept log\n");
+  assert.equal(await readFile(join(dir, free), "utf8"), old);
+  assert.equal(names.length, 0);
 });

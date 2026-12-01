@@ -188,10 +188,15 @@ export class GateState {
     });
   }
 
-  /** Gives a file a new, unused name (decisions-unchained-<time>-<random>.jsonl): link() fails rather than replace. */
+  /** A name for a kept-aside log: decisions-unchained-<time>-<random>.jsonl. */
+  keptName() {
+    return `decisions-unchained-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.jsonl`;
+  }
+
+  /** Gives a file a new, unused name: link() fails rather than replace an existing file, and then another name is tried. */
   async keepAside(name) {
     for (;;) {
-      const to = this.path(`decisions-unchained-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.jsonl`);
+      const to = this.path(this.keptName());
       try {
         await link(this.path(name), to);
       } catch (e) {
@@ -209,7 +214,7 @@ export class GateState {
     const unchained = [];
     for (const name of (await this.list("decisions-unchained-")).sort()) {
       const t = await readFile(this.path(name), "utf8");
-      unchained.push({ name, sha256: sha256(t), lines: t.split("\n").length - (t.endsWith("\n") ? 1 : 0) });
+      unchained.push({ name, sha256: sha256(t), lines: checkChain(t).lines.length });
     }
     return { text, unchained };
   }

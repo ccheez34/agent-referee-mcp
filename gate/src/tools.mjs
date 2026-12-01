@@ -271,7 +271,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       sha256: sha256(text),
       lines_total: lines.length,
       ends_with_newline: text === "" || text.endsWith("\n"),
-      chain: broken.length ? { whole: false, broken_at: broken.slice(0, 20) } : { whole: true },
+      chain: broken.length ? { whole: false, broken_total: broken.length, broken_at: broken.slice(0, 20) } : { whole: true },
       from_line: from,
       lines: page,
       next_from_line: next,
