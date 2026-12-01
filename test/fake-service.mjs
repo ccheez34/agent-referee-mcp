@@ -110,6 +110,8 @@ export async function startFakeService({ joinWaitSeconds = 15, reviewAnswer, tea
     const spent = teamSpent.get(member) ?? 0;
     return { funding: "team", member, member_daily: usdText(daily), member_spent_today: usdText(spent), member_left_today: usdText(daily - spent), team_daily: "$40.00", team_spent_today: usdText([...teamSpent.values()].reduce((a, b) => a + b, 0)), team_left_today: "$40.00", usable_now: usdText(daily - spent), resets: "00:00 UTC" };
   };
+  // The price list GET /reviewers serves (the server's defaults at 06a62fb); tests may change it through svc.prices.
+  const prices = { review: "$0.05", "review-3": "$0.20", "review-3-plus": "$0.50", "review-3-pro": "$0.75", "review-5": "$1.00" };
   const stats = { teamRequests: [], reviewCalls: 0, paidRequests: 0, settled: 0, unpaidAttempts: 0, payers: [], busy: false, freeRequests: 0, freeUsed: { review: 0, "review-3": 0 } };
   const FREE_PER_DAY = { review: 3, "review-3": 1 };
   const answerFor = reviewAnswer ?? (() => JSON.stringify({ verdict: "pass", confidence: "high", issues: [], reasoning: "Checked against the task." }));
@@ -255,6 +257,16 @@ export async function startFakeService({ joinWaitSeconds = 15, reviewAnswer, tea
         return send(res, 200, { review_id: payload.review_id, tier, result: payload.result, votes, receipt, note: "test", team: teamView(member) });
       }
       if (req.method === "GET" && path === "/health") return send(res, 200, { ok: true, status: stats.busy ? "degraded" : "ok", reasons: [] });
+      // The price list the MCP reads before paying (live: GET /reviewers). The stand-in's prices are the server's defaults
+      // at 06a62fb; a test can change them through svc.prices, and count the reads in stats.priceReads.
+      if (req.method === "GET" && path === "/reviewers") {
+        stats.priceReads = (stats.priceReads ?? 0) + 1;
+        const p = prices;
+        return send(res, 200, {
+          tiers: { review: { price: p.review }, "review-3": { price: p["review-3"], price_with_one_stronger_model: p["review-3-plus"] }, "review-3-pro": { price: p["review-3-pro"], open: false }, "review-5": { price: p["review-5"], open: false } },
+          stronger_models: ["openai/gpt-6-astra", "claude-fable-5-2"],
+        });
+      }
       if (req.method === "POST" && (path === "/review" || path === "/review-3")) {
         const tier = path.slice(1);
         // The real service's admission gate: at capacity it answers 503 busy before any payment.
@@ -331,6 +343,7 @@ export async function startFakeService({ joinWaitSeconds = 15, reviewAnswer, tea
     publicKey: PUBLIC_KEY,
     signingKey: SIGNING_KEY,
     stats,
+    prices,
     async close() {
       globalThis.fetch = realFetch;
       http.closeAllConnections?.();
