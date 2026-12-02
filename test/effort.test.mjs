@@ -63,7 +63,17 @@ test("effort is refused with free: true, and without the team allowance (a walle
   await assert.rejects(t2.review({ task, output: "22.2", effort: "low" }, { progress: () => {} }), /needs the team allowance.*Nothing was charged/);
   const t3 = await tools({ team: false });
   await assert.rejects(t3.review({ task, output: "22.2", effort: "low" }, { progress: () => {} }), /needs the team allowance/);
-  assert.equal(t2.calls.length + t3.calls.length, 0);
+  // Build 4's review: free: true without the team allowance is refused too, for the team allowance first.
+  const t4 = await tools({ team: false });
+  await assert.rejects(t4.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /needs the team allowance.*Nothing was charged/);
+  assert.equal(t2.calls.length + t3.calls.length + t4.calls.length, 0);
+});
+
+test("effort with pieces on the single review is refused before anything is sent (it is never dropped)", async () => {
+  // Build 4's review: the multi-piece body has no effort, so the single review must never take pieces.
+  const { review, calls } = await tools();
+  await assert.rejects(review({ task, tier: "review", effort: "low", pieces: [{ text: "a" }, { text: "b" }] }, { progress: () => {} }), /pieces are for review-3x2 and review-3x3/);
+  assert.equal(calls.length, 0);
 });
 
 test("effort outside low, medium and high is refused by the schema", async () => {

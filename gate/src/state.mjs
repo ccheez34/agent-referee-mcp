@@ -191,17 +191,21 @@ export class GateState {
         let first = null;
         try { first = JSON.parse(ends.first); } catch {}
         const firstIsEntry = first && typeof first === "object" && !Array.isArray(first);
-        if (firstIsEntry && first.prev === undefined) {
-          // Kept aside only when NO line has a prev (a true pre-chain log). A chained log whose first line lost its
-          // prev is chained onto as it is, and checkChain names it (0.8.1, the team's GL3: no silent reset).
+        // Kept aside only when NO line has a prev (a true pre-chain log), whatever its first line looks like: a garbled
+        // or non-object first line doesn't keep a pre-chain log in place (0.8.1, build 4's review). A chained log whose
+        // first line lost its prev is chained onto as it is, and checkChain names it (the team's GL3: no silent reset).
+        // A first line that carries a prev already shows a chained log, so the whole file is read only when it doesn't.
+        if (!(firstIsEntry && first.prev !== undefined)) {
           const whole = await readFile(this.path("decisions.jsonl"), "utf8");
           if (chainedLines(whole) === 0) {
             await this.keepAside("decisions.jsonl");
             ends = null;
           }
-        } else if (firstIsEntry && first.prev === GENESIS && !(await this.list("genesis-")).length) {
-          // A chain begun before start records existed (0.8.0): its start is recorded once, so a later start shows.
-          await this.recordStart(typeof first.at === "string" ? first.at : null, "backfill");
+        }
+        // A chained log with no start record (begun under 0.8.0, or its first line damaged) gets one now, once, so a
+        // later restart shows (build 4's review: build 3 recorded one only for an intact GENESIS head).
+        if (ends && !(await this.list("genesis-")).length) {
+          await this.recordStart(firstIsEntry && typeof first.at === "string" ? first.at : null, "backfill");
         }
       }
       if (ends && !ends.endsWithNewline) await appendFile(this.path("decisions.jsonl"), "\n");

@@ -10,12 +10,14 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
   sent, with nothing charged, as the service refuses it there. The service signs `reviewers.effort`
   (`{ level, max_tokens }`) into the receipt; the client's check (0.12.0) accepts it, and its signature covers it
   (a test with a signed receipt).
-- **The gate's decision log, after three rounds of attacks on its chain** (the team's own: one on 0.8.0, two on this
-  version):
-  - a log is kept aside only when **no** line in it has a `prev` (a true pre-chain log). A chained log whose first
-    line lost its `prev` is chained onto as it is, and `decision_log` names line 1 as broken: no silent reset.
-  - each new chain leaves a start record (`genesis-…`, added, never replaced); a chain begun under 0.8.0 gets one at
-    its next decision. So a log deleted, emptied or set aside after the chain began shows: the chain started twice.
+- **The gate's decision log, after the team's attacks on its chain** (one on 0.8.0, two on this version) **and an
+  outside review** (a review-3x3 of the fourth build):
+  - a log is kept aside only when **no** line in it has a `prev` (a true pre-chain log), and then whatever its first
+    line looks like (garbled, or not an object). A chained log whose first line lost its `prev` is chained onto as it
+    is, and `decision_log` names line 1 as broken: no silent reset.
+  - each new chain leaves a start record (`genesis-…`, added, never replaced); a chained log without one (begun under
+    0.8.0, or with a damaged first line) gets one at its next decision. So a log deleted, emptied or set aside after
+    the chain began shows: the chain started twice.
   - `decision_log` returns `alarms` (the summary then starts with `ALARM`): the chain started more than once; a
     kept-aside log holding chained lines; more than one kept-aside log; an entry named like a kept log that can't be
     read (a folder, or a name the gate refuses), reported instead of stopping the tool; a live log that can't be read.

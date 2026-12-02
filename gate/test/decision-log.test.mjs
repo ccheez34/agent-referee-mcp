@@ -185,6 +185,10 @@ test("planted (GL3): a chained log whose first line lost its prev is chained ont
   assert.equal(r.chain.whole, false);
   assert.equal(r.chain.broken_at[0], 1);
   assert.deepEqual(r.unchained_logs, []);
+  // Build 4's review: no second start record is written when such a log is chained onto, and a broken line is shown in
+  // chain, not as an alarm.
+  assert.equal(r.chain_starts, 1);
+  assert.deepEqual(r.alarms, []);
 });
 
 test("the first move-aside of a true pre-chain log raises no alarm, and the anchor names the head", async () => {
@@ -333,4 +337,46 @@ test("known limit (the CHANGELOG's Not covered): a log written again from a firs
   assert.equal(before.lines, 3);
   assert.equal(r.anchor.lines, 2);
   assert.notEqual(JSON.parse((await readFile(logPath(g), "utf8")).split("\n")[1]).prev, before.last_line_sha256);
+});
+
+// 0.8.1, the review of build 4 (review-3x3 c10108d8fc69dfe34336ed4a): a pre-chain log is kept aside whatever its first
+// line looks like, and a chained log with no start record gets one even when its first line is damaged.
+test("planted (build 4's review): a pre-chain log whose first line is garbled or not an object is kept aside too", async () => {
+  for (const first of ['{"tool":"cut', "[1,2]", "42", '"text"', ""]) {
+    const g = await gate();
+    await writeFile(logPath(g), first + '\n{"tool":"old-b"}\n');
+    await g.call("take_lock", { name: "x", expected_minutes: 5 });
+    const r = await g.call("decision_log", {});
+    assert.equal(r.unchained_logs.length, 1, first);
+    assert.equal(r.lines_total, 1, first);
+    assert.deepEqual(r.chain, { whole: true }, first);
+    assert.equal(r.chain_starts, 1, first);
+    assert.deepEqual(r.alarms, [], first);
+  }
+});
+
+test("planted (build 4's review): a chain with no start record whose first line is damaged gets one, so a later restart shows", async () => {
+  for (const damage of ["garbled", "no prev"]) {
+    const g = await gateWithLines(2);
+    const stateDir = join(g.dir, "state");
+    const { unlink } = await import("node:fs/promises");
+    for (const n of (await readdir(stateDir)).filter((n) => n.startsWith("genesis-"))) await unlink(join(stateDir, n));
+    const lines = (await readFile(logPath(g), "utf8")).trimEnd().split("\n");
+    const head = JSON.parse(lines[0]);
+    if (damage === "garbled") lines[0] = '{"tool":"cut';
+    else { delete head.prev; lines[0] = JSON.stringify(head); }
+    await writeFile(logPath(g), lines.join("\n") + "\n");
+    await g.call("take_lock", { name: "upgraded", expected_minutes: 5 });
+    let r = await g.call("decision_log", {});
+    assert.equal(r.lines_total, 3, damage);
+    assert.deepEqual(r.unchained_logs, [], damage);
+    assert.equal(r.chain_starts, 1, damage);
+    const rec = JSON.parse(await readFile(join(stateDir, (await readdir(stateDir)).find((n) => n.startsWith("genesis-"))), "utf8"));
+    assert.equal(rec.kind, "backfill", damage);
+    assert.equal(rec.chain_started_at, damage === "garbled" ? null : head.at, damage);
+    await unlink(logPath(g));
+    await g.call("take_lock", { name: "after-delete", expected_minutes: 5 });
+    r = await g.call("decision_log", {});
+    assert.ok(r.alarms.some((a) => /started 2 times/.test(a)), damage);
+  }
 });
