@@ -26,8 +26,8 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
     file's sha256, and `chain_starts`, the start records counted; `chain_starts` is also given on its own), for a
     record kept outside the gate: a chain alone can't show lines cut off its end, or a log written again in full,
     and a count above the recorded one means the chain started again since. A crash between a start record and the
-    chain's first line also leaves a second record, so a second start can have an innocent cause: compare it with
-    the anchor you recorded.
+    chain's first line, or during that line's write, also leaves a second record, so a second start can have an
+    innocent cause: compare it with the anchor you recorded.
   - Not covered by the log itself: a writer who reaches the gate's state folder and also removes the start records
     (and any kept logs); who writes the log again from a first line of its own (a `prev` of 64 zeros), leaving the
     start records alone; or who acts on a chain begun under 0.8.0 before the gate's first decision under 0.8.1. Only
