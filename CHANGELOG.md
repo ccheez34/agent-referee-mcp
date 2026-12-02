@@ -7,7 +7,8 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
 - **`effort` on `sealed_review`** (for the team's effort test): an optional `"low"`, `"medium"` or `"high"`, sent in
   the body of `POST /team/review` and recorded in the receipt by the service. It is taken only on a team-allowance
   single review (tier `review`); any other tier, a free review or a wallet payment is refused before anything is
-  sent, with nothing charged, as the service refuses it there.
+  sent, with nothing charged, as the service refuses it there. The service signs `reviewers.effort` (`{ level, max_tokens }`) into the
+  receipt; the client's check (0.12.0) accepts it and its signature covers it (a test with a signed receipt).
 - **The gate's decision log, after a review of its chain** (the team's attack on 0.8.0):
   - a log is kept aside only when **no** line in it has a `prev` (a true pre-chain log). A chained log whose first
     line lost its `prev` is chained onto as it is, and `decision_log` names line 1 as broken: no silent reset.
@@ -16,6 +17,9 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
     first line. The summary starts with `ALARM` when there is one.
   - `decision_log` returns `anchor` (the line count, the last line's sha256 and the file's sha256), for a record kept
     outside the gate: a chain alone can't show lines cut off its end, or a log written again in full.
+  - Not covered by the log itself: a writer who can reach the gate's state folder and strips every `prev` on a gate
+    that never had a pre-chain log, or removes the kept-aside logs too. Only the anchor, recorded where that writer
+    can't reach, shows those.
 
 ## 0.8.0 (released Dec 1, 2026)
 

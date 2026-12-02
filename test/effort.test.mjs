@@ -71,3 +71,56 @@ test("effort outside low, medium and high is refused by the schema", async () =>
   await assert.rejects(review({ task, output: "22.2", effort: "max" }, { progress: () => {} }));
   assert.equal(calls.length, 0);
 });
+
+// 5.0's 1320: the live service signs reviewers.effort = { level, max_tokens } into the receipt. The real client's
+// check (agent-referee-client, as sealed_review runs it in team mode, and verify_receipt offline) must accept it,
+// and the signature must cover it.
+import { generateKeyPairSync, sign as edSign, createHash } from "node:crypto";
+import { canonicalJson } from "agent-referee-client";
+import { buildTools, loadConfig } from "../src/server.mjs";
+
+const hex = (s) => createHash("sha256").update(s, "utf8").digest("hex");
+function signedEffortReceipt(output, level = "high") {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");
+  const payload = {
+    type: "review", service: "Agent Referee", review_id: "r-effort-signed", tier: "review", created_at: "2026-12-02T20:00:00.000Z",
+    network: "base", payer: null, funding: "team", title: "x3-eff-T1-01", task_sha256: hex(task), output_sha256: hex(output), criteria: null,
+    reviewers: { panel_selection: { mode: "custom" }, models: ["claude-sonnet-5-5"], temperature: null, format_version: "agent-referee-review-v4", prompt_sha256: "0".repeat(64), decision_rule: "single",
+      effort: { level, max_tokens: { low: 10000, medium: 16000, high: 24000 }[level] } },
+    votes: [{ reviewer: 1, model: "claude-sonnet-5-5", verdict: "pass", confidence: "high", issues: [], reasoning: "12.5 + 9.7 = 22.2." }],
+    result: { verdict: "pass", unanimous: true, tally: { pass: 1, needs_changes: 0, fail: 0, cannot_assess: 0 } },
+  };
+  const signature = edSign(null, Buffer.from(canonicalJson(payload), "utf8"), privateKey).toString("base64");
+  return { pub, receipt: { payload, signature, algorithm: "Ed25519", public_key: pub } };
+}
+
+async function realTeamTools(pub, answer) {
+  const config = loadConfig({ AGENT_REFEREE_URL: "https://example.invalid", AGENT_REFEREE_PUBLIC_KEYS: pub, AGENT_REFEREE_DATA_DIR: await tempDir(), AGENT_REFEREE_TEAM_MEMBER: "T3", AGENT_REFEREE_TEAM_TOKEN: TOKEN });
+  const sent = [];
+  const baseFetch = async (url, init = {}) => {
+    sent.push({ url: String(url?.href ?? url), method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+    if (String(url).endsWith("/team/review") && init.method === "POST") return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ error: "not in this test" }), { status: 404, headers: { "content-type": "application/json" } });
+  };
+  const tools = buildTools(config, { baseFetch, makePayingFetch: async () => assert.fail("nothing is paid") });
+  return { tools, sent, handler: (n) => tools.find((t) => t.name === n).handler };
+}
+
+test("a receipt carrying reviewers.effort passes the real client's check, in team mode and offline; a changed effort fails it", async () => {
+  const output = "22.2";
+  const { pub, receipt } = signedEffortReceipt(output, "high");
+  const answer = { review_id: receipt.payload.review_id, tier: "review", result: receipt.payload.result, votes: receipt.payload.votes, receipt, team: { member: "T3", usable_now: "$9.95" } };
+  const { sent, handler } = await realTeamTools(pub, answer);
+  const r = await handler("sealed_review")({ task, output, effort: "high", title: "x3-eff-T1-01" }, { progress: () => {} });
+  assert.equal(sent.at(-1).body.effort, "high");
+  assert.equal(r.check.ok, true, JSON.stringify(r.check.problems));
+  assert.deepEqual(r.receipt.payload.reviewers.effort, { level: "high", max_tokens: 24000 });
+  const offline = await handler("verify_receipt")({ receipt, task, output });
+  assert.equal(offline.ok ?? offline.check?.ok, true, JSON.stringify(offline));
+  // Control: the signature covers effort, so a receipt whose effort was changed after signing fails.
+  const changed = structuredClone(receipt);
+  changed.payload.reviewers.effort.level = "low";
+  const bad = await handler("verify_receipt")({ receipt: changed, task, output });
+  assert.equal(bad.ok ?? bad.check?.ok, false);
+});
