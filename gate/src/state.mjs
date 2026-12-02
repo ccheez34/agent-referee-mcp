@@ -190,20 +190,36 @@ export class GateState {
       if (ends) {
         let first = null;
         try { first = JSON.parse(ends.first); } catch {}
-        if (first && typeof first === "object" && !Array.isArray(first) && first.prev === undefined) {
+        const firstIsEntry = first && typeof first === "object" && !Array.isArray(first);
+        if (firstIsEntry && first.prev === undefined) {
           // Kept aside only when NO line has a prev (a true pre-chain log). A chained log whose first line lost its
-          // prev is chained onto as it is, and checkChain names line 1 (6.0's GL3: no silent reset).
+          // prev is chained onto as it is, and checkChain names it (0.8.1, the team's GL3: no silent reset).
           const whole = await readFile(this.path("decisions.jsonl"), "utf8");
           if (chainedLines(whole) === 0) {
             await this.keepAside("decisions.jsonl");
             ends = null;
           }
+        } else if (firstIsEntry && first.prev === GENESIS && !(await this.list("genesis-")).length) {
+          // A chain begun before start records existed (0.8.0): its start is recorded once, so a later start shows.
+          await this.recordStart(typeof first.at === "string" ? first.at : null, "backfill");
         }
       }
       if (ends && !ends.endsWithNewline) await appendFile(this.path("decisions.jsonl"), "\n");
-      const line = JSON.stringify({ at: new Date().toISOString(), ...entry, prev: ends ? sha256(ends.last) : GENESIS });
+      const at = new Date().toISOString();
+      // Every new chain leaves a start record (0.8.1, the team's M1): a second start, after the log was deleted,
+      // emptied or set aside, is an alarm in decision_log. The records are added, never replaced.
+      if (!ends) await this.recordStart(at, "start");
+      const line = JSON.stringify({ at, ...entry, prev: ends ? sha256(ends.last) : GENESIS });
       await appendFile(this.path("decisions.jsonl"), line + "\n");
     });
+  }
+
+  /** A chain-start record: genesis-<time>-<random>, never replacing another (createOnce links, it never overwrites). */
+  async recordStart(at, kind) {
+    for (;;) {
+      const name = `genesis-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}`;
+      if (await this.createOnce(name, { chain_started_at: at, kind })) return;
+    }
   }
 
   /** A name for a kept-aside log: decisions-unchained-<time>-<random>.jsonl. */
@@ -226,16 +242,29 @@ export class GateState {
     }
   }
 
-  /** The decision log as text ("" if there's none yet), and the names of any logs moved aside from before the chain. */
+  /** The decision log as text ("" if there's none yet), the logs moved aside from before the chain, how many of
+   *  their lines are chained, the kept-log entries that can't be read, the chain-start records, and whether the live
+   *  log itself could be read. Never throws on a strange entry: it reports it (0.8.1, the team's M3). */
   async readLog() {
-    const text = await readFile(this.path("decisions.jsonl"), "utf8").catch((e) => { if (e?.code === "ENOENT") return ""; throw e; });
+    let text = "", liveProblem = null;
+    try {
+      text = await readFile(this.path("decisions.jsonl"), "utf8");
+    } catch (e) {
+      if (e?.code !== "ENOENT") liveProblem = String(e?.code ?? "unreadable");
+    }
     const unchained = [];
     const chainedIn = {};
+    let unreadable = 0;
     for (const name of (await this.list("decisions-unchained-")).sort()) {
-      const t = await readFile(this.path(name), "utf8");
-      unchained.push({ name, sha256: sha256(t), lines: checkChain(t).lines.length });
-      chainedIn[name] = chainedLines(t);
+      try {
+        const t = await readFile(this.path(name), "utf8");
+        unchained.push({ name, sha256: sha256(t), lines: checkChain(t).lines.length });
+        chainedIn[name] = chainedLines(t);
+      } catch {
+        unreadable++;
+      }
     }
-    return { text, unchained, chainedIn };
+    const starts = (await this.list("genesis-")).length;
+    return { text, unchained, chainedIn, unreadable, starts, liveProblem };
   }
 }

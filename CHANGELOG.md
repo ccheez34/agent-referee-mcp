@@ -12,14 +12,18 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
 - **The gate's decision log, after a review of its chain** (the team's attack on 0.8.0):
   - a log is kept aside only when **no** line in it has a `prev` (a true pre-chain log). A chained log whose first
     line lost its `prev` is chained onto as it is, and `decision_log` names line 1 as broken: no silent reset.
-  - `decision_log` returns `alarms`: a kept-aside log holding chained lines, more than one kept-aside log (only the
-    pre-chain log of the gate's first decision under 0.8 is expected), or a log kept aside after the live chain's
-    first line. The summary starts with `ALARM` when there is one.
-  - `decision_log` returns `anchor` (the line count, the last line's sha256 and the file's sha256), for a record kept
-    outside the gate: a chain alone can't show lines cut off its end, or a log written again in full.
-  - Not covered by the log itself: a writer who can reach the gate's state folder and strips every `prev` on a gate
-    that never had a pre-chain log, or removes the kept-aside logs too. Only the anchor, recorded where that writer
-    can't reach, shows those.
+  - each new chain leaves a start record (`genesis-…`, added, never replaced); a chain begun under 0.8.0 gets one at
+    its next decision. So a log deleted, emptied or set aside after the chain began shows: the chain started twice.
+  - `decision_log` returns `alarms` (the summary then starts with `ALARM`): the chain started more than once; a
+    kept-aside log holding chained lines; more than one kept-aside log; an entry named like a kept log that can't be
+    read (a folder, or a name the gate refuses), reported instead of stopping the tool; a live log that can't be read.
+    Kept logs are named in alarms by their sha256, never by their file names.
+  - `decision_log` returns `anchor` (the line count, the last line's sha256, which is the next line's `prev`, and the
+    file's sha256) and `chain_starts`, for a record kept outside the gate: a chain alone can't show lines cut off its
+    end, or a log written again in full.
+  - Not covered by the log itself: a writer who reaches the gate's state folder and also removes the start records
+    (and any kept logs), or who acts on a chain begun under 0.8.0 before the gate's first decision under 0.8.1. Only
+    the anchor, recorded where that writer can't reach, shows those.
 
 ## 0.8.0 (released Dec 1, 2026)
 

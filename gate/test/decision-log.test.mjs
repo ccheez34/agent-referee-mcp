@@ -212,6 +212,7 @@ test("planted: stripping every prev resets the chain, and decision_log calls the
   const r = await g.call("decision_log", {});
   assert.equal(r.unchained_logs.length, 2);
   assert.ok(r.alarms.some((a) => /2 logs were kept aside/.test(a)));
+  assert.ok(r.alarms.some((a) => /started 2 times/.test(a)));
   assert.match(r.summary, /^ALARM \(/);
 });
 
@@ -221,12 +222,80 @@ test("planted: a kept-aside log that holds chained lines is an alarm", async () 
   const name = "decisions-unchained-2026-01-01T00-00-00-000Z-aaaaaaaa.jsonl";
   await writeFile(join(g.dir, "state", name), chained);
   const r = await g.call("decision_log", {});
-  assert.ok(r.alarms.some((a) => a.startsWith(`${name} holds 2 chained line(s)`)));
+  assert.ok(r.alarms.some((a) => /^A kept-aside log \(sha256 [0-9a-f]{12}\) holds 2 chained line\(s\)/.test(a)));
+  // A kept log is named by its sha256: words in its file name never reach the alarms or the summary (the team's M4).
+  assert.ok(!r.alarms.join(" ").includes("aaaaaaaa") && !r.summary.includes(name));
 });
 
-test("planted: a log kept aside after the live chain's first line is an alarm", async () => {
-  const g = await gateWithLines(1);
-  await writeFile(join(g.dir, "state", "decisions-unchained-2099-01-01T00-00-00-000Z-bbbbbbbb.jsonl"), '{"tool":"late"}\n');
+// 0.8.1, the team's attack on build 2 (M1: a deleted or emptied log restarted the chain with no alarm; M3: a strange
+// kept-log entry made decision_log throw).
+test("a fresh gate's chain starts once: one start record, no alarm", async () => {
+  const g = await gateWithLines(3);
   const r = await g.call("decision_log", {});
-  assert.ok(r.alarms.some((a) => /kept aside after the live chain's first line/.test(a)));
+  assert.equal(r.chain_starts, 1);
+  assert.deepEqual(r.alarms, []);
+});
+
+test("planted (M1): deleting or emptying the live log restarts the chain, and the second start is an alarm", async () => {
+  for (const cut of ["delete", "empty"]) {
+    const g = await gateWithLines(3);
+    if (cut === "delete") await (await import("node:fs/promises")).unlink(logPath(g));
+    else await writeFile(logPath(g), "");
+    await g.call("take_lock", { name: "after", expected_minutes: 5 });
+    const r = await g.call("decision_log", {});
+    assert.equal(r.lines_total, 1);
+    assert.deepEqual(r.chain, { whole: true });
+    assert.equal(r.chain_starts, 2);
+    assert.ok(r.alarms.some((a) => /started 2 times/.test(a)), cut);
+    assert.match(r.summary, /^ALARM \(/);
+  }
+});
+
+test("planted (M1): stripping every prev on a gate that never had a pre-chain log is an alarm too", async () => {
+  const g = await gateWithLines(3);
+  const stripped = (await readFile(logPath(g), "utf8")).trimEnd().split("\n").map((l) => { const e = JSON.parse(l); delete e.prev; return JSON.stringify(e); });
+  await writeFile(logPath(g), stripped.join("\n") + "\n");
+  await g.call("take_lock", { name: "after", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.equal(r.unchained_logs.length, 1);
+  assert.ok(r.alarms.some((a) => /started 2 times/.test(a)));
+});
+
+test("a chain begun under 0.8.0 (no start record) gets one at the next decision, so a later restart still shows", async () => {
+  const g = await gateWithLines(2);
+  const stateDir = join(g.dir, "state");
+  for (const n of (await readdir(stateDir)).filter((n) => n.startsWith("genesis-"))) await (await import("node:fs/promises")).unlink(join(stateDir, n));
+  await g.call("take_lock", { name: "upgraded", expected_minutes: 5 });
+  let r = await g.call("decision_log", {});
+  assert.equal(r.chain_starts, 1);
+  assert.deepEqual(r.alarms, []);
+  const rec = JSON.parse(await readFile(join(stateDir, (await readdir(stateDir)).find((n) => n.startsWith("genesis-"))), "utf8"));
+  assert.equal(rec.kind, "backfill");
+  assert.equal(rec.chain_started_at, JSON.parse((await readFile(logPath(g), "utf8")).split("\n")[0]).at);
+  await (await import("node:fs/promises")).unlink(logPath(g));
+  await g.call("take_lock", { name: "after-delete", expected_minutes: 5 });
+  r = await g.call("decision_log", {});
+  assert.ok(r.alarms.some((a) => /started 2 times/.test(a)));
+});
+
+test("planted (M3): a folder or a refused name among the kept logs is an alarm, and decision_log still answers", async () => {
+  const g = await gateWithLines(2);
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(join(g.dir, "state", "decisions-unchained-x"));
+  await writeFile(join(g.dir, "state", "decisions-unchained- note"), '{"tool":"odd"}\n');
+  const r = await g.call("decision_log", {});
+  assert.equal(r.lines_total, 2);
+  assert.ok(r.alarms.some((a) => /^2 entries named like a kept-aside log can't be read/.test(a)));
+  assert.equal(r.anchor.lines, 2);
+  assert.ok(!r.summary.includes(" note"));
+});
+
+test("planted: a live log that can't be read (a folder in its place) is an alarm, not an empty log that reads whole", async () => {
+  const g = await gateWithLines(1);
+  const { unlink, mkdir } = await import("node:fs/promises");
+  await unlink(logPath(g));
+  await mkdir(logPath(g));
+  const r = await g.call("decision_log", {});
+  assert.ok(r.alarms.some((a) => /^The live log can't be read/.test(a)));
+  assert.match(r.summary, /^ALARM \(/);
 });
