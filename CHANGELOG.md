@@ -7,9 +7,10 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
 - **`effort` on `sealed_review`** (for the team's effort test): an optional `"low"`, `"medium"` or `"high"`, sent in
   the body of `POST /team/review` and recorded in the receipt by the service. It is taken only on a team-allowance
   single review (tier `review`); any other tier, a free review or a wallet payment is refused before anything is
-  sent, with nothing charged, as the service refuses it there. The service signs `reviewers.effort` (`{ level, max_tokens }`) into the
-  receipt; the client's check (0.12.0) accepts it and its signature covers it (a test with a signed receipt).
-- **The gate's decision log, after a review of its chain** (the team's attack on 0.8.0):
+  sent, with nothing charged, as the service refuses it there. The service signs `reviewers.effort`
+  (`{ level, max_tokens }`) into the receipt; the client's check (0.12.0) accepts it, and its signature covers it
+  (a test with a signed receipt).
+- **The gate's decision log, after two attacks on its chain** (the team's, on 0.8.0 and on this version):
   - a log is kept aside only when **no** line in it has a `prev` (a true pre-chain log). A chained log whose first
     line lost its `prev` is chained onto as it is, and `decision_log` names line 1 as broken: no silent reset.
   - each new chain leaves a start record (`genesis-…`, added, never replaced); a chain begun under 0.8.0 gets one at
