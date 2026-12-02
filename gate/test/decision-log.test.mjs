@@ -196,8 +196,8 @@ test("the first move-aside of a true pre-chain log raises no alarm, and the anch
   assert.deepEqual(r.alarms, []);
   const text = await readFile(logPath(g), "utf8");
   const last = text.trimEnd().split("\n").at(-1);
-  assert.deepEqual(r.anchor, { lines: 2, last_line_sha256: sha256(last), file_sha256: sha256(text) });
-  assert.match(r.summary, new RegExp(`record the anchor \\(2 lines, last line sha256 ${sha256(last)}\\)`));
+  assert.deepEqual(r.anchor, { lines: 2, last_line_sha256: sha256(last), file_sha256: sha256(text), chain_starts: 1 });
+  assert.match(r.summary, new RegExp(`record the anchor \\(2 lines, last line sha256 ${sha256(last)}, chain starts 1\\)`));
   assert.doesNotMatch(r.summary, /ALARM/);
 });
 
@@ -246,6 +246,7 @@ test("planted (M1): deleting or emptying the live log restarts the chain, and th
     assert.equal(r.lines_total, 1);
     assert.deepEqual(r.chain, { whole: true });
     assert.equal(r.chain_starts, 2);
+    assert.equal(r.anchor.chain_starts, 2);
     assert.ok(r.alarms.some((a) => /started 2 times/.test(a)), cut);
     assert.match(r.summary, /^ALARM \(/);
   }
@@ -298,4 +299,38 @@ test("planted: a live log that can't be read (a folder in its place) is an alarm
   const r = await g.call("decision_log", {});
   assert.ok(r.alarms.some((a) => /^The live log can't be read/.test(a)));
   assert.match(r.summary, /^ALARM \(/);
+});
+
+// 0.8.1, the team's probe of build 3 (N2: a crash between a start record and the chain's first line leaves a second
+// record, and once that alarm is explained, only a count kept outside shows the next reset; N1: a known limit).
+test("the anchor carries chain_starts, so a reset after an explained second start still shows against the recorded count", async () => {
+  const g = await gateWithLines(2);
+  // A crash between a start record and the first line leaves a record of its own: written here by hand.
+  await writeFile(join(g.dir, "state", "genesis-2026-01-01T00-00-00-000Z-cccccccc"), JSON.stringify({ chain_started_at: "2026-01-01T00:00:00.000Z", kind: "start" }));
+  let r = await g.call("decision_log", {});
+  assert.equal(r.anchor.chain_starts, 2);
+  assert.ok(r.alarms.some((a) => /started 2 times/.test(a)));
+  const recorded = r.anchor;
+  await (await import("node:fs/promises")).unlink(logPath(g));
+  await g.call("take_lock", { name: "after-reset", expected_minutes: 5 });
+  r = await g.call("decision_log", {});
+  assert.equal(r.anchor.chain_starts, 3);
+  assert.ok(r.anchor.chain_starts > recorded.chain_starts);
+  assert.match(r.summary, /chain starts 3\)/);
+});
+
+test("known limit (the CHANGELOG's Not covered): a log written again from a first line of its own reads whole; only the anchor shows it", async () => {
+  const g = await gateWithLines(3);
+  const before = (await g.call("decision_log", {})).anchor;
+  const forged = JSON.stringify({ at: new Date().toISOString(), tool: "take_lock", name: "forged", prev: GENESIS });
+  await writeFile(logPath(g), forged + "\n");
+  await g.call("take_lock", { name: "after-forge", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.deepEqual(r.chain, { whole: true });
+  assert.deepEqual(r.alarms, []);
+  assert.equal(r.anchor.chain_starts, 1);
+  // What shows it: the anchor recorded outside the gate before the rewrite no longer matches the log's history.
+  assert.equal(before.lines, 3);
+  assert.equal(r.anchor.lines, 2);
+  assert.notEqual(JSON.parse((await readFile(logPath(g), "utf8")).split("\n")[1]).prev, before.last_line_sha256);
 });

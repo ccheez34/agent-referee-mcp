@@ -10,7 +10,8 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
   sent, with nothing charged, as the service refuses it there. The service signs `reviewers.effort`
   (`{ level, max_tokens }`) into the receipt; the client's check (0.12.0) accepts it, and its signature covers it
   (a test with a signed receipt).
-- **The gate's decision log, after two attacks on its chain** (the team's, on 0.8.0 and on this version):
+- **The gate's decision log, after three rounds of attacks on its chain** (the team's own: one on 0.8.0, two on this
+  version):
   - a log is kept aside only when **no** line in it has a `prev` (a true pre-chain log). A chained log whose first
     line lost its `prev` is chained onto as it is, and `decision_log` names line 1 as broken: no silent reset.
   - each new chain leaves a start record (`genesis-…`, added, never replaced); a chain begun under 0.8.0 gets one at
@@ -19,12 +20,17 @@ From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
     kept-aside log holding chained lines; more than one kept-aside log; an entry named like a kept log that can't be
     read (a folder, or a name the gate refuses), reported instead of stopping the tool; a live log that can't be read.
     Kept logs are named in alarms by their sha256, never by their file names.
-  - `decision_log` returns `anchor` (the line count, the last line's sha256, which is the next line's `prev`, and the
-    file's sha256) and `chain_starts`, for a record kept outside the gate: a chain alone can't show lines cut off its
-    end, or a log written again in full.
+  - `decision_log` returns `anchor` (the line count, the last line's sha256, which is the next line's `prev`, the
+    file's sha256, and `chain_starts`, the start records counted; `chain_starts` is also given on its own), for a
+    record kept outside the gate: a chain alone can't show lines cut off its end, or a log written again in full,
+    and a count above the recorded one means the chain started again since. A crash between a start record and the
+    chain's first line also leaves a second record, so a second start can have an innocent cause: compare it with
+    the anchor you recorded.
   - Not covered by the log itself: a writer who reaches the gate's state folder and also removes the start records
-    (and any kept logs), or who acts on a chain begun under 0.8.0 before the gate's first decision under 0.8.1. Only
-    the anchor, recorded where that writer can't reach, shows those.
+    (and any kept logs); who writes the log again from a first line of its own (a `prev` of 64 zeros), leaving the
+    start records alone; or who acts on a chain begun under 0.8.0 before the gate's first decision under 0.8.1. Only
+    the anchor, recorded where that writer can't reach, shows those. On Linux and macOS, a named pipe put in the
+    state folder under a kept log's name can also stall `decision_log`.
 
 ## 0.8.0 (released Dec 1, 2026)
 
