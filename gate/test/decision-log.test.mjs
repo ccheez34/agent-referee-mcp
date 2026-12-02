@@ -170,3 +170,63 @@ test("planted: keeping a log aside never replaces a file already holding the nam
   assert.equal(await readFile(join(dir, free), "utf8"), old);
   assert.equal(names.length, 0);
 });
+
+// 0.8.1, 6.0's 0837 (GL3 and suggestions 1 and 3).
+test("planted (GL3): a chained log whose first line lost its prev is chained onto, not moved aside; line 1 is named", async () => {
+  const g = await gateWithLines(3);
+  const lines = (await readFile(logPath(g), "utf8")).trimEnd().split("\n");
+  const first = JSON.parse(lines[0]);
+  delete first.prev;
+  lines[0] = JSON.stringify(first);
+  await writeFile(logPath(g), lines.join("\n") + "\n");
+  await g.call("take_lock", { name: "after", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.equal(r.lines_total, 4, "nothing was moved aside");
+  assert.equal(r.chain.whole, false);
+  assert.equal(r.chain.broken_at[0], 1);
+  assert.deepEqual(r.unchained_logs, []);
+});
+
+test("the first move-aside of a true pre-chain log raises no alarm, and the anchor names the head", async () => {
+  const g = await gate();
+  await writeFile(logPath(g), '{"tool":"old-a"}\n{"tool":"old-b"}\n');
+  await g.call("take_lock", { name: "x", expected_minutes: 5 });
+  await g.call("take_lock", { name: "y", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.deepEqual(r.alarms, []);
+  const text = await readFile(logPath(g), "utf8");
+  const last = text.trimEnd().split("\n").at(-1);
+  assert.deepEqual(r.anchor, { lines: 2, last_line_sha256: sha256(last), file_sha256: sha256(text) });
+  assert.match(r.summary, new RegExp(`record the anchor \\(2 lines, last line sha256 ${sha256(last)}\\)`));
+  assert.doesNotMatch(r.summary, /ALARM/);
+});
+
+test("planted: stripping every prev resets the chain, and decision_log calls the second kept log an alarm", async () => {
+  const g = await gate();
+  await writeFile(logPath(g), '{"tool":"old"}\n');
+  await g.call("take_lock", { name: "a", expected_minutes: 5 });
+  await g.call("take_lock", { name: "b", expected_minutes: 5 });
+  const stripped = (await readFile(logPath(g), "utf8")).trimEnd().split("\n").map((l) => { const e = JSON.parse(l); delete e.prev; return JSON.stringify(e); });
+  await writeFile(logPath(g), stripped.join("\n") + "\n");
+  await g.call("take_lock", { name: "c", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.equal(r.unchained_logs.length, 2);
+  assert.ok(r.alarms.some((a) => /2 logs were kept aside/.test(a)));
+  assert.match(r.summary, /^ALARM \(/);
+});
+
+test("planted: a kept-aside log that holds chained lines is an alarm", async () => {
+  const g = await gateWithLines(2);
+  const chained = await readFile(logPath(g), "utf8");
+  const name = "decisions-unchained-2026-01-01T00-00-00-000Z-aaaaaaaa.jsonl";
+  await writeFile(join(g.dir, "state", name), chained);
+  const r = await g.call("decision_log", {});
+  assert.ok(r.alarms.some((a) => a.startsWith(`${name} holds 2 chained line(s)`)));
+});
+
+test("planted: a log kept aside after the live chain's first line is an alarm", async () => {
+  const g = await gateWithLines(1);
+  await writeFile(join(g.dir, "state", "decisions-unchained-2099-01-01T00-00-00-000Z-bbbbbbbb.jsonl"), '{"tool":"late"}\n');
+  const r = await g.call("decision_log", {});
+  assert.ok(r.alarms.some((a) => /kept aside after the live chain's first line/.test(a)));
+});

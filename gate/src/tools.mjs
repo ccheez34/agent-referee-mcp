@@ -261,8 +261,20 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
 
   async function decisionLog(args = {}) {
     check(args, logSchema);
-    const { text, unchained } = await state.readLog();
+    const { text, unchained, chainedIn = {} } = await state.readLog();
     const { lines, broken } = checkChain(text);
+    // 0.8.1 (6.0's 0837): the anchor to record outside the gate, and alarms for a log moved aside after the chain began.
+    const anchor = { lines: lines.length, last_line_sha256: lines.length ? sha256(lines.at(-1)) : null, file_sha256: sha256(text) };
+    const alarms = [];
+    for (const u of unchained) if (chainedIn[u.name] > 0) alarms.push(`${u.name} holds ${chainedIn[u.name]} chained line(s): a chain was moved aside.`);
+    if (unchained.length > 1) alarms.push(`${unchained.length} logs were kept aside; only one, from before the chain, is expected (at the gate's first decision under 0.8): a later one means the live log was replaced.`);
+    let firstAt = null;
+    try { firstAt = Date.parse(JSON.parse(lines[0] ?? "null")?.at); } catch {}
+    for (const u of unchained) {
+      const m = /^decisions-unchained-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-/.exec(u.name);
+      const kept = m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : NaN;
+      if (Number.isFinite(firstAt) && Number.isFinite(kept) && kept > firstAt) alarms.push(`${u.name} was kept aside after the live chain's first line: the chain was reset.`);
+    }
     const from = args.from_line ?? 1;
     const page = lines.slice(from - 1, from - 1 + (args.max_lines ?? 500));
     const next = from - 1 + page.length < lines.length ? from + page.length : null;
@@ -276,7 +288,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       lines: page,
       next_from_line: next,
       unchained_logs: unchained,
-      summary: `${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page (pages joined with newlines${text === "" || text.endsWith("\n") ? ", plus a final newline" : ", with no final newline: the file lacks one"}). A chain can't show lines cut off the end: record this sha256 and line count where the gate can't change them.${unchained.length ? ` ${unchained.length} log(s) from before the chain were kept aside.` : ""}`,
+      alarms,
+      anchor,
+      summary: `${alarms.length ? `ALARM (${alarms.length}): ${alarms[0]} ` : ""}${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page (pages joined with newlines${text === "" || text.endsWith("\n") ? ", plus a final newline" : ", with no final newline: the file lacks one"}). A chain can't show lines cut off the end: record the anchor (${anchor.lines} lines, last line sha256 ${anchor.last_line_sha256 ?? "none"}) where the gate can't change it.${unchained.length ? ` ${unchained.length} log(s) kept aside.` : ""}`,
     };
   }
 

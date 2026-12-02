@@ -379,6 +379,12 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         description: 'Optional weighted criteria, e.g. [{"name": "accuracy", "weight": 3}]. Each reviewer scores 0-10 per criterion.',
       },
       panel: panelSchema,
+      effort: {
+        type: "string",
+        enum: ["low", "medium", "high"],
+        description:
+          "Team allowance only, single review (tier \"review\") only: how hard the reviewer thinks (low, medium or high), recorded in the receipt. Refused before anything is sent, with nothing charged, for any other tier, a free review, or a wallet payment, as the service refuses it there. Leave it out for the reviewer's default.",
+      },
       wait_seconds: {
         type: "integer",
         minimum: 0,
@@ -430,7 +436,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp. Nothing was used.");
     const body = n
       ? { task: args.task, pieces: args.pieces, title: args.title, criteria: args.criteria, panel: args.panel }
-      : { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel };
+      : { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel, ...(args.effort !== undefined ? { effort: args.effort } : {}) };
     let r;
     try {
       progress(`Sending to ${reviewersLabel(tier)} (team allowance, member ${team.member})…`);
@@ -603,6 +609,13 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         const pe = smallPanelProblem(args.panel);
         if (pe) throw new ToolError(`${pe} Nothing was charged.`);
       }
+    }
+    // effort (0.8.1, for 5.0's effort test): the service takes it on a team single review only, so it's refused here,
+    // before any payment is set up or anything is sent, everywhere else.
+    if (args.effort !== undefined) {
+      if (tier !== "review") throw new ToolError(`effort is for the single review (tier "review") on the team allowance only; ${tier} takes none. Nothing was charged.`);
+      if (!team) throw new ToolError("effort needs the team allowance (AGENT_REFEREE_TEAM_MEMBER): the service takes it only on a team review, never on a wallet payment or a free review. Nothing was charged.");
+      if (args.free === true) throw new ToolError("effort can't go with free: true (a free review takes no effort setting); leave one out. Nothing was charged.");
     }
     if (args.criteria && new Set(args.criteria.map((c) => c.name.trim())).size !== args.criteria.length) throw new ToolError("criteria names must be unique.");
     if (args.criteria?.some((c) => !c.name.trim() || /[\n\r]/.test(c.name))) throw new ToolError("Each criteria name must be text on one line. Nothing was charged.");

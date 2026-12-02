@@ -26,6 +26,18 @@ export function checkChain(text) {
   return { lines, broken };
 }
 
+/** How many of a log's lines carry a prev (were written by a chaining gate). A log is from before the chain only if
+ *  none does (0.8.1, 6.0's GL3: a chained log whose first line lost its prev is no longer taken for one). */
+export function chainedLines(text) {
+  let n = 0;
+  for (const l of text.split("\n")) {
+    let e = null;
+    try { e = JSON.parse(l); } catch {}
+    if (e && typeof e === "object" && !Array.isArray(e) && e.prev !== undefined) n++;
+  }
+  return n;
+}
+
 export class GateState {
   constructor(dir) {
     if (!dir) throw new Error("The gate needs a state folder (GATE_STATE_DIR).");
@@ -164,8 +176,9 @@ export class GateState {
    * Each line carries prev, the sha256 of the line before it (the first line: GENESIS), so a removed, changed or
    * added line breaks the chain and decision_log names where. Appends wait on a mutex, so two gate processes
    * sharing the folder can't both chain to the same line.
-   * - A log from before the chain (its FIRST line has no prev) is kept aside whole under a new name made with
+   * - A log from before the chain (NO line in it has a prev) is kept aside whole under a new name made with
    *   link(), which never replaces a file, and a new chain starts. Nothing else is ever moved or rewritten.
+   *   A chained log whose first line lost its prev is chained onto as it is (0.8.1, 6.0's GL3).
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.
@@ -178,8 +191,13 @@ export class GateState {
         let first = null;
         try { first = JSON.parse(ends.first); } catch {}
         if (first && typeof first === "object" && !Array.isArray(first) && first.prev === undefined) {
-          await this.keepAside("decisions.jsonl");
-          ends = null;
+          // Kept aside only when NO line has a prev (a true pre-chain log). A chained log whose first line lost its
+          // prev is chained onto as it is, and checkChain names line 1 (6.0's GL3: no silent reset).
+          const whole = await readFile(this.path("decisions.jsonl"), "utf8");
+          if (chainedLines(whole) === 0) {
+            await this.keepAside("decisions.jsonl");
+            ends = null;
+          }
         }
       }
       if (ends && !ends.endsWithNewline) await appendFile(this.path("decisions.jsonl"), "\n");
@@ -212,10 +230,12 @@ export class GateState {
   async readLog() {
     const text = await readFile(this.path("decisions.jsonl"), "utf8").catch((e) => { if (e?.code === "ENOENT") return ""; throw e; });
     const unchained = [];
+    const chainedIn = {};
     for (const name of (await this.list("decisions-unchained-")).sort()) {
       const t = await readFile(this.path(name), "utf8");
       unchained.push({ name, sha256: sha256(t), lines: checkChain(t).lines.length });
+      chainedIn[name] = chainedLines(t);
     }
-    return { text, unchained };
+    return { text, unchained, chainedIn };
   }
 }
