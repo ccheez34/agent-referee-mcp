@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.1 (unreleased)
+## 0.8.1 (2026-12-02)
 
 From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
 
