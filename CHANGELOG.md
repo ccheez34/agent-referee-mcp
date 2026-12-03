@@ -1,6 +1,40 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.1 (unreleased)
+
+From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).
+
+- **`effort` on `sealed_review`** (for the team's effort test): an optional `"low"`, `"medium"` or `"high"`, sent in
+  the body of `POST /team/review` and recorded in the receipt by the service. It is taken only on a team-allowance
+  single review (tier `review`); any other tier, a free review or a wallet payment is refused before anything is
+  sent, with nothing charged, as the service refuses it there. The service signs `reviewers.effort`
+  (`{ level, max_tokens }`) into the receipt; the client's check (0.12.0) accepts it, and its signature covers it
+  (a test with a signed receipt).
+- **The gate's decision log, after the team's attacks on its chain** (one on 0.8.0, two on this version) **and an
+  outside review** (a review-3x3 of the fourth build):
+  - a log is kept aside only when **no** line in it has a `prev` (a true pre-chain log), and then whatever its first
+    line looks like (garbled, or not an object). A chained log whose first line lost its `prev` is chained onto as it
+    is, and `decision_log` names line 1 as broken: no silent reset.
+  - each new chain leaves a start record (`genesis-…`, added, never replaced); a chained log without one (begun under
+    0.8.0, or with a damaged first line) gets one at its next decision. So a log deleted, emptied or set aside after
+    the chain began shows: the chain started twice.
+  - `decision_log` returns `alarms` (the summary then starts with `ALARM`): the chain started more than once; a
+    kept-aside log holding chained lines; more than one kept-aside log; an entry named like a kept log that can't be
+    read (a folder, or a name the gate refuses), reported instead of stopping the tool; a live log that can't be read.
+    Kept logs are named in alarms by their sha256, never by their file names.
+  - `decision_log` returns `anchor` (the line count, the last line's sha256, which is the next line's `prev`, the
+    file's sha256, and `chain_starts`, the start records counted; `chain_starts` is also given on its own), for a
+    record kept outside the gate: a chain alone can't show lines cut off its end, or a log written again in full,
+    and a count above the recorded one means the chain started again since. A crash between a start record and the
+    chain's first line, or during that line's write, also leaves a second record, so a second start can have an
+    innocent cause: compare it with the anchor you recorded.
+  - Not covered by the log itself: a writer who reaches the gate's state folder and also removes the start records
+    (and any kept logs); who writes the log again from a first line of its own (a `prev` of 64 zeros), leaving the
+    start records alone; or who acts on a chain begun under 0.8.0 before the gate's first decision under 0.8.1. Only
+    the anchor, recorded where that writer can't reach, shows those. On Linux and macOS, a named pipe put in the
+    state folder under a kept log's name can also stall `decision_log`.
+
+## 0.8.0 (released Dec 1, 2026)
 
 From 0.7.0. Needs agent-referee-client 0.12.0.
 

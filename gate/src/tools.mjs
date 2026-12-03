@@ -261,8 +261,19 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
 
   async function decisionLog(args = {}) {
     check(args, logSchema);
-    const { text, unchained } = await state.readLog();
+    const { text, unchained, chainedIn = {}, unreadable = 0, starts = 0, liveProblem = null } = await state.readLog();
     const { lines, broken } = checkChain(text);
+    // 0.8.1 (the team's attacks on 0.8.0 and 0.8.1): the anchor to record outside the gate, and the alarms. Kept logs
+    // are named here by their sha256, never by their file names, so words in a name can't reach the summary.
+    // chain_starts is in the anchor too (the team's N2 on build 3): once a second start is explained (a crash between a
+    // start record and the first line leaves one), only a recorded count shows a later reset.
+    const anchor = { lines: lines.length, last_line_sha256: lines.length ? sha256(lines.at(-1)) : null, file_sha256: sha256(text), chain_starts: starts };
+    const alarms = [];
+    if (liveProblem) alarms.push(`The live log can't be read (${liveProblem.slice(0, 20)}): what's shown is empty, not the log.`);
+    if (starts > 1) alarms.push(`The chain was started ${starts} times: only one start is expected, so the live log was deleted, emptied or set aside after it began.`);
+    for (const u of unchained) if (chainedIn[u.name] > 0) alarms.push(`A kept-aside log (sha256 ${u.sha256.slice(0, 12)}) holds ${chainedIn[u.name]} chained line(s): a chain was moved aside.`);
+    if (unchained.length > 1) alarms.push(`${unchained.length} logs were kept aside; only one, from before the chain, is expected.`);
+    if (unreadable) alarms.push(`${unreadable} entr${unreadable === 1 ? "y" : "ies"} named like a kept-aside log can't be read (a folder, or a name the gate refuses).`);
     const from = args.from_line ?? 1;
     const page = lines.slice(from - 1, from - 1 + (args.max_lines ?? 500));
     const next = from - 1 + page.length < lines.length ? from + page.length : null;
@@ -276,7 +287,10 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       lines: page,
       next_from_line: next,
       unchained_logs: unchained,
-      summary: `${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page (pages joined with newlines${text === "" || text.endsWith("\n") ? ", plus a final newline" : ", with no final newline: the file lacks one"}). A chain can't show lines cut off the end: record this sha256 and line count where the gate can't change them.${unchained.length ? ` ${unchained.length} log(s) from before the chain were kept aside.` : ""}`,
+      alarms,
+      anchor,
+      chain_starts: starts,
+      summary: `${alarms.length ? `ALARM (${alarms.length}): ${alarms[0]} ` : ""}${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page (pages joined with newlines${text === "" || text.endsWith("\n") ? ", plus a final newline" : ", with no final newline: the file lacks one"}). A chain can't show lines cut off the end: record the anchor (${anchor.lines} lines, last line sha256 ${anchor.last_line_sha256 ?? "none"}, chain starts ${starts}) where the gate can't change it.${unchained.length ? ` ${unchained.length} log(s) kept aside.` : ""}`,
     };
   }
 

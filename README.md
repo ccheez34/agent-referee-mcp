@@ -112,6 +112,8 @@ With no wallet set up, `sealed_review` uses the free daily allowance: **3 single
 
 When the service sends each reviewer call's record (model, try, time, outcome and tokens: to team allowance callers only, never in the receipt), `sealed_review` returns it as `calls` and saves it beside the receipt as `calls-<review id>.json` in `~/.agent-referee/receipts/`. A failed team review still hands the calls over, in the error's details.
 
+**`effort`** (`"low"`, `"medium"` or `"high"`; team allowance, single review only): sent with the review, and the service records the level and the reviewer's token cap it set in the signed receipt (`reviewers.effort`: `{ level, max_tokens }`). Any other tier, a free review or a wallet payment with `effort` is refused before anything is sent, with nothing charged.
+
 ## Live prices, `review-3-pro` and `review-5`
 
 **Prices are read live.** Just before a paid single-output review, `sealed_review` reads `GET https://agentreferee.ai/reviewers` and uses that tier's price as the payment cap, the progress line, the paid record and the daily-limit reservation. A missing or malformed price, or one above this version's ceiling for the tier ($0.25 review, $1.00 review-3, $1.50 review-3-pro, $2.00 review-5), is refused before anything is paid. On Nov 29: review $0.05, review-3 $0.20 ($0.50 when `panel` names one model the list marks stronger, in `stronger_models`: the models priced above Opus; two in one set are refused), review-3-pro $0.75, review-5 $1.00. Team-allowance reviews are charged by the service at the same list prices. Multi-part tiers keep their fixed prices ($0.60, $0.70).
