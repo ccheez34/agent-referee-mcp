@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tempDir } from "./helpers.mjs";
-import { createTools } from "../src/tools.mjs";
+import { createTools, MULTI_PIECES } from "../src/tools.mjs";
 import { Budget, ReceiptStore } from "../src/store.mjs";
 
 const TOKEN = "team-token-for-tests-" + "x".repeat(24);
@@ -37,7 +37,8 @@ async function tools({ team = { member: "3.0", token: TOKEN }, privateKey } = {}
     receipts: new ReceiptStore({ dir }),
   });
   const byName = (n) => t.find((x) => x.name === n)?.handler;
-  return { review: byName("sealed_review"), allowance: byName("team_allowance"), calls, seen };
+  const tiers = t.find((x) => x.name === "sealed_review")?.inputSchema?.properties?.tier?.enum ?? [];
+  return { review: byName("sealed_review"), allowance: byName("team_allowance"), calls, seen, tiers };
 }
 const quiet = { progress: () => {} };
 
@@ -54,7 +55,7 @@ test("review-5x3 and review-5x3-max go to their team routes with exactly 3 piece
   }
 });
 
-test("review-5x3 is refused before anything is sent: no team, a panel, 2 pieces, output, free", async () => {
+test("review-5x3 and review-5x3-max are refused before anything is sent: no team, a panel, 2 pieces, output, free, effort", async () => {
   const t1 = await tools({ team: null, privateKey: "0x" + "1".repeat(64) });
   await assert.rejects(t1.review({ task, tier: "review-5x3", pieces: pieces3 }, quiet), /team allowances only while the service tests it.*Nothing was charged/);
   const t2 = await tools();
@@ -66,20 +67,22 @@ test("review-5x3 is refused before anything is sent: no team, a panel, 2 pieces,
   assert.equal(t1.calls.length + t2.calls.length, 0);
 });
 
-test('pool "restart" sends the seat\'s restart name (3.0-r), on every tier, and the token unchanged', async () => {
-  const { review, calls, seen } = await tools();
-  await review({ task, output: "x", pool: "restart" }, quiet);
-  await review({ task, tier: "review-3x3", pieces: pieces3, pool: "restart" }, quiet);
-  await review({ task, tier: "review-5x3", pieces: pieces3, pool: "restart" }, quiet);
-  assert.deepEqual(seen.map((s) => s.member), ["3.0-r", "3.0-r", "3.0-r"]);
+test('pool "restart" sends the seat\'s restart name (3.0-r) on every tier sealed_review offers, with the token unchanged', async () => {
+  const { review, calls, seen, tiers } = await tools();
+  assert.deepEqual(tiers, ["review", "review-3", "review-3-pro", "review-5", "review-3x2", "review-3x3", "review-5x3", "review-5x3-max"]);
+  for (const tier of tiers) {
+    const n = MULTI_PIECES[tier];
+    await review({ task, tier, ...(n ? { pieces: pieces3.slice(0, n) } : { output: "x" }), pool: "restart" }, quiet);
+  }
+  assert.deepEqual(calls.map((c) => c.path), tiers.map((tier) => `/team/${tier}`));
+  assert.deepEqual(seen.map((s) => s.member), tiers.map(() => "3.0-r"));
   assert.ok(seen.every((s) => s.token === TOKEN));
-  assert.equal(calls.length, 3);
   const without = await tools();
   await without.review({ task, output: "x" }, quiet);
   assert.equal(without.seen[0].member, "3.0");
 });
 
-test('pool "restart" is refused before anything is sent: no team, free: true, a member already ending in -r, a name too long', async () => {
+test('pool "restart" is refused before anything is sent: no team, free: true, a member already ending in -r, a name too long, an unknown pool', async () => {
   const t1 = await tools({ team: null });
   await assert.rejects(t1.review({ task, output: "x", pool: "restart" }, quiet), /no team allowance.*Nothing was charged/);
   const t2 = await tools();
@@ -89,7 +92,8 @@ test('pool "restart" is refused before anything is sent: no team, free: true, a 
   await assert.rejects(t3.allowance({ pool: "restart" }), /already a restart name.*Nothing was charged/);
   const t4 = await tools({ team: { member: "a".repeat(31), token: TOKEN } });
   await assert.rejects(t4.review({ task, output: "x", pool: "restart" }, quiet), /longer than 32 characters/);
-  await assert.rejects(t2.review({ task, output: "x", pool: "shared" }, quiet), /must be one of|pool/);
+  await assert.rejects(t2.review({ task, output: "x", pool: "shared" }, quiet), /pool must be one of: "restart"/);
+  await assert.rejects(t2.allowance({ pool: "shared" }), /pool must be one of: "restart"/);
   await assert.rejects(t4.allowance({ pool: "restart" }), /longer than 32 characters.*Nothing was charged/);
   assert.equal(t1.calls.length + t2.calls.length + t3.calls.length + t4.calls.length, 0);
 });
