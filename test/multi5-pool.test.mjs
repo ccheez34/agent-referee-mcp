@@ -1,5 +1,5 @@
-// 0.8.2 (5.0's 1331; his Dec 3 restart budgets): review-5x3 and review-5x3-max on sealed_review, and pool "restart"
-// (the seat's own restart pool, member <member>-r). Against a mocked client: each team call's member header is read
+// 0.8.2: review-5x3 and review-5x3-max on sealed_review, and pool "restart" (a seat's own restart pool on the team
+// allowance, member <member>-r). Against a mocked client: each team call's member header is read
 // from the fetch the tools hand the client, as the service would see it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -62,7 +62,7 @@ test("review-5x3 is refused before anything is sent: no team, a panel, 2 pieces,
   await assert.rejects(t2.review({ task, tier: "review-5x3", pieces: pieces3.slice(0, 2) }, quiet), /exactly 3 pieces/);
   await assert.rejects(t2.review({ task, tier: "review-5x3", output: "x" }, quiet), /takes the work as pieces/);
   await assert.rejects(t2.review({ task, tier: "review-5x3", pieces: pieces3, free: true }, quiet), /paid only/);
-  await assert.rejects(t2.review({ task, tier: "review-5x3", pieces: pieces3, effort: "high" }, quiet), /effort is for the single review/);
+  for (const tier of ["review-5x3", "review-5x3-max"]) await assert.rejects(t2.review({ task, tier, pieces: pieces3, effort: "high" }, quiet), /effort is for the single review.*Nothing was charged/);
   assert.equal(t1.calls.length + t2.calls.length, 0);
 });
 
@@ -86,11 +86,17 @@ test('pool "restart" is refused before anything is sent: no team, free: true, a 
   await assert.rejects(t2.review({ task, output: "x", pool: "restart", free: true }, quiet), /can't go with free: true/);
   const t3 = await tools({ team: { member: "3.0-r", token: TOKEN } });
   await assert.rejects(t3.review({ task, output: "x", pool: "restart" }, quiet), /already a restart name/);
-  await assert.rejects(t3.allowance({ pool: "restart" }), /already a restart name/);
+  await assert.rejects(t3.allowance({ pool: "restart" }), /already a restart name.*Nothing was charged/);
   const t4 = await tools({ team: { member: "a".repeat(31), token: TOKEN } });
   await assert.rejects(t4.review({ task, output: "x", pool: "restart" }, quiet), /longer than 32 characters/);
   await assert.rejects(t2.review({ task, output: "x", pool: "shared" }, quiet), /must be one of|pool/);
+  await assert.rejects(t4.allowance({ pool: "restart" }), /longer than 32 characters.*Nothing was charged/);
   assert.equal(t1.calls.length + t2.calls.length + t3.calls.length + t4.calls.length, 0);
+});
+
+test("without a team allowance, team_allowance isn't listed (so its no-team guard is never reached through the server)", async () => {
+  const t = await tools({ team: null });
+  assert.equal(t.allowance, undefined);
 });
 
 test('team_allowance with pool "restart" reads the restart pool, and says so', async () => {

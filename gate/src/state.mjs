@@ -27,7 +27,7 @@ export function checkChain(text) {
 }
 
 /** How many of a log's lines carry a prev (were written by a chaining gate). A log is from before the chain only if
- *  none does (0.8.1, 6.0's GL3: a chained log whose first line lost its prev is no longer taken for one). */
+ *  none does (0.8.1: a chained log whose first line lost its prev is no longer taken for one). */
 export function chainedLines(text) {
   let n = 0;
   for (const l of text.split("\n")) {
@@ -178,7 +178,7 @@ export class GateState {
    * sharing the folder can't both chain to the same line.
    * - A log from before the chain (NO line in it has a prev) is kept aside whole under a new name made with
    *   link(), which never replaces a file, and a new chain starts. Nothing else is ever moved or rewritten.
-   *   A chained log whose first line lost its prev is chained onto as it is (0.8.1, 6.0's GL3).
+   *   A chained log whose first line lost its prev is chained onto as it is (0.8.1).
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.

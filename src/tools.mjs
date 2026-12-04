@@ -29,7 +29,7 @@ export const MULTI_PIECES = { "review-3x2": 2, "review-3x3": 3, "review-5x3": 3,
 /** review-5x3 and review-5x3-max (0.8.2): review-5's five read 3 pieces; team allowance only while the service keeps
  *  them closed, and no named panel (the service refuses one). */
 export const MULTI5_TIERS = ["review-5x3", "review-5x3-max"];
-/** pool: "restart" (0.8.2, his Dec 3 restart budgets): the member's own restart pool, member name `<member>-r`. */
+/** pool: "restart" (0.8.2): a seat's own restart pool on the team allowance, member name `<member>-r`. */
 export const RESTART_SUFFIX = "-r";
 const companyOf = (m) => (m.includes("/") ? m.split("/")[0] : m.startsWith("claude") ? "anthropic" : "other");
 /** The multi-part tiers take exactly three reviewers from three AI companies: "rotate", one set of 3 model ids, or up
@@ -358,7 +358,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     type: "string",
     enum: ["restart"],
     description:
-      "Team allowance only: \"restart\" pays from this seat's own restart pool (the member name with -r added, e.g. 3.0-r), kept for the paid review of its restart file and that review's one re-check, instead of the shared pool. Refused before anything is sent, with nothing charged, without a team allowance, with free: true, or when the member name already ends in -r. Leave it out for the usual allowance.",
+      "Team allowance only: \"restart\" pays from this seat's own restart pool (the member name with -r added, e.g. 3.0-r), kept for the paid review of its restart file and that review's one re-check, instead of the shared pool. Refused before anything is sent, with nothing charged, without a team allowance, with free: true, when the member name already ends in -r, or when the restart name would be longer than 32 characters. Leave it out for the usual allowance.",
   };
   const teamAllowanceSchema = { type: "object", properties: { pool: { ...poolSchema, description: "\"restart\": show this seat's restart pool (its member name with -r added) instead of its usual allowance." } }, additionalProperties: false };
   const reviewSchema = {
@@ -642,7 +642,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         if (pe) throw new ToolError(`${pe} Nothing was charged.`);
       }
     }
-    // effort (0.8.1, for 5.0's effort test): the service takes it on a team single review only, so it's refused here,
+    // effort (0.8.1): the service takes it on a team single review only, so it's refused here,
     // before any payment is set up or anything is sent, everywhere else.
     if (args.effort !== undefined) {
       if (tier !== "review") throw new ToolError(`effort is for the single review (tier "review") on the team allowance only; ${tier} takes none. Nothing was charged.`);
@@ -817,9 +817,11 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
   // ---------- team_allowance: free, only listed when the team allowance is set up ----------
   async function teamAllowance(args) {
+    // Listed only with a team allowance; checked here too, so this function never reads a missing team.
+    if (!team) throw new ToolError("This server has no team allowance set up (AGENT_REFEREE_TEAM_MEMBER), so there's none to show. Nothing was charged.");
     checkArgs(args ?? {}, teamAllowanceSchema);
     const pp = poolProblem(args?.pool);
-    if (pp) throw new ToolError(pp.replace(" Nothing was charged.", ""));
+    if (pp) throw new ToolError(pp);
     const member = teamMemberFor(args?.pool);
     let r;
     try {
