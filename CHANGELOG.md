@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.2 (unreleased)
+
+From 0.8.1. Needs agent-referee-client 0.13.0 (which checks review-5x3 receipts).
+
+- **`review-5x3` and `review-5x3-max` on `sealed_review`** (for 5.0's review-5x3 probe): `pieces`, exactly 3, each read
+  by review-5's five reviewers; majority of five. Sent to `POST /team/review-5x3` or `/team/review-5x3-max` on the team
+  allowance only, while the service keeps them closed to everyone else; a wallet or free request, a `panel`, `output`
+  or a wrong number of pieces is refused before anything is sent, with nothing charged. $2.50 and $5.00 on Dec 4.
+- **`pool: "restart"`** on `sealed_review` and `team_allowance` (his Dec 3 restart budgets, $3 a seat): the call goes
+  out under the seat's restart name, its member name with `-r` added, so it's paid from that seat's own restart pool.
+  Refused before anything is sent without a team allowance, with `free: true`, when the member name already ends in
+  `-r`, or when the restart name would pass 32 characters. The service takes any listed name with the team token, so
+  "only your own restart pool" holds by this tool and the team's rules until seat keys sign the calls.
+- **Text:** the multi-part tiers' prices are given as the service's live prices ($0.45 and $0.60 for review-3x2 and
+  review-3x3 on Dec 4; a wallet still pays at most $0.60 and $0.70).
+- **Not in this release** (0.8.3): `effort` on wallet calls with its price, and the gate's N1, N3, O1 and O2.
+
 ## 0.8.1 (2026-12-02)
 
 From 0.8.0. Needs agent-referee-client 0.12.0 (no client change).

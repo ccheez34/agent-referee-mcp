@@ -44,7 +44,7 @@ test("a validly signed review receipt with an unknown or misplaced receipt_forma
     assert.match(r.summary, /^NOT valid/);
   }
   const old = await verify({ receipt: await sign({ ...fx.review_3, receipt_format: "review-multi-v1" }), task: fx.review_3_task, output: fx.review_3_output });
-  assert.deepEqual(old.problems, ["A review-multi-v1 receipt must be for a multi-part tier (review-3x2 or review-3x3), not review-3."]);
+  assert.deepEqual(old.problems, ["A review-multi-v1 receipt must be for a multi-part tier (review-3x2, review-3x3, review-5x3 or review-5x3-max), not review-3."]);
   const { output_sha256, ...rest } = fx.review_3;
   const relabelled = await verify({ receipt: await sign({ ...rest, tier: "review-3x2", receipt_format: "review-multi-v1" }), task: fx.review_3_task });
   assert.equal(relabelled.ok, false);

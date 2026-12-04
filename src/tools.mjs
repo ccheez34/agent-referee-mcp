@@ -11,7 +11,7 @@ import { SCOPE_NOTE } from "./scope.mjs";
 /** Prices in micro-USDC as at this release, for the tool's text and the multi-part tiers. A paid single-output review
  * pays the service's live price instead (GET /reviewers, read just before paying), which is also its cap and what the
  * daily limit counts, so what's shown, capped and recorded is what's charged. */
-export const PRICES = { review: 50_000, "review-3": 200_000, "review-3-pro": 750_000, "review-5": 1_000_000, "review-3x2": 600_000, "review-3x3": 700_000 };
+export const PRICES = { review: 50_000, "review-3": 200_000, "review-3-pro": 750_000, "review-5": 1_000_000, "review-3x2": 600_000, "review-3x3": 700_000, "review-5x3": 2_500_000, "review-5x3-max": 5_000_000 };
 /** The most a single request may pay, whatever the live price list says (a guard against a wrong or tampered list):
  * above it, nothing is paid and the agent is told to update this server. */
 export const PRICE_CEILINGS = { review: 250_000, "review-3": 1_000_000, "review-3-pro": 1_500_000, "review-5": 2_000_000 };
@@ -25,7 +25,12 @@ const panelModels = (panel) => (!Array.isArray(panel) ? [] : panel.flatMap((x) =
 /** The sets a panel holds: a list of sets, or one set. */
 const panelSets = (panel) => (!Array.isArray(panel) ? [] : panel.every((x) => typeof x === "string") ? [panel] : panel.filter(Array.isArray));
 /** Multi-part tiers: how many pieces each takes. Paid only; three reviewers from three companies read every piece. */
-export const MULTI_PIECES = { "review-3x2": 2, "review-3x3": 3 };
+export const MULTI_PIECES = { "review-3x2": 2, "review-3x3": 3, "review-5x3": 3, "review-5x3-max": 3 };
+/** review-5x3 and review-5x3-max (0.8.2): review-5's five read 3 pieces; team allowance only while the service keeps
+ *  them closed, and no named panel (the service refuses one). */
+export const MULTI5_TIERS = ["review-5x3", "review-5x3-max"];
+/** pool: "restart" (0.8.2, his Dec 3 restart budgets): the member's own restart pool, member name `<member>-r`. */
+export const RESTART_SUFFIX = "-r";
 const companyOf = (m) => (m.includes("/") ? m.split("/")[0] : m.startsWith("claude") ? "anthropic" : "other");
 /** The multi-part tiers take exactly three reviewers from three AI companies: "rotate", one set of 3 model ids, or up
  * to 5 such sets. Checked before any payment is set up (the service refuses the rest too, but only after the hold). */
@@ -62,7 +67,7 @@ function smallPanelProblem(panel) {
   const sets = panel.every((x) => typeof x === "string") ? [panel] : panel;
   return sets.some((x) => Array.isArray(x) && x.length > 3) ? "For review and review-3, a panel set has at most 3 model ids (5 are for review-5)." : null;
 }
-const reviewersLabel = (tier) => (tier === "review" ? "the reviewer" : tier === "review-5" ? "five reviewers" : "three reviewers");
+const reviewersLabel = (tier) => (tier === "review" ? "the reviewer" : tier === "review-5" || MULTI5_TIERS.includes(tier) ? "five reviewers" : "three reviewers");
 
 /** A fetch that adds the team allowance's headers, only on requests under `${serviceUrl}/team/`. The token is never
  * logged, returned or sent anywhere else, and team requests refuse redirects, so a 3xx can't carry it to another host
@@ -220,7 +225,19 @@ function matchSummary(st, mySeat) {
 export function createTools({ config, makeClient, makePayingFetch, budget, receipts, baseFetch, judgePollMs, judgeMinuteMs }) {
   const pinned = config.publicKeys;
   const team = config.team ?? null;
-  const teamClient = () => makeClient({ url: config.url, fetch: makeTeamFetch(team, config.url ?? DEFAULT_URL, baseFetch), publicKeys: pinned });
+  /** The member a team call goes out as: its own, or with pool "restart" its restart pool's name (checked in reviewPlan
+   *  and teamAllowance before anything is sent). */
+  const teamMemberFor = (pool) => (pool === "restart" ? `${team.member}${RESTART_SUFFIX}` : team.member);
+  const teamClient = (pool) => makeClient({ url: config.url, fetch: makeTeamFetch({ ...team, member: teamMemberFor(pool) }, config.url ?? DEFAULT_URL, baseFetch), publicKeys: pinned });
+  /** pool: "restart" needs the team allowance, and a member name that isn't itself a restart name. */
+  const poolProblem = (pool) => {
+    if (pool === undefined) return null;
+    if (pool !== "restart") return 'pool must be "restart" (or left out). Nothing was charged.';
+    if (!team) return 'pool "restart" is the team allowance\'s restart pool, and this server has no team allowance (AGENT_REFEREE_TEAM_MEMBER). Nothing was charged.';
+    if (team.member.endsWith(RESTART_SUFFIX)) return `This server's member name (${team.member}) is already a restart name; pool "restart" adds ${RESTART_SUFFIX} to the seat's own name. Nothing was charged.`;
+    if (`${team.member}${RESTART_SUFFIX}`.length > 32) return `The restart pool's name (${team.member}${RESTART_SUFFIX}) would be longer than 32 characters. Nothing was charged.`;
+    return null;
+  };
   const demoClient = (extra = {}) => makeClient({ url: config.url, demo: true, publicKeys: pinned, pollMs: 1000, ...extra });
 
   // ---------- demo_match: free, plays both seats in one call ----------
@@ -337,6 +354,13 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
   }
 
   // ---------- sealed_review: paid, one agent's own output checked by independent AI reviewers ----------
+  const poolSchema = {
+    type: "string",
+    enum: ["restart"],
+    description:
+      "Team allowance only: \"restart\" pays from this seat's own restart pool (the member name with -r added, e.g. 3.0-r), kept for the paid review of its restart file and that review's one re-check, instead of the shared pool. Refused before anything is sent, with nothing charged, without a team allowance, with free: true, or when the member name already ends in -r. Leave it out for the usual allowance.",
+  };
+  const teamAllowanceSchema = { type: "object", properties: { pool: { ...poolSchema, description: "\"restart\": show this seat's restart pool (its member name with -r added) instead of its usual allowance." } }, additionalProperties: false };
   const reviewSchema = {
     type: "object",
     required: ["task"],
@@ -362,9 +386,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
           },
           additionalProperties: false,
         },
-        description: "For review-3x2 (exactly 2 pieces) and review-3x3 (exactly 3), instead of output: the work in parts that belong together, e.g. code and its tests. Up to 36,000 characters in all. Every reviewer reads every piece. The receipt is tied to each piece's exact text, its name and the order.",
+        description: "For review-3x2 (exactly 2 pieces), review-3x3, review-5x3 and review-5x3-max (exactly 3 each), instead of output: the work in parts that belong together, e.g. code and its tests. Up to 36,000 characters in all. Every reviewer reads every piece. The receipt is tied to each piece's exact text, its name and the order.",
       },
-      tier: { type: "string", enum: ["review", "review-3", "review-3-pro", "review-5", "review-3x2", "review-3x3"], description: "Prices are read live from GET https://agentreferee.ai/reviewers just before paying; at this release: review: one reviewer (by default Claude Sonnet), $0.05. review-3: three reviewers from three AI companies (by default Claude Opus, GPT-6 Luna and Gemini 3.7 Flash), majority verdict, $0.20, or $0.50 when the panel names one model priced above Opus (the list's stronger_models; two in one set are refused). review-3-pro: the top models from three companies (by default Claude Fable 5.2, GPT-6 Astra, Gemini 4 Carbon), 2 of 3 decide (else split), $0.75. review-5: five reviewers from five AI companies, 3 of 5 decide (else split), $1.00. review-3-pro and review-5 are paid only (no free allowance) and open to team allowances first: until the service opens them, a wallet request is refused before any payment. review-3x2 / review-3x3: the work as 2 or 3 pieces (use pieces, not output), three reviewers from three companies each read every piece, $0.60 / $0.70, paid only (needs the owner's wallet or team allowance; no free allowance). Default review. The exact models are in the receipt and at GET https://agentreferee.ai/reviewers." },
+      tier: { type: "string", enum: ["review", "review-3", "review-3-pro", "review-5", "review-3x2", "review-3x3", "review-5x3", "review-5x3-max"], description: "Prices are read live from GET https://agentreferee.ai/reviewers just before paying; at this release: review: one reviewer (by default Claude Sonnet), $0.05. review-3: three reviewers from three AI companies (by default Claude Opus, GPT-6 Luna and Gemini 3.7 Flash), majority verdict, $0.20, or $0.50 when the panel names one model priced above Opus (the list's stronger_models; two in one set are refused). review-3-pro: the top models from three companies (by default Claude Fable 5.2, GPT-6 Astra, Gemini 4 Carbon), 2 of 3 decide (else split), $0.75. review-5: five reviewers from five AI companies, 3 of 5 decide (else split), $1.00. review-3-pro and review-5 are paid only (no free allowance) and open to team allowances first: until the service opens them, a wallet request is refused before any payment. review-3x2 / review-3x3: the work as 2 or 3 pieces (use pieces, not output), three reviewers from three companies each read every piece, $0.45 / $0.60 on Dec 4 (the service's live price; a wallet pays at most $0.60 / $0.70), paid only (needs the owner's wallet or team allowance; no free allowance). review-5x3 / review-5x3-max: 3 pieces, each read by review-5's five reviewers (no named panel), majority of five, $2.50 / $5.00 on Dec 4; max runs each reviewer at the highest effort the service offers it; team allowance only while the service tests them. Default review. The exact models are in the receipt and at GET https://agentreferee.ai/reviewers." },
       title: titleSchema,
       criteria: {
         type: "array",
@@ -379,6 +403,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         description: 'Optional weighted criteria, e.g. [{"name": "accuracy", "weight": 3}]. Each reviewer scores 0-10 per criterion.',
       },
       panel: panelSchema,
+      pool: poolSchema,
       effort: {
         type: "string",
         enum: ["low", "medium", "high"],
@@ -395,7 +420,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       free: {
         type: "boolean",
         description:
-          "Use one of today's free reviews instead of paying (each address gets 3 single-reviewer and 1 review-3 a day, inside a daily budget shared by everyone, so they can run out). With the owner's team allowance set up, reviews use it unless this is true. Otherwise, without a wallet, reviews are always free, and with one they are paid unless this is true. Not available for review-3-pro, review-5, review-3x2 and review-3x3.",
+          "Use one of today's free reviews instead of paying (each address gets 3 single-reviewer and 1 review-3 a day, inside a daily budget shared by everyone, so they can run out). With the owner's team allowance set up, reviews use it unless this is true. Otherwise, without a wallet, reviews are always free, and with one they are paid unless this is true. Not available for review-3-pro, review-5 and the multi-part tiers.",
       },
     },
     additionalProperties: false,
@@ -432,14 +457,15 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
    * No wallet and no local spending cap; the service reserves the price before any AI call and gives it back if the
    * review fails. */
   async function teamReview(args, tier, n, progress) {
-    const ref = teamClient();
+    const ref = teamClient(args.pool);
+    const member = teamMemberFor(args.pool);
     if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp. Nothing was used.");
     const body = n
       ? { task: args.task, pieces: args.pieces, title: args.title, criteria: args.criteria, panel: args.panel }
       : { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel, ...(args.effort !== undefined ? { effort: args.effort } : {}) };
     let r;
     try {
-      progress(`Sending to ${reviewersLabel(tier)} (team allowance, member ${team.member})…`);
+      progress(`Sending to ${reviewersLabel(tier)} (team allowance, member ${member}${args.pool === "restart" ? ", its restart pool" : ""})…`);
       r = await ref._call("POST", `/team/${tier}`, body);
     } catch (e) {
       // A team call that failed (502) may still carry each reviewer call's record (model, try, ms, outcome, tokens).
@@ -459,7 +485,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       check.problems.push('A team-allowance receipt should say "funding": "team" and name no payer.');
       check.ok = false;
     }
-    return { ...r, check };
+    return { ...r, check, member };
   }
 
   // ---------- jobs: a review runs on even when the call that started it returns ----------
@@ -595,10 +621,16 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (total > 36000) throw new ToolError(`The pieces add up to ${total} characters; the most in all is 36,000. Nothing was charged.`);
       if (args.free === true) throw new ToolError(`${tier} is paid only: there's no free allowance for multi-part reviews. Use review or review-3 for a free review. Nothing was charged.`);
       if (!config.privateKey && !team) throw new ToolError(`${tier} is paid only (${usd(PRICES[tier])}), and no wallet is set up for this server. The owner can add one (AGENT_REFEREE_PRIVATE_KEY, see the README). For a free check, use review or review-3 with output. Nothing was charged.`);
-      const pe = multiPanelProblem(args.panel);
-      if (pe) throw new ToolError(`${pe} Nothing was charged.`);
+      if (MULTI5_TIERS.includes(tier)) {
+        // Team allowance only while the service keeps these closed: a wallet request would only be refused there.
+        if (!team) throw new ToolError(`${tier} is open to team allowances only while the service tests it, and this server has none (AGENT_REFEREE_TEAM_MEMBER). Nothing was charged.`);
+        if (args.panel !== undefined) throw new ToolError(`${tier} always uses review-5's five reviewers; leave panel out (the service refuses a named panel). Nothing was charged.`);
+      } else {
+        const pe = multiPanelProblem(args.panel);
+        if (pe) throw new ToolError(`${pe} Nothing was charged.`);
+      }
     } else {
-      if (args.pieces !== undefined) throw new ToolError(`pieces are for review-3x2 and review-3x3; ${tier} takes one output. Nothing was charged.`);
+      if (args.pieces !== undefined) throw new ToolError(`pieces are for review-3x2, review-3x3, review-5x3 and review-5x3-max; ${tier} takes one output. Nothing was charged.`);
       if (typeof args.output !== "string" || !args.output.trim()) throw new ToolError("output is empty.");
       if (tier === "review-5" || tier === "review-3-pro") {
         if (args.free === true) throw new ToolError(`${tier} is paid only: there's no free allowance for it. Use review or review-3 for a free review. Nothing was charged.`);
@@ -617,6 +649,10 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (!team) throw new ToolError("effort needs the team allowance (AGENT_REFEREE_TEAM_MEMBER): the service takes it only on a team review, never on a wallet payment or a free review. Nothing was charged.");
       if (args.free === true) throw new ToolError("effort can't go with free: true (a free review takes no effort setting); leave one out. Nothing was charged.");
     }
+    // pool "restart" (0.8.2): only on the team allowance, so never with free: true.
+    const pp = poolProblem(args.pool);
+    if (pp) throw new ToolError(pp);
+    if (args.pool !== undefined && args.free === true) throw new ToolError('pool "restart" is the team allowance\'s restart pool; it can\'t go with free: true. Nothing was charged.');
     if (args.criteria && new Set(args.criteria.map((c) => c.name.trim())).size !== args.criteria.length) throw new ToolError("criteria names must be unique.");
     if (args.criteria?.some((c) => !c.name.trim() || /[\n\r]/.test(c.name))) throw new ToolError("Each criteria name must be text on one line. Nothing was charged.");
     const price = n ? PRICES[tier] : null; // single-output tiers: the live price, read just before paying
@@ -753,7 +789,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
     const ok = r.check?.ok === true;
     return {
-      summary: `${ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this review. "}Verdict: ${r.result.verdict}${tier !== "review" ? ` (${Object.entries(r.result.tally ?? {}).filter(([, n]) => n).map(([v, n]) => `${n} ${v}`).join(", ")})` : ""}.${viaTeam ? ` Team allowance (member ${team.member})${r.team?.usable_now ? `: ${r.team.usable_now} usable now` : ""}.` : paid ? "" : ` Free review${Number.isFinite(r.free?.left_today) ? ` (${r.free.left_today} of this kind left today)` : ""}.`}`,
+      summary: `${ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this review. "}Verdict: ${r.result.verdict}${tier !== "review" ? ` (${Object.entries(r.result.tally ?? {}).filter(([, n]) => n).map(([v, n]) => `${n} ${v}`).join(", ")})` : ""}.${viaTeam ? ` Team allowance (member ${r.member ?? team.member})${r.team?.usable_now ? `: ${r.team.usable_now} usable now` : ""}.` : paid ? "" : ` Free review${Number.isFinite(r.free?.left_today) ? ` (${r.free.left_today} of this kind left today)` : ""}.`}`,
       verdict: r.result.verdict,
       unanimous: r.result.unanimous,
       tally: r.result.tally,
@@ -781,16 +817,19 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
   // ---------- team_allowance: free, only listed when the team allowance is set up ----------
   async function teamAllowance(args) {
-    checkArgs(args ?? {}, { type: "object", properties: {}, additionalProperties: false });
+    checkArgs(args ?? {}, teamAllowanceSchema);
+    const pp = poolProblem(args?.pool);
+    if (pp) throw new ToolError(pp.replace(" Nothing was charged.", ""));
+    const member = teamMemberFor(args?.pool);
     let r;
     try {
-      r = await teamClient()._call("GET", "/team/allowance");
+      r = await teamClient(args?.pool)._call("GET", "/team/allowance");
     } catch (e) {
       throw new ToolError(explainTeam(e));
     }
     const t = r?.team ?? {};
     return {
-      summary: `Team allowance for member ${team.member}: ${t.usable_now ?? "unknown"} usable now (member ${t.member_left_today ?? "?"} of ${t.member_daily ?? "?"} left today; team ${t.team_left_today ?? "?"} of ${t.team_daily ?? "?"}${t.group ? `; group ${t.group}: ${t.group_left} of ${t.group_total}, which doesn't reset` : ""}). Resets ${t.resets ?? "at 00:00 UTC"}.`,
+      summary: `Team allowance for member ${member}${args?.pool === "restart" ? " (the restart pool)" : ""}: ${t.usable_now ?? "unknown"} usable now (member ${t.member_left_today ?? "?"} of ${t.member_daily ?? "?"} left today; team ${t.team_left_today ?? "?"} of ${t.team_daily ?? "?"}${t.group ? `; group ${t.group}: ${t.group_left} of ${t.group_total}, which doesn't reset` : ""}). Resets ${t.resets ?? "at 00:00 UTC"}.`,
       team: t,
       prices: r?.prices ?? null,
     };
@@ -1037,7 +1076,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       name: "sealed_review",
       title: "Sealed review of your own output (free daily allowance, then paid)",
       description:
-        "FREE OR PAID. Free: each address gets 3 single-reviewer reviews and 1 review-3 a day, inside a daily budget shared by everyone (used whenever no wallet is set up, or with free: true). Paid: the live price from GET https://agentreferee.ai/reviewers (at this release $0.05 for review, $0.20 for review-3 or $0.50 with one model priced above Opus, $0.75 for review-3-pro, $1.00 for review-5), in USDC on Base from the wallet the owner configured; charged only if the review completes, and capped per day by the owner. Multi-part (paid only, $0.60 for review-3x2, $0.70 for review-3x3): send the work as 2 or 3 pieces instead of one output, and three reviewers from three companies each read every piece. Team allowance: when the owner has set one up (AGENT_REFEREE_TEAM_MEMBER), reviews are paid from it instead of the wallet, at the same prices; review-3-pro (the top models from three companies) and review-5 (five reviewers from five companies) are open to team allowances first; check what's left with team_allowance. Independent AI reviewers check one agent's output against the task it was given and return a verdict (pass, needs_changes, fail, cannot_assess; review-3, review-3-pro and review-5 can also be split), the problems found, and a signed receipt the agent can hand to whoever receives the work. Use it when someone else needs to trust the check, not for routine self-checks. The task and output are sent to the AI companies running the reviewers: leave out secrets and personal data. Can take a few minutes: the call waits up to wait_seconds (default 45), then returns status \"running\" and a job_id while the review carries on; get it with review_result. The receipt is saved to disk automatically either way. " + SCOPE_NOTE,
+        "FREE OR PAID. Free: each address gets 3 single-reviewer reviews and 1 review-3 a day, inside a daily budget shared by everyone (used whenever no wallet is set up, or with free: true). Paid: the live price from GET https://agentreferee.ai/reviewers (at this release $0.05 for review, $0.20 for review-3 or $0.50 with one model priced above Opus, $0.75 for review-3-pro, $1.00 for review-5), in USDC on Base from the wallet the owner configured; charged only if the review completes, and capped per day by the owner. Multi-part (paid only, the live price: $0.45 for review-3x2 and $0.60 for review-3x3 on Dec 4): send the work as 2 or 3 pieces instead of one output, and three reviewers from three companies each read every piece; review-5x3 and review-5x3-max (team allowance only for now, $2.50 and $5.00): 3 pieces, each read by review-5\'s five. Team allowance: when the owner has set one up (AGENT_REFEREE_TEAM_MEMBER), reviews are paid from it instead of the wallet, at the same prices; review-3-pro (the top models from three companies) and review-5 (five reviewers from five companies) are open to team allowances first; check what's left with team_allowance. Independent AI reviewers check one agent's output against the task it was given and return a verdict (pass, needs_changes, fail, cannot_assess; review-3, review-3-pro and review-5 can also be split), the problems found, and a signed receipt the agent can hand to whoever receives the work. Use it when someone else needs to trust the check, not for routine self-checks. The task and output are sent to the AI companies running the reviewers: leave out secrets and personal data. Can take a few minutes: the call waits up to wait_seconds (default 45), then returns status \"running\" and a job_id while the review carries on; get it with review_result. The receipt is saved to disk automatically either way. " + SCOPE_NOTE,
       inputSchema: reviewSchema,
       annotations: { title: "Sealed review", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       handler: sealedReview,
@@ -1087,8 +1126,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
             name: "team_allowance",
             title: "Check the team allowance",
             description:
-              "Free: shows what's left of this server's team allowance (the member's daily budget, the team's daily budget, and the member's group pool if it has one) and the review prices. While the team allowance is set up, sealed_review is paid from it instead of the wallet (free: true still uses a free review).",
-            inputSchema: { type: "object", properties: {}, additionalProperties: false },
+              "Free: shows what's left of this server's team allowance (the member's daily budget, the team's daily budget, and the member's group pool if it has one) and the review prices; with pool \"restart\", this seat's restart pool instead. While the team allowance is set up, sealed_review is paid from it instead of the wallet (free: true still uses a free review).",
+            inputSchema: teamAllowanceSchema,
             annotations: { title: "Check the team allowance", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
             handler: teamAllowance,
           },
