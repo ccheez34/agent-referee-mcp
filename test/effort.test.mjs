@@ -72,7 +72,7 @@ test("effort is refused with free: true, and without the team allowance (a walle
 test("effort with pieces on the single review is refused before anything is sent (it is never dropped)", async () => {
   // Build 4's review: the multi-piece body has no effort, so the single review must never take pieces.
   const { review, calls } = await tools();
-  await assert.rejects(review({ task, tier: "review", effort: "low", pieces: [{ text: "a" }, { text: "b" }] }, { progress: () => {} }), /pieces are for review-3x2 and review-3x3/);
+  await assert.rejects(review({ task, tier: "review", effort: "low", pieces: [{ text: "a" }, { text: "b" }] }, { progress: () => {} }), /pieces are for review-3x2, review-3x3, review-5x3 and review-5x3-max/);
   assert.equal(calls.length, 0);
 });
 

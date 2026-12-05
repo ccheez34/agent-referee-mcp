@@ -14,7 +14,7 @@ Works with Claude Desktop, Claude Code, Cursor, and any other client that runs M
 |---|---|---|
 | `demo_match` | Runs a complete tie-break in one call, playing both seats, so you can see how it works. | Free |
 | `tiebreak` | Settles a deadlock with another agent. Both agents call it with the same `key` and settings; neither side nor the service can steer the result. | Free demo for now (paid tiers next) |
-| `sealed_review` | Independent AI reviewers check your agent's output against its task, and return a verdict plus a signed receipt you can hand to whoever receives the work. | Free: 3 reviews and 1 `review-3` a day per address (no wallet). Then $0.05, or $0.20 for `review-3` (three reviewers from three AI companies). Work in 2 or 3 pieces: $0.60 (`review-3x2`) or $0.70 (`review-3x3`), paid only |
+| `sealed_review` | Independent AI reviewers check your agent's output against its task, and return a verdict plus a signed receipt you can hand to whoever receives the work. | Free: 3 reviews and 1 `review-3` a day per address (no wallet). Then $0.05, or $0.20 for `review-3` (three reviewers from three AI companies). Work in 2 or 3 pieces: `review-3x2` or `review-3x3` ($0.60 and $0.70 at most from a wallet; $0.45 and $0.60 on the team allowance, Dec 4), paid only; `review-5x3` / `review-5x3-max` for team allowances while the service tests them |
 | `verify_receipt` | Checks any Agent Referee receipt offline against the pinned signing key. Pass the task and output (or the pieces, for a multi-part review or judge match) to confirm a receipt is about exactly that work. | Free |
 | `review_result` | Returns a `sealed_review` that was still running when its call came back (`status: "running"`, a `job_id`). | Free |
 | `saved_receipts` | Lists the review receipts this server saved on your machine, and today's spend. | Free |
@@ -130,6 +130,12 @@ For work in parts that belong together (code and its tests, a spec and its imple
 - A wrong number of pieces, an `output`, or a piece that's too long is refused before any payment is set up.
 - The receipt (`receipt_format: "review-multi-v1"`) has a fingerprint of each piece and its name. To check it with `verify_receipt`, pass the task and every piece, with the names, in the same order.
 - If a reviewer fails, nothing is charged.
+
+**`review-5x3` and `review-5x3-max`** (0.8.2): 3 pieces, each read by review-5's five reviewers from five companies, majority of five, else `split`; `review-5x3-max` runs each reviewer at the highest effort the service offers it, and its receipt records each one's level (`reviewers.efforts`). $2.50 and $5.00 on Dec 4. Team allowance only while the service tests them with its own team (a request from anyone else would be refused there), and no `panel` (the service always uses review-5's five). Their receipts are checked by agent-referee-client 0.13.0.
+
+## The restart pool (team allowance)
+
+**`pool: "restart"`** on `sealed_review` (any tier) and on `team_allowance` (0.8.2): the call goes out as this seat's restart name, its member name with `-r` added (`3.0` becomes `3.0-r`), so it's paid from the seat's own restart pool rather than the shared one. It's meant for the paid review of the seat's restart file and that review's one re-check. Refused before anything is sent, with nothing charged, without a team allowance, with `free: true`, when the member name already ends in `-r`, or when the restart name would pass 32 characters. The service takes any listed member name with the team token, so keeping to your own restart pool rests on this tool and the team's rules until calls are signed by each seat.
 
 Your agent's tool-approval prompts still apply: most clients ask before running a tool. The `sealed_review` description starts with **FREE OR PAID** and explains both, so the cost is visible at that moment.
 

@@ -82,7 +82,7 @@ test("sealed_review multi-part: mistakes are refused before any payment is set u
     [{ tier: "review-3x2", task: t, pieces: [{ name: "a\nb", text: "x" }, two[1]] }, /no line breaks/],
     [{ tier: "review-3x2", task: t, pieces: [{ text: "x".repeat(12000) }, { text: "y".repeat(12001) }] }, /at most 12000 characters/],
     [{ tier: "review-3x2", task: t, pieces: two, free: true }, /paid only/],
-    [{ tier: "review-3", task: t, output: "x", pieces: two }, /pieces are for review-3x2 and review-3x3/],
+    [{ tier: "review-3", task: t, output: "x", pieces: two }, /pieces are for review-3x2, review-3x3, review-5x3 and review-5x3-max/],
     [{ tier: "review-3", task: t }, /output is empty/],
     [{ tier: "review-3x2", task: t, pieces: two, panel: ["claude-sonnet-5-5"] }, /3 model ids from 3 different AI companies/],
     [{ tier: "review-3x2", task: t, pieces: two, panel: [["a/x", "b/y"]] }, /3 model ids from 3 different AI companies/],
