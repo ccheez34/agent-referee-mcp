@@ -69,18 +69,41 @@ function smallPanelProblem(panel) {
 }
 const reviewersLabel = (tier) => (tier === "review" ? "the reviewer" : tier === "review-5" || MULTI5_TIERS.includes(tier) ? "five reviewers" : "three reviewers");
 
+/** How long a team review call waits for the service's answer (0.8.3). Node's own fetch gives up on an answer after
+ * 300 s (undici's headersTimeout), and the five-reviewer tiers can take longer; the service's own per-review budget is
+ * set to fit inside this. Wallet-paid calls keep Node's default: their payment window is 300 s. */
+export const REVIEW_WAIT_MS = 600_000;
+
+/** A fetch that waits up to `waitMs` for an answer and its body: undici's fetch with its own Agent (the pair from one
+ * package, so the dispatcher always fits the fetch). Loaded only when a team review is first sent. */
+export async function makeLongFetch({ waitMs = REVIEW_WAIT_MS, load = () => import("undici") } = {}) {
+  const { fetch, Agent } = await load();
+  const dispatcher = new Agent({ headersTimeout: waitMs, bodyTimeout: waitMs });
+  return (input, init = {}) => fetch(input, { ...init, dispatcher });
+}
+
 /** A fetch that adds the team allowance's headers, only on requests under `${serviceUrl}/team/`. The token is never
  * logged, returned or sent anywhere else, and team requests refuse redirects, so a 3xx can't carry it to another host
- * (fetch only strips its own auth headers on a redirect). Without a token here, the network is expected to add it. */
-export function makeTeamFetch(team, serviceUrl, baseFetch = globalThis.fetch.bind(globalThis)) {
-  const prefix = String(serviceUrl).replace(/\/+$/, "") + "/team/";
-  return (input, init = {}) => {
+ * (fetch only strips its own auth headers on a redirect). Without a token here, the network is expected to add it.
+ * Review calls (`/team/review`, `/team/review-…`) go through the fetch `getLongFetch()` resolves to, when it's given
+ * (0.8.3: they wait up to REVIEW_WAIT_MS); every other request, team or not, through `baseFetch`. */
+export function makeTeamFetch(team, serviceUrl, baseFetch = globalThis.fetch.bind(globalThis), getLongFetch = null) {
+  const root = String(serviceUrl).replace(/\/+$/, "");
+  const prefix = root + "/team/";
+  const isReview = (href) => {
+    const rest = href.slice(prefix.length).split(/[?#]/)[0];
+    return rest === "review" || rest.startsWith("review-");
+  };
+  let long = null; // created once, on the first review call
+  return async (input, init = {}) => {
     const href = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url ?? "");
     if (!href.startsWith(prefix)) return baseFetch(input, init);
     const headers = new Headers(init.headers ?? (typeof input === "object" && input?.headers ? input.headers : undefined));
     headers.set("x-team-member", team.member);
     if (team.token) headers.set("x-team-token", team.token);
-    return baseFetch(input, { ...init, headers, redirect: "error" });
+    let send = baseFetch;
+    if (getLongFetch && isReview(href)) send = await (long ??= getLongFetch());
+    return send(input, { ...init, headers, redirect: "error" });
   };
 }
 
@@ -161,7 +184,7 @@ function checkWeights(args, seats) {
 
 function checkArgs(args, schema) {
   const problems = validate(args, schema);
-  if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")}`);
+  if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")} Nothing was sent or charged.`); // 0.8.3: every argument refusal says so
 }
 
 /** Turn a service or network error into a message an agent can act on. Never includes anything secret. */
@@ -222,13 +245,16 @@ function matchSummary(st, mySeat) {
  * @param {import("./store.mjs").Budget} deps.budget
  * @param {import("./store.mjs").ReceiptStore} deps.receipts
  */
-export function createTools({ config, makeClient, makePayingFetch, budget, receipts, baseFetch, judgePollMs, judgeMinuteMs }) {
+export function createTools({ config, makeClient, makePayingFetch, budget, receipts, baseFetch, getLongFetch, judgePollMs, judgeMinuteMs }) {
+  // Team review calls wait up to REVIEW_WAIT_MS (0.8.3). Tests that give their own baseFetch keep it for reviews too,
+  // unless they also give getLongFetch.
+  const longFetchFor = getLongFetch !== undefined ? getLongFetch : baseFetch ? null : () => makeLongFetch();
   const pinned = config.publicKeys;
   const team = config.team ?? null;
   /** The member a team call goes out as: its own, or with pool "restart" its restart pool's name (checked in reviewPlan
    *  and teamAllowance before anything is sent). */
   const teamMemberFor = (pool) => (pool === "restart" ? `${team.member}${RESTART_SUFFIX}` : team.member);
-  const teamClient = (pool) => makeClient({ url: config.url, fetch: makeTeamFetch({ ...team, member: teamMemberFor(pool) }, config.url ?? DEFAULT_URL, baseFetch), publicKeys: pinned });
+  const teamClient = (pool) => makeClient({ url: config.url, fetch: makeTeamFetch({ ...team, member: teamMemberFor(pool) }, config.url ?? DEFAULT_URL, baseFetch, longFetchFor), publicKeys: pinned });
   /** pool: "restart" needs the team allowance, and a member name that isn't itself a restart name. */
   const poolProblem = (pool) => {
     if (pool === undefined) return null;
@@ -606,7 +632,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
   /** Checks a review's arguments before anything is saved or sent: throws a ToolError, or returns { tier, n, price }.
    *  It runs in the sealed_review call itself, so a mistake is refused at once, whatever wait_seconds is. */
   function reviewPlan(args) {
-    if (args.task.trim().length < 10) throw new ToolError("task must be at least 10 characters of actual text.");
+    if (args.task.trim().length < 10) throw new ToolError("task must be at least 10 characters of actual text. Nothing was charged.");
     const tier = args.tier ?? "review";
     const n = MULTI_PIECES[tier];
     if (n) {
@@ -631,7 +657,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       }
     } else {
       if (args.pieces !== undefined) throw new ToolError(`pieces are for review-3x2, review-3x3, review-5x3 and review-5x3-max; ${tier} takes one output. Nothing was charged.`);
-      if (typeof args.output !== "string" || !args.output.trim()) throw new ToolError("output is empty.");
+      if (typeof args.output !== "string" || !args.output.trim()) throw new ToolError("output is empty. Nothing was charged.");
       if (tier === "review-5" || tier === "review-3-pro") {
         if (args.free === true) throw new ToolError(`${tier} is paid only: there's no free allowance for it. Use review or review-3 for a free review. Nothing was charged.`);
         if (!config.privateKey && !team) throw new ToolError(`${tier} is paid only, and no wallet or team allowance is set up for this server. For a free check, use review or review-3. Nothing was charged.`);
@@ -651,9 +677,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
     // pool "restart" (0.8.2): only on the team allowance, so never with free: true.
     const pp = poolProblem(args.pool);
-    if (pp) throw new ToolError(pp);
+    if (pp) throw new ToolError(/nothing was charged/i.test(pp) ? pp : `${pp} Nothing was charged.`);
     if (args.pool !== undefined && args.free === true) throw new ToolError('pool "restart" is the team allowance\'s restart pool; it can\'t go with free: true. Nothing was charged.');
-    if (args.criteria && new Set(args.criteria.map((c) => c.name.trim())).size !== args.criteria.length) throw new ToolError("criteria names must be unique.");
+    if (args.criteria && new Set(args.criteria.map((c) => c.name.trim())).size !== args.criteria.length) throw new ToolError("criteria names must be unique. Nothing was charged.");
     if (args.criteria?.some((c) => !c.name.trim() || /[\n\r]/.test(c.name))) throw new ToolError("Each criteria name must be text on one line. Nothing was charged.");
     const price = n ? PRICES[tier] : null; // single-output tiers: the live price, read just before paying
     const viaWallet = !team && !(!n && args.free === true) && !(!n && !config.privateKey);
@@ -821,7 +847,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (!team) throw new ToolError("This server has no team allowance set up (AGENT_REFEREE_TEAM_MEMBER), so there's none to show. Nothing was charged.");
     checkArgs(args ?? {}, teamAllowanceSchema);
     const pp = poolProblem(args?.pool);
-    if (pp) throw new ToolError(pp);
+    if (pp) throw new ToolError(/nothing was charged/i.test(pp) ? pp : `${pp} Nothing was charged.`);
     const member = teamMemberFor(args?.pool);
     let r;
     try {

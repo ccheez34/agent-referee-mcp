@@ -103,6 +103,43 @@ test("two gate processes racing for a one-use approval: exactly one wins", async
   assert.equal(results.filter((r) => r.allowed).length, 1);
 });
 
+// 0.8.3: the owner's freeze has its own answer; every other failure to read the approvals record stays "can't be read".
+const answering = (status, body) => async () => new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+test("a frozen approvals page (423 with frozen true) is refused as frozen, and logged as such", async () => {
+  const g = await gate({ records: [approval()], approvalsUrl: "https://approvals.example/r", fetchImpl: answering(423, { frozen: true }) });
+  for (const args of [DEPLOY, { ...DEPLOY, dry_run: true }]) {
+    const r = await g.call("check_action", args);
+    assert.equal(r.allowed, false);
+    assert.equal(r.approvals, "frozen");
+    assert.match(r.summary, /^Not allowed: the owner has frozen his approvals page/);
+  }
+  const log = (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l));
+  assert.deepEqual(log.map((e) => e.why), ["approvals frozen", "approvals frozen"]);
+});
+
+test("any other failure to read the approvals record stays \"can't be read\", never frozen", async () => {
+  for (const [status, body] of [[503, undefined], [423, { frozen: false }], [423, "frozen"], [423, undefined], [500, { frozen: true }]]) {
+    const g = await gate({ records: [approval()], approvalsUrl: "https://approvals.example/r", fetchImpl: answering(status, body) });
+    const r = await g.call("check_action", DEPLOY);
+    assert.equal(r.allowed, false, `${status}`);
+    assert.equal(r.approvals, "unreadable", `${status} ${JSON.stringify(body)}`);
+    assert.match(r.summary, new RegExp(`can't be read \\(The approvals record answered ${status}\\.\\)`));
+  }
+});
+
+test("an allowed dry run is logged (0.8.3), and spends nothing", async () => {
+  const g = await gate({ records: [approval()] });
+  const r = await g.call("check_action", { ...DEPLOY, dry_run: true });
+  assert.equal(r.allowed, true);
+  const log = (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l));
+  assert.equal(log.length, 1);
+  assert.equal(log[0].allowed, true);
+  assert.equal(log[0].dry_run, true);
+  assert.equal(log[0].uses_left, 1);
+  assert.equal(log[0].approval_nonce, r.approval_nonce);
+  assert.equal((await g.call("check_action", DEPLOY)).allowed, true);
+});
+
 test("a dry run spends nothing", async () => {
   const g = await gate({ records: [approval()] });
   assert.equal((await g.call("check_action", { ...DEPLOY, dry_run: true })).allowed, true);

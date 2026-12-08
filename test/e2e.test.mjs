@@ -430,6 +430,9 @@ test("sealed_review: a malformed key, a cap of 0 or bad input never reach the se
   assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-5", panel: ["claude-fable-5-2", "openai/gpt-6-astra", "google/gemini-4-carbon", "deepseek/deepseek-v4-pro-0813"] })).text, /5 model ids/);
   assert.match((await c.call("sealed_review", { task, output: "x", tier: "review-3-pro", free: true })).text, /no free allowance/);
   assert.match((await c.call("sealed_review", { task, output: "x", criteria: [{ name: "a", weight: 1 }, { name: "a", weight: 2 }] })).text, /unique/);
+  // 0.8.3: every refusal of bad arguments says nothing was charged.
+  for (const args of [{ task: "short", output: "x" }, { task: "          abc          ", output: "x" }, { task, output: "   \n  " }, { task, output: "x".repeat(12001) }, { task, output: "x", tier: "review-6" }, { task, output: "x", criteria: [{ name: "a", weight: 1 }, { name: "a", weight: 2 }] }])
+    assert.match((await c.call("sealed_review", args)).text, /Nothing was (sent or )?charged\./, JSON.stringify(args).slice(0, 60));
   assert.deepEqual(svc.stats, before, "nothing reached the service");
 });
 

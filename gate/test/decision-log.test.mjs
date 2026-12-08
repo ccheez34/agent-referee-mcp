@@ -6,7 +6,7 @@ import { readFile, writeFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { GENESIS, checkChain } from "../src/state.mjs";
+import { GENESIS, checkChain, chainedLines, mayBePreChain, isChainPrev } from "../src/state.mjs";
 import { gate } from "./helpers.mjs";
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
@@ -323,10 +323,38 @@ test("the anchor carries chain_starts, so a reset after an explained second star
   assert.match(r.summary, /chain starts 3\)/);
 });
 
-test("known limit (the CHANGELOG's Not covered): a log written again from a first line of its own reads whole; only the anchor shows it", async () => {
+test("planted (0.8.3, the team's N1): a log written again from a first line the gate didn't write is an alarm", async () => {
+  const g = await gateWithLines(3);
+  const forged = JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), tool: "take_lock", name: "forged", prev: GENESIS });
+  await writeFile(logPath(g), forged + "\n");
+  await g.call("take_lock", { name: "after-forge", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.deepEqual(r.chain, { whole: true });
+  assert.equal(r.anchor.chain_starts, 1);
+  assert.ok(r.alarms.some((a) => /first line matches no start record/.test(a)));
+  assert.match(r.summary, /^ALARM \(1\): The live log's first line matches no start record/);
+});
+
+test("the first line the gate wrote matches its start record: no N1 alarm on a fresh chain, after a kept-aside log or a backfill", async () => {
+  const g = await gateWithLines(3);
+  assert.deepEqual((await g.call("decision_log", {})).alarms, []);
+  const g2 = await gate();
+  await writeFile(logPath(g2), '{"tool":"old-a"}\n{"tool":"old-b"}\n');
+  await g2.call("take_lock", { name: "x", expected_minutes: 5 });
+  assert.deepEqual((await g2.call("decision_log", {})).alarms, []);
+  const g3 = await gateWithLines(2);
+  const stateDir = join(g3.dir, "state");
+  const { unlink } = await import("node:fs/promises");
+  for (const n of (await readdir(stateDir)).filter((n) => n.startsWith("genesis-"))) await unlink(join(stateDir, n));
+  await g3.call("take_lock", { name: "upgraded", expected_minutes: 5 });
+  assert.deepEqual((await g3.call("decision_log", {})).alarms, []);
+});
+
+test("known limit (the CHANGELOG's Not covered): a forged first line that copies a start record's time reads whole; only the anchor shows it", async () => {
   const g = await gateWithLines(3);
   const before = (await g.call("decision_log", {})).anchor;
-  const forged = JSON.stringify({ at: new Date().toISOString(), tool: "take_lock", name: "forged", prev: GENESIS });
+  const startAt = JSON.parse((await readFile(logPath(g), "utf8")).split("\n")[0]).at;
+  const forged = JSON.stringify({ at: startAt, tool: "take_lock", name: "forged", prev: GENESIS });
   await writeFile(logPath(g), forged + "\n");
   await g.call("take_lock", { name: "after-forge", expected_minutes: 5 });
   const r = await g.call("decision_log", {});
@@ -379,4 +407,64 @@ test("planted (build 4's review): a chain with no start record whose first line 
     r = await g.call("decision_log", {});
     assert.ok(r.alarms.some((a) => /started 2 times/.test(a)), damage);
   }
+});
+
+// 0.8.3: O1 and O2 from the review of 0.8.1 (a damaged chained log was read whole on each decision; a prev of null
+// counted as chained), and N3 from the team's probe of build 3 (a named pipe under a log's name hung decision_log).
+test("O2: only a 64-hex prev counts as chained; a log of null prevs is from before the chain and is kept aside", async () => {
+  assert.equal(isChainPrev(GENESIS), true);
+  for (const p of [null, undefined, "", "0", 0, "A".repeat(64), "0".repeat(63), "g".repeat(64)]) assert.equal(isChainPrev(p), false, String(p));
+  assert.equal(chainedLines('{"prev":null}\n{"prev":"x"}\n{"a":1}\n'), 0);
+  assert.equal(chainedLines(`{"prev":"${GENESIS}"}\n{"prev":null}\n`), 1);
+  const g = await gate();
+  await writeFile(logPath(g), '{"tool":"old","prev":null}\n{"tool":"old2","prev":null}\n');
+  await g.call("take_lock", { name: "x", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.equal(r.unchained_logs.length, 1);
+  assert.equal(r.lines_total, 1);
+  assert.deepEqual(r.alarms, []);
+});
+
+test("O1: the whole log is read only when neither its first nor its last line carries a chain prev", () => {
+  const chained = JSON.stringify({ tool: "t", prev: GENESIS });
+  assert.equal(mayBePreChain('{"tool":"cut', chained), false); // a damaged first line on a chained log: not read whole
+  assert.equal(mayBePreChain(chained, '{"tool":"cut'), false);
+  assert.equal(mayBePreChain('{"tool":"a"}', '{"tool":"b"}'), true);
+  assert.equal(mayBePreChain('{"tool":"a","prev":null}', "garbled"), true);
+});
+
+test("O1: a chained log whose first line is damaged is chained onto, line 1 named, and stays live", async () => {
+  const g = await gateWithLines(3);
+  const lines = (await readFile(logPath(g), "utf8")).trimEnd().split("\n");
+  lines[0] = '{"tool":"cut';
+  await writeFile(logPath(g), lines.join("\n") + "\n");
+  for (let i = 0; i < 3; i++) await g.call("take_lock", { name: `after-${i}`, expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.equal(r.lines_total, 6);
+  assert.deepEqual(r.unchained_logs, []);
+  assert.deepEqual(r.chain.broken_at, [1, 2]); // line 1 itself, and line 2, whose prev was the old line 1's sha256
+  assert.equal(r.chain_starts, 1);
+});
+
+test("N3 (Linux and macOS): a named pipe under a kept log's name or a start record's name is an alarm, never a hang", { skip: process.platform === "win32" }, async () => {
+  const { execFileSync } = await import("node:child_process");
+  const g = await gateWithLines(2);
+  const stateDir = join(g.dir, "state");
+  execFileSync("mkfifo", [join(stateDir, "decisions-unchained-2026-01-01T00-00-00-000Z-pipe.jsonl")]);
+  execFileSync("mkfifo", [join(stateDir, "genesis-2026-01-01T00-00-00-000Z-pipe")]);
+  const r = await Promise.race([g.call("decision_log", {}), new Promise((_, no) => setTimeout(() => no(new Error("decision_log hung")), 3000))]);
+  assert.ok(r.alarms.some((a) => /kept-aside log can't be read/.test(a)));
+  assert.ok(r.alarms.some((a) => /start record\(s\) can't be read/.test(a)));
+});
+
+test("N3 (Linux and macOS): a named pipe in the live log's place: decisions fail closed and decision_log says so, without hanging", { skip: process.platform === "win32" }, async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { unlink } = await import("node:fs/promises");
+  const g = await gateWithLines(1);
+  await unlink(logPath(g));
+  execFileSync("mkfifo", [logPath(g)]);
+  const timeout = () => new Promise((_, no) => setTimeout(() => no(new Error("hung")), 3000));
+  await assert.rejects(Promise.race([g.call("take_lock", { name: "x", expected_minutes: 5 }), timeout()]), /not a regular file/);
+  const r = await Promise.race([g.call("decision_log", {}), timeout()]);
+  assert.ok(r.alarms.some((a) => /^The live log can't be read \(ENOTFILE\)/.test(a)));
 });

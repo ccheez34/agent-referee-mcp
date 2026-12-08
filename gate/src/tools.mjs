@@ -55,8 +55,14 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     try {
       records = await loadApprovalRecords({ ...approvalsSource, fetchImpl, readText: (f) => readFile(f, "utf8") });
     } catch (e) {
+      // 0.8.3: a frozen approvals page (423 with {"frozen": true}) gets its own answer, so a seat can tell the owner's
+      // freeze from a page that's down; both refuse, and nothing else here says frozen.
+      if (e?.frozen) {
+        await state.log({ tool: "check_action", ...base, allowed: false, why: "approvals frozen" });
+        return { ...base, allowed: false, owner_only: true, approvals: "frozen", summary: "Not allowed: the owner has frozen his approvals page, so no approval counts until he unfreezes it. The owner can still act himself." };
+      }
       await state.log({ tool: "check_action", ...base, allowed: false, why: "approvals unreachable" });
-      return { ...base, allowed: false, owner_only: true, summary: `Not allowed: the approvals record can't be read (${String(e?.message ?? e).slice(0, 160)}). Gated steps wait until it can; the owner can still act himself.` };
+      return { ...base, allowed: false, owner_only: true, approvals: "unreadable", summary: `Not allowed: the approvals record can't be read (${String(e?.message ?? e).slice(0, 160)}). Gated steps wait until it can; the owner can still act himself.` };
     }
     const { approvals, revoked, rejected } = await sortRecords(records, policy.approval_keys);
     // A revocation, once seen, is remembered here, so removing it from the record later doesn't reopen the approval.
@@ -89,7 +95,11 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
         continue;
       }
-      if (args.dry_run) return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
+      if (args.dry_run) {
+        // 0.8.3 (2.0's 0632, 6.0's note of Dec 2): an allowed dry run is logged too, as refused ones are.
+        await state.log({ tool: "check_action", ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used });
+        return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
+      }
       for (let k = 1; k <= a.max_uses; k++) {
         if (await state.createOnce(`use-${a.nonce}-${k}`, { member, at: new Date(now()).toISOString(), action: req.action, target: req.target, target_sha256: req.target_sha256 })) {
           await state.log({ tool: "check_action", ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, use: k });
@@ -261,7 +271,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
 
   async function decisionLog(args = {}) {
     check(args, logSchema);
-    const { text, unchained, chainedIn = {}, unreadable = 0, starts = 0, liveProblem = null } = await state.readLog();
+    const { text, unchained, chainedIn = {}, unreadable = 0, starts = 0, startTimes = [], startsUnreadable = 0, liveProblem = null } = await state.readLog();
     const { lines, broken } = checkChain(text);
     // 0.8.1 (the team's attacks on 0.8.0 and 0.8.1): the anchor to record outside the gate, and the alarms. Kept logs
     // are named here by their sha256, never by their file names, so words in a name can't reach the summary.
@@ -273,7 +283,16 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     if (starts > 1) alarms.push(`The chain was started ${starts} times: only one start is expected, so the live log was deleted, emptied or set aside after it began.`);
     for (const u of unchained) if (chainedIn[u.name] > 0) alarms.push(`A kept-aside log (sha256 ${u.sha256.slice(0, 12)}) holds ${chainedIn[u.name]} chained line(s): a chain was moved aside.`);
     if (unchained.length > 1) alarms.push(`${unchained.length} logs were kept aside; only one, from before the chain, is expected.`);
-    if (unreadable) alarms.push(`${unreadable} entr${unreadable === 1 ? "y" : "ies"} named like a kept-aside log can't be read (a folder, or a name the gate refuses).`);
+    if (unreadable) alarms.push(`${unreadable} entr${unreadable === 1 ? "y" : "ies"} named like a kept-aside log can't be read (a folder, a named pipe, or a name the gate refuses).`);
+    if (startsUnreadable) alarms.push(`${startsUnreadable} start record(s) can't be read (not a regular file, or not the gate's own record).`);
+    // 0.8.3 (the team's N1 on 0.8.1): every chain's first line is written with its start record's time, so a live first
+    // line whose time matches no start record was written by someone else, who started the log again by hand.
+    if (lines.length && starts > 0) {
+      let first = null;
+      try { first = JSON.parse(lines[0]); } catch {}
+      if (first && typeof first === "object" && typeof first.at === "string" && !startTimes.includes(first.at))
+        alarms.push(`The live log's first line matches no start record: the log was started again from a first line the gate didn't write.`);
+    }
     const from = args.from_line ?? 1;
     const page = lines.slice(from - 1, from - 1 + (args.max_lines ?? 500));
     const next = from - 1 + page.length < lines.length ? from + page.length : null;

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.8.3 (not yet released)
+
+From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).
+
+- **Team review calls wait up to 600 s** for the service's answer (`REVIEW_WAIT_MS`). Node's own fetch gives up after
+  300 s, which is where the five-reviewer tiers stopped on large input. Only `/team/review` and `/team/review-…` calls
+  wait longer, through undici's fetch with its own Agent; every other request, and every wallet-paid call (its payment
+  window is 300 s), keeps Node's fetch. The service's per-review budget is set to fit inside the wait.
+- **The gate tells a frozen approvals page from one that's down:** a 423 answer with `{"frozen": true}` is refused as
+  frozen (`approvals: "frozen"`, logged as "approvals frozen"); any other failure stays "can't be read"
+  (`approvals: "unreadable"`). Both refuse every owner-only step, dry runs included.
+- **An allowed dry run is logged** in the decision log (`dry_run: true`, the approval's nonce and the uses left), as
+  refused ones always were. It still spends nothing.
+- **The gate's decision log, after the team's probes and the review of 0.8.1:**
+  - a live log whose first line matches no start record's time is an alarm: the log was started again from a first
+    line the gate didn't write (N1);
+  - only regular files are read as the live log, kept-aside logs and start records; a named pipe or a folder there is
+    reported, and a decision with one in the live log's place fails closed instead of waiting (N3);
+  - the whole log is read only when neither its first nor its last line carries a chain `prev`, so a chained log with a
+    damaged first line isn't read in full on every decision (O1);
+  - only a 64-hex `prev` counts as chained; a `prev` of `null` or anything else doesn't (O2);
+  - a start record that can't be read is an alarm.
+- **Every refusal of bad arguments says nothing was sent or charged**, the schema's own included.
+- **Not in this release:** `effort` on wallet-paid calls (the service doesn't take it there yet); async reviews (start,
+  then poll), planned before the five-reviewer tiers open to paying callers.
+- **Still not covered by the log itself:** a writer who reaches the gate's state folder and forges a first line with
+  the time of an existing start record, or removes the start records too. Only the anchor, recorded outside, shows it.
+
 ## 0.8.2 (2026-12-04)
 
 From 0.8.1. Needs agent-referee-client 0.13.0 (which checks review-5x3 receipts).
