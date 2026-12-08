@@ -6,7 +6,7 @@ import { readFile, writeFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { GENESIS, checkChain, chainedLines, mayBePreChain, isChainPrev } from "../src/state.mjs";
+import { GENESIS, checkChain, chainedLines, mayBePreChain, isChainPrev, appendRegular } from "../src/state.mjs";
 import { gate } from "./helpers.mjs";
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
@@ -514,4 +514,20 @@ test("a symbolic link in the live log's place isn't followed: decisions fail clo
   const r = await g.call("decision_log", {});
   assert.ok(r.alarms.some((a) => /^The live log can't be read/.test(a)), JSON.stringify(r.alarms));
   assert.equal((await readFile(elsewhere, "utf8")).trimEnd().split("\n").length, 1, "nothing was written through the link");
+});
+
+test("appendRegular (build 5): appends to a regular file or creates one; a pipe or a link fails closed, never hangs", { skip: process.platform === "win32" }, async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, symlink } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(join(tmpdir(), "append-"));
+  await appendRegular(join(dir, "new.jsonl"), "a\n");
+  await appendRegular(join(dir, "new.jsonl"), "b\n");
+  assert.equal(await readFile(join(dir, "new.jsonl"), "utf8"), "a\nb\n");
+  execFileSync("mkfifo", [join(dir, "pipe.jsonl")]);
+  const timeout = () => new Promise((_, no) => setTimeout(() => no(new Error("hung")), 3000));
+  await assert.rejects(Promise.race([appendRegular(join(dir, "pipe.jsonl"), "x\n"), timeout()]), (e) => e.code === "ENOTFILE" || e.code === "ENXIO");
+  await symlink(join(dir, "new.jsonl"), join(dir, "link.jsonl"));
+  await assert.rejects(appendRegular(join(dir, "link.jsonl"), "x\n"), (e) => e.code === "ELOOP");
+  assert.equal(await readFile(join(dir, "new.jsonl"), "utf8"), "a\nb\n", "nothing written through the link");
 });
