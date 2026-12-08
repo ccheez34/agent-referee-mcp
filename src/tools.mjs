@@ -70,9 +70,10 @@ function smallPanelProblem(panel) {
 const reviewersLabel = (tier) => (tier === "review" ? "the reviewer" : tier === "review-5" || MULTI5_TIERS.includes(tier) ? "five reviewers" : "three reviewers");
 
 /** How long a team review call waits for the service's answer (0.8.3). Node's own fetch gives up on an answer after
- * 300 s (undici's headersTimeout), and the five-reviewer tiers can take longer; the service's own per-review budget is
- * set to fit inside this. Wallet-paid calls keep Node's default: their payment window is 300 s. */
-export const REVIEW_WAIT_MS = 600_000;
+ * 300 s (undici's headersTimeout), and the five-reviewer tiers can take longer: the service allows a team review-5x3
+ * or max 600 s, with a 630 s slot lease (his 10:24 Dec 8, 5.0's 1029), so the wait is that plus room for the answer to
+ * arrive. Wallet-paid calls keep Node's default: their payment window is 300 s. */
+export const REVIEW_WAIT_MS = 660_000;
 
 /** A fetch that waits up to `waitMs` for an answer and its body: undici's fetch with its own Agent (the pair from one
  * package, so the dispatcher always fits the fetch). Loaded only when a team review is first sent. */

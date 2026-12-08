@@ -4,11 +4,12 @@
 
 From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).
 
-- **Team review calls wait up to 600 s** for the service's answer (`REVIEW_WAIT_MS`). Node's own fetch gives up after
-  300 s, which is where the five-reviewer tiers stopped on large input. Only `/team/review` and `/team/review-…` calls
-  wait longer, through undici's fetch with its own Agent; every other request, and every wallet-paid call (its payment
-  window is 300 s), keeps Node's fetch. The service's per-review budget is set to fit inside the wait. If undici can't
-  be loaded, that review call fails, and the next one tries again.
+- **Team review calls wait up to 660 s** for the service's answer (`REVIEW_WAIT_MS`). Node's own fetch gives up after
+  300 s, which is where the five-reviewer tiers stopped on large input. The service allows a team review-5x3 or max
+  600 s (a 630 s slot lease), so the MCP waits that long plus room for the answer. Only `/team/review` and
+  `/team/review-…` calls wait longer, through undici's fetch with its own Agent; every other request, and every
+  wallet-paid call (its payment window is 300 s), keeps Node's fetch. If undici can't be loaded, that review call
+  fails, and the next one tries again.
 - **The gate tells a frozen approvals page from one that's down:** a 423 answer with `{"frozen": true}` is refused as
   frozen (`approvals: "frozen"`, logged as "approvals frozen"); any other failure stays "can't be read"
   (`approvals: "unreadable"`). Both refuse every owner-only step, dry runs included.

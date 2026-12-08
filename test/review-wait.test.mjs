@@ -1,4 +1,4 @@
-// 0.8.3: team review calls wait up to REVIEW_WAIT_MS (600 s) for the service's answer. Node's own fetch gives up after
+// 0.8.3: team review calls wait up to REVIEW_WAIT_MS (660 s) for the service's answer. Node's own fetch gives up after
 // 300 s (undici's headersTimeout), which is where the five-reviewer tiers died on large input (the team's D464).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,15 +7,15 @@ import { REVIEW_WAIT_MS, makeLongFetch, makeTeamFetch } from "../src/tools.mjs";
 
 const TOKEN = "team-token-for-tests-" + "x".repeat(24);
 
-test("REVIEW_WAIT_MS is 600 s, and makeLongFetch gives undici's Agent that wait for the answer and its body", async () => {
-  assert.equal(REVIEW_WAIT_MS, 600_000);
+test("REVIEW_WAIT_MS is 660 s (the service's 600 s budget, its 630 s lease and room for the answer), and makeLongFetch gives undici's Agent that wait for the answer and its body", async () => {
+  assert.equal(REVIEW_WAIT_MS, 660_000);
   const made = [];
   const sent = [];
   class Agent { constructor(o) { made.push(o); } }
   const fetch = async (input, init) => (sent.push({ input, init }), new Response("{}"));
   const f = await makeLongFetch({ load: async () => ({ fetch, Agent }) });
   await f("https://agentreferee.ai/team/review", { method: "POST", headers: { a: "1" } });
-  assert.deepEqual(made, [{ headersTimeout: 600_000, bodyTimeout: 600_000 }]);
+  assert.deepEqual(made, [{ headersTimeout: 660_000, bodyTimeout: 660_000 }]);
   assert.ok(sent[0].init.dispatcher instanceof Agent);
   assert.equal(sent[0].init.method, "POST");
   assert.deepEqual(sent[0].init.headers, { a: "1" });
