@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.3 (not yet released)
+## 0.8.3 (2026-12-08)
 
 From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).
 
@@ -40,8 +40,10 @@ lose its receipt (the service keeps no copy).
 - **Every refusal of bad arguments says nothing was sent or charged**, the schema's own included.
 - **Not in this release:** async reviews (start, then poll), planned before the five-reviewer tiers open to paying
   callers.
-- **Still not covered by the log itself:** a writer who reaches the gate's state folder and forges a first line with
-  the time of an existing start record, or removes the start records too. Only the anchor, recorded outside, shows it.
+- **Still not covered by the log itself** (6.0's N1-b and O1-b on build 6, for 0.8.4): a writer who reaches the gate's
+  state folder can forge a first line with an existing start record's time; or move the start records aside and
+  rewrite the log (or strip every prev), and the next decision backfills a start record, after which nothing alarms.
+  Only the anchor, recorded outside the gate at each check-in and compared, shows it.
 
 ## 0.8.2 (2026-12-04)
 
