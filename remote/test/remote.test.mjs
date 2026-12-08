@@ -267,7 +267,7 @@ test("subjectOf reads ChatGPT's anonymous id only when it's a plain short string
 });
 
 test("ChatGPT's location hint: off by default; with LOCATION_HINTS on, only a two-letter country is sent on, never the city or coordinates", async () => {
-  const loc = { city: "Springfield", region: "Somewhere", country: "us", timezone: "America/Chicago", latitude: 1.5, longitude: 2.5 };
+  const loc = { city: "Springfield", region: "Somewhere", country: "us", timezone: "America/Chicago", latitude: 12.3456789, longitude: 98.7654321 }; // digits no timestamp or id holds by chance
   const meta = (l) => ({ name: "start_review", arguments: work, _meta: { "openai/subject": "user-9", "openai/userLocation": l } });
   // Off by default: nothing is read or sent.
   const off = makeEnv();
@@ -279,7 +279,7 @@ test("ChatGPT's location hint: off by default; with LOCATION_HINTS on, only a tw
   const sent = on.REFEREE.calls[0];
   assert.equal(sent.headers["x-caller-country-hint"], "US");
   const everything = JSON.stringify(sent) + JSON.stringify([...[...on.JOBS.objs.values()][0].data.values()]);
-  for (const x of ["Springfield", "Somewhere", "America/Chicago", "1.5", "2.5"]) assert.ok(!everything.includes(x), `${x} is never sent or stored`);
+  for (const x of ["Springfield", "Somewhere", "America/Chicago", "12.3456789", "98.7654321"]) assert.ok(!everything.includes(x), `${x} is never sent or stored`);
   // Missing or odd values are treated as no hint.
   for (const l of [undefined, {}, { country: "USA" }, { country: 7 }, { country: "u1" }]) {
     const e = makeEnv({ LOCATION_HINTS: "on" });
