@@ -4,6 +4,10 @@
 
 From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).
 
+**Install this before the service's longer review budget goes live** (6.0's L1): 0.8.2 and earlier give up on a
+review after 300 s, so a team review-5x3 or max running past that between the service's deploy and this install would
+lose its receipt (the service keeps no copy).
+
 - **Team review calls wait up to 660 s** for the service's answer (`REVIEW_WAIT_MS`). Node's own fetch gives up after
   300 s, which is where the five-reviewer tiers stopped on large input. The service allows a team review-5x3 or max
   600 s (a 630 s slot lease), so the MCP waits that long plus room for the answer. Only `/team/review` and
