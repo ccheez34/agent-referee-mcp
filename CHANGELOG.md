@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.8.3 (2026-12-08)
+
+From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).
+
+**Install this before the service's longer review budget goes live** (6.0's L1): 0.8.2 and earlier give up on a
+review after 300 s, so a team review-5x3 or max running past that between the service's deploy and this install would
+lose its receipt (the service keeps no copy).
+
+- **Team review calls wait up to 660 s** for the service's answer (`REVIEW_WAIT_MS`). Node's own fetch gives up after
+  300 s, which is where the five-reviewer tiers stopped on large input. The service allows a team review-5x3 or max
+  600 s (a 630 s slot lease), so the MCP waits that long plus room for the answer. Only `/team/review` and
+  `/team/review-…` calls wait longer, through undici's fetch with its own Agent; every other request, and every
+  wallet-paid call (its payment window is 300 s), keeps Node's fetch. If undici can't be loaded, that review call
+  fails, and the next one tries again.
+- **The gate tells a frozen approvals page from one that's down:** a 423 answer with `{"frozen": true}` is refused as
+  frozen (`approvals: "frozen"`, logged as "approvals frozen"); any other failure stays "can't be read"
+  (`approvals: "unreadable"`). Both refuse every owner-only step, dry runs included.
+- **An allowed dry run is logged** in the decision log (`dry_run: true`, the approval's nonce and the uses left), as
+  refused ones always were. It still spends nothing.
+- **The gate's decision log, after the team's probes and the review of 0.8.1:**
+  - a live log whose first line matches no start record's time (or has no time) is an alarm: the log was started again
+    from a first line the gate didn't write; so is a log with lines and no start record at all, until the next decision
+    backfills one (N1);
+  - only regular files are read as the live log, kept-aside logs and start records: each is opened without blocking or
+    following a link, and the open file itself is checked, so nothing can be swapped in between; a named pipe, a
+    folder or a link there is reported, and a decision with one in the live log's place fails closed instead of
+    waiting; the log is appended to the same way (N3);
+  - the whole log is read only when neither its first nor its last line carries a chain `prev`, so a chained log with a
+    damaged first line isn't read in full on every decision (O1);
+  - only a 64-hex `prev` counts as chained; a `prev` of `null` or anything else doesn't (O2);
+  - a start record that can't be read, or isn't the gate's own shape (an object whose `chain_started_at` is a time or
+    `null`), is an alarm.
+- **`effort` on a wallet-paid single review** (the service takes it from any caller since Dec 5): sent in
+  `POST /review`'s body and paid at most that level's live price (`GET /reviewers`, `tiers.review.effort.levels`; on
+  Dec 8 low $0.05, medium $0.07, high $0.10), which is also what the daily cap counts. The service charges the
+  standard price when the level is at or below the drawn model's usual one. The receipt must record the level asked
+  for, or its check fails. Still refused on every other tier and on a free review.
+- **Every refusal of bad arguments says nothing was sent or charged**, the schema's own included.
+- **Not in this release:** async reviews (start, then poll), planned before the five-reviewer tiers open to paying
+  callers.
+- **Still not covered by the log itself** (6.0's N1-b and O1-b on build 6, for 0.8.4): a writer who reaches the gate's
+  state folder can forge a first line with an existing start record's time; or move the start records aside and
+  rewrite the log (or strip every prev), and the next decision backfills a start record, after which nothing alarms.
+  Only the anchor, recorded outside the gate at each check-in and compared, shows it.
+
 ## 0.8.2 (2026-12-04)
 
 From 0.8.1. Needs agent-referee-client 0.13.0 (which checks review-5x3 receipts).

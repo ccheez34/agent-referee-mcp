@@ -3,6 +3,7 @@
 // exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds (DESIGN §3B, §3D):
 // a session that can delete files here can undo its own used-nonce records.
 import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, open } from "node:fs/promises";
+import { constants as FS } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 
@@ -10,6 +11,59 @@ const SAFE = /^[A-Za-z0-9._-]{1,200}$/;
 /** The decision log's chain rule is the timelines' (timeline.mjs): each line's prev is the sha256 of the line before. */
 export const GENESIS = "0".repeat(64);
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+/** A prev that a chaining gate writes: 64 lowercase hex (0.8.3, O2: a prev of null or any other value isn't one). */
+export const isChainPrev = (p) => typeof p === "string" && /^[0-9a-f]{64}$/.test(p);
+
+/** Whether a log may be from before the chain, judged by its first and last lines alone: only if neither carries a
+ *  chain prev. Only then is the whole log read (0.8.3, O1: a chained log with a damaged first line was read whole on
+ *  every decision; its last line, written by the gate, shows it's chained). */
+export function mayBePreChain(firstLine, lastLine) {
+  const chained = (l) => {
+    let e = null;
+    try { e = JSON.parse(l); } catch {}
+    return Boolean(e && typeof e === "object" && !Array.isArray(e) && isChainPrev(e.prev));
+  };
+  return !chained(firstLine) && !chained(lastLine);
+}
+
+/** Opens a file for reading only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would
+ *  hang the read). It opens without blocking and then checks the open handle itself, so nothing can be swapped in
+ *  between the check and the read (the build 3 review). Throws with code ENOENT if it's missing and ENOTFILE if it's
+ *  anything else, so callers report it. O_NONBLOCK and O_NOFOLLOW don't exist on Windows, where a pipe can't be made
+ *  under a file's name in a folder anyway. */
+export async function openRegular(path) {
+  const fh = await open(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0));
+  try {
+    if (!(await fh.stat()).isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTFILE" });
+    return fh;
+  } catch (e) {
+    await fh.close();
+    throw e;
+  }
+}
+
+/** Appends text to a file that is a regular file or doesn't exist yet: opened without blocking or following a link,
+ *  and the open handle checked before writing (the build 4 re-check: appendFile by path could open a pipe swapped in
+ *  after ends() had looked). */
+export async function appendRegular(path, text) {
+  const fh = await open(path, FS.O_WRONLY | FS.O_APPEND | FS.O_CREAT | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0), 0o600);
+  try {
+    if (!(await fh.stat()).isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTFILE" });
+    await fh.appendFile(text, "utf8");
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Reads a whole file as UTF-8, only if it's a regular file (openRegular). */
+export async function readRegular(path) {
+  const fh = await openRegular(path);
+  try {
+    return await fh.readFile("utf8");
+  } finally {
+    await fh.close();
+  }
+}
 
 /** Checks a decision log's text. Returns { lines, broken: [line numbers] }; an empty file is whole. */
 export function checkChain(text) {
@@ -26,14 +80,15 @@ export function checkChain(text) {
   return { lines, broken };
 }
 
-/** How many of a log's lines carry a prev (were written by a chaining gate). A log is from before the chain only if
- *  none does (0.8.1: a chained log whose first line lost its prev is no longer taken for one). */
+/** How many of a log's lines carry a chain prev (64 hex: were written by a chaining gate). A log is from before the
+ *  chain only if none does (0.8.1: a chained log whose first line lost its prev is no longer taken for one; 0.8.3, O2:
+ *  a prev of null no longer counts). */
 export function chainedLines(text) {
   let n = 0;
   for (const l of text.split("\n")) {
     let e = null;
     try { e = JSON.parse(l); } catch {}
-    if (e && typeof e === "object" && !Array.isArray(e) && e.prev !== undefined) n++;
+    if (e && typeof e === "object" && !Array.isArray(e) && isChainPrev(e.prev)) n++;
   }
   return n;
 }
@@ -146,7 +201,14 @@ export class GateState {
    */
   async ends(name) {
     let fh;
-    try { fh = await open(this.path(name), "r"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; }
+    // A named pipe in the log's place would block the open (0.8.3, N3): only a regular file is read (openRegular).
+    try {
+      fh = await openRegular(this.path(name));
+    } catch (e) {
+      if (e?.code === "ENOENT") return null;
+      if (e?.code === "ENOTFILE" || e?.code === "ELOOP") throw Object.assign(new Error(`${name} is not a regular file`), { code: "ENOTFILE" });
+      throw e;
+    }
     try {
       const { size } = await fh.stat();
       if (!size) return null;
@@ -178,7 +240,8 @@ export class GateState {
    * sharing the folder can't both chain to the same line.
    * - A log from before the chain (NO line in it has a prev) is kept aside whole under a new name made with
    *   link(), which never replaces a file, and a new chain starts. Nothing else is ever moved or rewritten.
-   *   A chained log whose first line lost its prev is chained onto as it is (0.8.1).
+   *   A chained log whose first line lost its prev is chained onto as it is (0.8.1); the whole log is read only when
+   *   neither its first nor its last line carries a chain prev (0.8.3, O1).
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.
@@ -194,9 +257,11 @@ export class GateState {
         // Kept aside only when NO line has a prev (a true pre-chain log), whatever its first line looks like: a garbled
         // or non-object first line doesn't keep a pre-chain log in place (0.8.1, build 4's review). A chained log whose
         // first line lost its prev is chained onto as it is, and checkChain names it (the team's GL3: no silent reset).
-        // A first line that carries a prev already shows a chained log, so the whole file is read only when it doesn't.
-        if (!(firstIsEntry && first.prev !== undefined)) {
-          const whole = await readFile(this.path("decisions.jsonl"), "utf8");
+        // A first or last line that carries a chain prev already shows a chained log, so the whole file is read only
+        // when neither does (0.8.3, O1: a chained log with a damaged first line was read whole on every decision; its
+        // last line, written by the gate, shows it's chained). A log stripped of every prev is still read and kept aside.
+        if (mayBePreChain(ends.first, ends.last)) {
+          const whole = await readRegular(this.path("decisions.jsonl")); // the file ends() checked, read the same way (N3)
           if (chainedLines(whole) === 0) {
             await this.keepAside("decisions.jsonl");
             ends = null;
@@ -208,13 +273,13 @@ export class GateState {
           await this.recordStart(firstIsEntry && typeof first.at === "string" ? first.at : null, "backfill");
         }
       }
-      if (ends && !ends.endsWithNewline) await appendFile(this.path("decisions.jsonl"), "\n");
+      if (ends && !ends.endsWithNewline) await appendRegular(this.path("decisions.jsonl"), "\n");
       const at = new Date().toISOString();
       // Every new chain leaves a start record (0.8.1, the team's M1): a second start, after the log was deleted,
       // emptied or set aside, is an alarm in decision_log. The records are added, never replaced.
       if (!ends) await this.recordStart(at, "start");
       const line = JSON.stringify({ at, ...entry, prev: ends ? sha256(ends.last) : GENESIS });
-      await appendFile(this.path("decisions.jsonl"), line + "\n");
+      await appendRegular(this.path("decisions.jsonl"), line + "\n");
     });
   }
 
@@ -252,7 +317,7 @@ export class GateState {
   async readLog() {
     let text = "", liveProblem = null;
     try {
-      text = await readFile(this.path("decisions.jsonl"), "utf8");
+      text = await readRegular(this.path("decisions.jsonl"));
     } catch (e) {
       if (e?.code !== "ENOENT") liveProblem = String(e?.code ?? "unreadable");
     }
@@ -261,14 +326,27 @@ export class GateState {
     let unreadable = 0;
     for (const name of (await this.list("decisions-unchained-")).sort()) {
       try {
-        const t = await readFile(this.path(name), "utf8");
+        const t = await readRegular(this.path(name));
         unchained.push({ name, sha256: sha256(t), lines: checkChain(t).lines.length });
         chainedIn[name] = chainedLines(t);
       } catch {
         unreadable++;
       }
     }
-    const starts = (await this.list("genesis-")).length;
-    return { text, unchained, chainedIn, unreadable, starts, liveProblem };
+    const startNames = await this.list("genesis-");
+    // The times the start records give (0.8.3, N1): a live first line whose time matches none was written by hand.
+    const startTimes = [];
+    let startsUnreadable = 0;
+    for (const name of startNames) {
+      try {
+        const r = JSON.parse(await readRegular(this.path(name)));
+        // The gate's own record: an object whose chain_started_at is a time, or null for a backfill from a damaged line.
+        if (!r || typeof r !== "object" || Array.isArray(r) || !(typeof r.chain_started_at === "string" || r.chain_started_at === null)) throw new Error("not a start record");
+        startTimes.push(r.chain_started_at);
+      } catch {
+        startsUnreadable++;
+      }
+    }
+    return { text, unchained, chainedIn, unreadable, starts: startNames.length, startTimes, startsUnreadable, liveProblem };
   }
 }

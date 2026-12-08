@@ -113,7 +113,7 @@ export function createJudgeTool({ config, pinned, makeClient, teamClient, receip
 
   const check = (args) => {
     const problems = validate(args, judgeSchema);
-    if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")}`);
+    if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")} Nothing was sent or charged.`);
   };
   const need = (args, names, action) => {
     const missing = names.filter((k) => args[k] === undefined);
@@ -400,12 +400,12 @@ export function createJudgeTool({ config, pinned, makeClient, teamClient, receip
   // ---------- join: take the free seat of an invite match ----------
   async function join(args) {
     need(args, ["invite", "tier", "panel", "rules", "position", "kind"], "join");
-    for (const k of ["seats", "my_seat", "title", "job_id", "invite_wait_minutes", "approval"]) if (args[k] !== undefined) throw new ToolError(`join doesn't take ${k}: the match's own settings are used, and checked against what you agreed.`);
-    if (!args.position.trim()) throw new ToolError("position is empty.");
-    if (!["dispute", "approved"].includes(args.kind)) throw new ToolError('join needs kind: "dispute" or "approved", the kind you agreed to.');
-    if (args.kind === "approved" && args.dispute_message !== undefined) throw new ToolError('kind "approved" doesn\'t take dispute_message.');
+    for (const k of ["seats", "my_seat", "title", "job_id", "invite_wait_minutes", "approval"]) if (args[k] !== undefined) throw new ToolError(`join doesn't take ${k}: the match's own settings are used, and checked against what you agreed. Nothing was sent.`);
+    if (!args.position.trim()) throw new ToolError("position is empty. Nothing was sent.");
+    if (!["dispute", "approved"].includes(args.kind)) throw new ToolError('join needs kind: "dispute" or "approved", the kind you agreed to. Nothing was sent.');
+    if (args.kind === "approved" && args.dispute_message !== undefined) throw new ToolError('kind "approved" doesn\'t take dispute_message. Nothing was sent.');
     const pe = judgePanelProblem(args.tier, args.panel, jc.exclude);
-    if (pe) throw new ToolError(pe);
+    if (pe) throw new ToolError(`${pe} Nothing was sent.`);
     const ref = makeClient({ url: config.url, publicKeys: pinned, pollMs });
     let inv;
     try {

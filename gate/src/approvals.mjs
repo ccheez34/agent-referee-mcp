@@ -41,6 +41,11 @@ export async function loadApprovalRecords({ file, url, fetchImpl = fetch, readTe
   if (url) {
     if (!/^https:\/\//i.test(url)) throw new Error("The approvals record's address must be https."); // the settings check this too; both fail closed
     const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000) });
+    if (res.status === 423) {
+      // 0.8.3: the owner's freeze, said by the page itself (423 with {"frozen": true}); any other 423 is just unreadable.
+      const body = await res.json().catch(() => null);
+      if (body && body.frozen === true) throw Object.assign(new Error("The approvals page is frozen by its owner."), { frozen: true });
+    }
     if (!res.ok) throw new Error(`The approvals record answered ${res.status}.`);
     data = await res.json();
   } else if (file) {
