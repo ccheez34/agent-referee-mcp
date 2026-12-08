@@ -206,7 +206,7 @@ export class GateState {
    * - A log from before the chain (NO line in it has a prev) is kept aside whole under a new name made with
    *   link(), which never replaces a file, and a new chain starts. Nothing else is ever moved or rewritten.
    *   A chained log whose first line lost its prev is chained onto as it is (0.8.1); the whole log is read only when
- *   neither its first nor its last line carries a chain prev (0.8.3, O1).
+   *   neither its first nor its last line carries a chain prev (0.8.3, O1).
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.
@@ -226,7 +226,7 @@ export class GateState {
         // when neither does (0.8.3, O1: a chained log with a damaged first line was read whole on every decision; its
         // last line, written by the gate, shows it's chained). A log stripped of every prev is still read and kept aside.
         if (mayBePreChain(ends.first, ends.last)) {
-          const whole = await readFile(this.path("decisions.jsonl"), "utf8");
+          const whole = await readRegular(this.path("decisions.jsonl")); // the file ends() checked, read the same way (N3)
           if (chainedLines(whole) === 0) {
             await this.keepAside("decisions.jsonl");
             ends = null;
