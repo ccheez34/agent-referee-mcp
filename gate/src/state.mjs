@@ -42,6 +42,19 @@ export async function openRegular(path) {
   }
 }
 
+/** Appends text to a file that is a regular file or doesn't exist yet: opened without blocking or following a link,
+ *  and the open handle checked before writing (the build 4 re-check: appendFile by path could open a pipe swapped in
+ *  after ends() had looked). */
+export async function appendRegular(path, text) {
+  const fh = await open(path, FS.O_WRONLY | FS.O_APPEND | FS.O_CREAT | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0), 0o600);
+  try {
+    if (!(await fh.stat()).isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTFILE" });
+    await fh.appendFile(text, "utf8");
+  } finally {
+    await fh.close();
+  }
+}
+
 /** Reads a whole file as UTF-8, only if it's a regular file (openRegular). */
 export async function readRegular(path) {
   const fh = await openRegular(path);
@@ -260,13 +273,13 @@ export class GateState {
           await this.recordStart(firstIsEntry && typeof first.at === "string" ? first.at : null, "backfill");
         }
       }
-      if (ends && !ends.endsWithNewline) await appendFile(this.path("decisions.jsonl"), "\n");
+      if (ends && !ends.endsWithNewline) await appendRegular(this.path("decisions.jsonl"), "\n");
       const at = new Date().toISOString();
       // Every new chain leaves a start record (0.8.1, the team's M1): a second start, after the log was deleted,
       // emptied or set aside, is an alarm in decision_log. The records are added, never replaced.
       if (!ends) await this.recordStart(at, "start");
       const line = JSON.stringify({ at, ...entry, prev: ends ? sha256(ends.last) : GENESIS });
-      await appendFile(this.path("decisions.jsonl"), line + "\n");
+      await appendRegular(this.path("decisions.jsonl"), line + "\n");
     });
   }
 

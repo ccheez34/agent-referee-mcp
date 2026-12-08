@@ -21,7 +21,7 @@ From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency
   - only regular files are read as the live log, kept-aside logs and start records: each is opened without blocking or
     following a link, and the open file itself is checked, so nothing can be swapped in between; a named pipe, a
     folder or a link there is reported, and a decision with one in the live log's place fails closed instead of
-    waiting (N3);
+    waiting; the log is appended to the same way (N3);
   - the whole log is read only when neither its first nor its last line carries a chain `prev`, so a chained log with a
     damaged first line isn't read in full on every decision (O1);
   - only a 64-hex `prev` counts as chained; a `prev` of `null` or anything else doesn't (O2);

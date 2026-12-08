@@ -114,7 +114,7 @@ test("a daily limit of 0 is refused before the price list is read", async () => 
 
 test("review-3: two stronger models in one set of a list of sets, or a list that doesn't name the stronger models, are refused", async () => {
   const two = setup();
-  await assert.rejects(two.call({ task, output, tier: "review-3", panel: [["claude-opus-5-5", "openai/gpt-6-sol", "google/gemini-4-neon"], ["claude-fable-5-2", "openai/gpt-6-astra", "google/gemini-4-neon"]] }), /at most one such model.*Nothing was charged/);
+  await assert.rejects(two.call({ task, output, tier: "review-3", panel: [["claude-opus-5-5", "openai/gpt-6-sol", "google/gemini-4-neon"], ["claude-fable-5-2", "openai/gpt-6-astra", "google/gemini-4-neon"]] }), /at most one such model.*no review was sent, and nothing was charged/);
   const unnamed = setup({ list: { tiers: LIST.tiers } });
   await assert.rejects(unnamed.call({ task, output, tier: "review-3", panel: ["claude-opus-5-5", "openai/gpt-6-astra", "google/gemini-4-neon"] }), /doesn't say which models are priced above Opus.*Nothing was charged/);
   for (const s of [two, unnamed]) {

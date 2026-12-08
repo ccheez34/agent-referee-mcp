@@ -710,7 +710,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (tier === "review-3") {
       for (const set of panelSets(panel)) {
         const strong = [...new Set(set.filter((m) => strongList.includes(m)))];
-        if (strong.length > 1) throw new ToolError(`${strong.join(", ")} are each priced above Opus: review-3 takes at most one such model (at its plus price); review-3-pro has the top models. Nothing was charged.`);
+        if (strong.length > 1) throw new ToolError(`${strong.join(", ")} are each priced above Opus: review-3 takes at most one such model (at its plus price); review-3-pro has the top models. Only the price list was read: no review was sent, and nothing was charged.`);
       }
       plus = panelModels(panel).some((m) => strongList.includes(m));
     }
