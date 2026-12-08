@@ -2,7 +2,8 @@
 // Every record that must happen once is a file linked into place from a temporary file (the link fails if the name
 // exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds (DESIGN §3B, §3D):
 // a session that can delete files here can undo its own used-nonce records.
-import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, lstat, open } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, open } from "node:fs/promises";
+import { constants as FS } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 
@@ -25,12 +26,30 @@ export function mayBePreChain(firstLine, lastLine) {
   return !chained(firstLine) && !chained(lastLine);
 }
 
-/** Reads a file only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would hang the
- *  read). Throws with code ENOENT if it's missing and ENOTFILE if it's anything else, so callers report it. */
+/** Opens a file for reading only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would
+ *  hang the read). It opens without blocking and then checks the open handle itself, so nothing can be swapped in
+ *  between the check and the read (the build 3 review). Throws with code ENOENT if it's missing and ENOTFILE if it's
+ *  anything else, so callers report it. O_NONBLOCK and O_NOFOLLOW don't exist on Windows, where a pipe can't be made
+ *  under a file's name in a folder anyway. */
+export async function openRegular(path) {
+  const fh = await open(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0));
+  try {
+    if (!(await fh.stat()).isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTFILE" });
+    return fh;
+  } catch (e) {
+    await fh.close();
+    throw e;
+  }
+}
+
+/** Reads a whole file as UTF-8, only if it's a regular file (openRegular). */
 export async function readRegular(path) {
-  const st = await lstat(path);
-  if (!st.isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTFILE" });
-  return readFile(path, "utf8");
+  const fh = await openRegular(path);
+  try {
+    return await fh.readFile("utf8");
+  } finally {
+    await fh.close();
+  }
 }
 
 /** Checks a decision log's text. Returns { lines, broken: [line numbers] }; an empty file is whole. */
@@ -169,11 +188,14 @@ export class GateState {
    */
   async ends(name) {
     let fh;
-    // A named pipe in the log's place would block the open (0.8.3, N3): only a regular file is opened.
+    // A named pipe in the log's place would block the open (0.8.3, N3): only a regular file is read (openRegular).
     try {
-      if (!(await lstat(this.path(name))).isFile()) throw Object.assign(new Error(`${name} is not a regular file`), { code: "ENOTFILE" });
-      fh = await open(this.path(name), "r");
-    } catch (e) { if (e?.code === "ENOENT") return null; throw e; }
+      fh = await openRegular(this.path(name));
+    } catch (e) {
+      if (e?.code === "ENOENT") return null;
+      if (e?.code === "ENOTFILE" || e?.code === "ELOOP") throw Object.assign(new Error(`${name} is not a regular file`), { code: "ENOTFILE" });
+      throw e;
+    }
     try {
       const { size } = await fh.stat();
       if (!size) return null;
@@ -305,7 +327,9 @@ export class GateState {
     for (const name of startNames) {
       try {
         const r = JSON.parse(await readRegular(this.path(name)));
-        startTimes.push(typeof r?.chain_started_at === "string" ? r.chain_started_at : null);
+        // The gate's own record: an object whose chain_started_at is a time, or null for a backfill from a damaged line.
+        if (!r || typeof r !== "object" || Array.isArray(r) || !(typeof r.chain_started_at === "string" || r.chain_started_at === null)) throw new Error("not a start record");
+        startTimes.push(r.chain_started_at);
       } catch {
         startsUnreadable++;
       }

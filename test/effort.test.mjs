@@ -49,7 +49,7 @@ test("no effort given: the body carries no effort field", async () => {
 test("effort is refused, before anything is sent, on every other tier", async () => {
   const { review, calls } = await tools();
   for (const tier of ["review-3", "review-3-pro", "review-5"]) {
-    await assert.rejects(review({ task, output: "22.2", tier, effort: "high" }, { progress: () => {} }), /effort is for the single review.*Nothing was charged/);
+    await assert.rejects(review({ task, output: "22.2", tier, effort: "high" }, { progress: () => {} }), /effort is for the single review.*Nothing was sent or charged/);
   }
   await assert.rejects(review({ task, tier: "review-3x2", effort: "low", pieces: [{ text: "a" }, { text: "b" }] }, { progress: () => {} }), /effort is for the single review/);
   assert.equal(calls.length, 0);
@@ -57,12 +57,12 @@ test("effort is refused, before anything is sent, on every other tier", async ()
 
 test("effort is refused with free: true, and without a wallet or the team allowance (a free review)", async () => {
   const t1 = await tools();
-  await assert.rejects(t1.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /can't go with free: true.*Nothing was charged/);
+  await assert.rejects(t1.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /can't go with free: true.*Nothing was sent or charged/);
   assert.equal(t1.calls.length, 0);
   const t3 = await tools({ team: false });
-  await assert.rejects(t3.review({ task, output: "22.2", effort: "low" }, { progress: () => {} }), /effort needs a paid review.*Nothing was charged/);
+  await assert.rejects(t3.review({ task, output: "22.2", effort: "low" }, { progress: () => {} }), /effort needs a paid review.*Nothing was sent or charged/);
   const t4 = await tools({ team: false, privateKey: "0x" + "1".repeat(64) });
-  await assert.rejects(t4.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /can't go with free: true.*Nothing was charged/);
+  await assert.rejects(t4.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /can't go with free: true.*Nothing was sent or charged/);
   assert.equal(t3.calls.length + t4.calls.length, 0);
 });
 

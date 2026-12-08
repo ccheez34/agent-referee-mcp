@@ -468,3 +468,50 @@ test("N3 (Linux and macOS): a named pipe in the live log's place: decisions fail
   const r = await Promise.race([g.call("decision_log", {}), timeout()]);
   assert.ok(r.alarms.some((a) => /^The live log can't be read \(ENOTFILE\)/.test(a)));
 });
+
+// 0.8.3 build 4, after the review-3x3 of build 3 (0e3d5d135033): N1 also when the first line has no time or no start
+// record exists; a start record of the wrong shape is an alarm; a link in the log's place isn't followed.
+test("N1 (build 4): a hand-written first line with no time is an alarm too", async () => {
+  const g = await gateWithLines(2);
+  await writeFile(logPath(g), JSON.stringify({ tool: "take_lock", name: "forged", prev: GENESIS }) + "\n");
+  await g.call("take_lock", { name: "after", expected_minutes: 5 });
+  const r = await g.call("decision_log", {});
+  assert.deepEqual(r.chain, { whole: true });
+  assert.ok(r.alarms.some((a) => /first line matches no start record/.test(a)), JSON.stringify(r.alarms));
+});
+
+test("N1 (build 4): a log with lines and no start record is an alarm until the next decision backfills one", async () => {
+  const g = await gateWithLines(2);
+  const stateDir = join(g.dir, "state");
+  const { unlink } = await import("node:fs/promises");
+  for (const n of (await readdir(stateDir)).filter((n) => n.startsWith("genesis-"))) await unlink(join(stateDir, n));
+  const r = await g.call("decision_log", {});
+  assert.equal(r.chain_starts, 0);
+  assert.ok(r.alarms.some((a) => /2 line\(s\) but no start record/.test(a)), JSON.stringify(r.alarms));
+  assert.deepEqual((await (await gate()).call("decision_log", {})).alarms, [], "an empty new gate has no alarm");
+});
+
+test("a start record that isn't the gate's own shape is an alarm (build 4)", async () => {
+  for (const body of ["null", "[]", '{"chain_started_at":5}', '{"kind":"start"}', "not json"]) {
+    const g = await gateWithLines(1);
+    await writeFile(join(g.dir, "state", "genesis-2026-01-01T00-00-00-000Z-zzzzzzzz"), body);
+    const r = await g.call("decision_log", {});
+    assert.ok(r.alarms.some((a) => /start record\(s\) can't be read/.test(a)), `${body}: ${JSON.stringify(r.alarms)}`);
+  }
+  const ok = await gateWithLines(1);
+  await writeFile(join(ok.dir, "state", "genesis-2026-01-01T00-00-00-000Z-zzzzzzzy"), '{"chain_started_at":null,"kind":"backfill"}');
+  assert.ok(!(await ok.call("decision_log", {})).alarms.some((a) => /can't be read/.test(a)), "a backfill record with a null time is the gate's own");
+});
+
+test("a symbolic link in the live log's place isn't followed: decisions fail closed, decision_log says so (build 4)", { skip: process.platform === "win32" }, async () => {
+  const { unlink, symlink } = await import("node:fs/promises");
+  const g = await gateWithLines(1);
+  const elsewhere = join(g.dir, "elsewhere.jsonl");
+  await writeFile(elsewhere, (await readFile(logPath(g), "utf8")));
+  await unlink(logPath(g));
+  await symlink(elsewhere, logPath(g));
+  await assert.rejects(g.call("take_lock", { name: "x", expected_minutes: 5 }), /not a regular file/);
+  const r = await g.call("decision_log", {});
+  assert.ok(r.alarms.some((a) => /^The live log can't be read/.test(a)), JSON.stringify(r.alarms));
+  assert.equal((await readFile(elsewhere, "utf8")).trimEnd().split("\n").length, 1, "nothing was written through the link");
+});

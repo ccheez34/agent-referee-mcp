@@ -102,7 +102,8 @@ export function makeTeamFetch(team, serviceUrl, baseFetch = globalThis.fetch.bin
     headers.set("x-team-member", team.member);
     if (team.token) headers.set("x-team-token", team.token);
     let send = baseFetch;
-    if (getLongFetch && isReview(href)) send = await (long ??= getLongFetch());
+    // A failed load (undici missing, say) isn't kept: the call fails closed, and the next review call tries again.
+    if (getLongFetch && isReview(href)) send = await (long ??= Promise.resolve(getLongFetch()).catch((e) => { long = null; throw e; }));
     return send(input, { ...init, headers, redirect: "error" });
   };
 }
@@ -672,9 +673,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     // paid from the team allowance or the wallet; refused here, before any payment is set up or anything is sent,
     // everywhere else.
     if (args.effort !== undefined) {
-      if (tier !== "review") throw new ToolError(`effort is for the single review (tier "review") only; ${tier} takes none. Nothing was charged.`);
-      if (args.free === true) throw new ToolError("effort can't go with free: true (a free review takes no effort setting); leave one out. Nothing was charged.");
-      if (!team && !config.privateKey) throw new ToolError("effort needs a paid review: the owner's wallet (AGENT_REFEREE_PRIVATE_KEY) or the team allowance (AGENT_REFEREE_TEAM_MEMBER). A free review takes no effort setting. Nothing was charged.");
+      if (tier !== "review") throw new ToolError(`effort is for the single review (tier "review") only; ${tier} takes none. Nothing was sent or charged.`);
+      if (args.free === true) throw new ToolError("effort can't go with free: true (a free review takes no effort setting); leave one out. Nothing was sent or charged.");
+      if (!team && !config.privateKey) throw new ToolError("effort needs a paid review: the owner's wallet (AGENT_REFEREE_PRIVATE_KEY) or the team allowance (AGENT_REFEREE_TEAM_MEMBER). A free review takes no effort setting. Nothing was sent or charged.");
     }
     // pool "restart" (0.8.2): only on the team allowance, so never with free: true.
     const pp = poolProblem(args.pool);

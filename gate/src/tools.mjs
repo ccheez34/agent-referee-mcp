@@ -287,10 +287,15 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     if (startsUnreadable) alarms.push(`${startsUnreadable} start record(s) can't be read (not a regular file, or not the gate's own record).`);
     // 0.8.3 (the team's N1 on 0.8.1): every chain's first line is written with its start record's time, so a live first
     // line whose time matches no start record was written by someone else, who started the log again by hand.
+    // The build 3 review: a first line with no time (an object without a string "at") can't match either, and a log with
+    // lines but no start record at all is an alarm too (every gate since 0.8.1 leaves one; the next decision backfills
+    // one from the first line, so record the anchor, as the CHANGELOG says). A first line that isn't JSON is already
+    // named by the chain (line 1 broken).
+    if (lines.length && starts === 0) alarms.push(`The live log has ${lines.length} line(s) but no start record: the start records were removed, or the log was written without the gate.`);
     if (lines.length && starts > 0) {
       let first = null;
       try { first = JSON.parse(lines[0]); } catch {}
-      if (first && typeof first === "object" && typeof first.at === "string" && !startTimes.includes(first.at))
+      if (first && typeof first === "object" && !Array.isArray(first) && (typeof first.at !== "string" || !startTimes.includes(first.at)))
         alarms.push(`The live log's first line matches no start record: the log was started again from a first line the gate didn't write.`);
     }
     const from = args.from_line ?? 1;

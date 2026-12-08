@@ -63,7 +63,7 @@ test("review-5x3 and review-5x3-max are refused before anything is sent: no team
   await assert.rejects(t2.review({ task, tier: "review-5x3", pieces: pieces3.slice(0, 2) }, quiet), /exactly 3 pieces/);
   await assert.rejects(t2.review({ task, tier: "review-5x3", output: "x" }, quiet), /takes the work as pieces/);
   await assert.rejects(t2.review({ task, tier: "review-5x3", pieces: pieces3, free: true }, quiet), /paid only/);
-  for (const tier of ["review-5x3", "review-5x3-max"]) await assert.rejects(t2.review({ task, tier, pieces: pieces3, effort: "high" }, quiet), /effort is for the single review.*Nothing was charged/);
+  for (const tier of ["review-5x3", "review-5x3-max"]) await assert.rejects(t2.review({ task, tier, pieces: pieces3, effort: "high" }, quiet), /effort is for the single review.*Nothing was sent or charged/);
   assert.equal(t1.calls.length + t2.calls.length, 0);
 });
 

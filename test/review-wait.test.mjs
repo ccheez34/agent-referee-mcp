@@ -59,3 +59,17 @@ test("the real undici pair: an answer slower than the wait fails, the same answe
     slow.close();
   }
 });
+
+test("a failed load of the long fetch isn't kept: that call fails, the next review call tries again (build 4)", async () => {
+  let tries = 0;
+  const long = async () => new Response("{}");
+  const f = makeTeamFetch({ member: "S1", token: TOKEN }, "https://agentreferee.ai", async () => assert.fail("base"), async () => {
+    tries++;
+    if (tries === 1) throw new Error("Cannot find package 'undici'");
+    return long;
+  });
+  await assert.rejects(f("https://agentreferee.ai/team/review", {}), /undici/);
+  assert.equal((await f("https://agentreferee.ai/team/review", {})).status, 200);
+  await f("https://agentreferee.ai/team/review-3x3", {});
+  assert.equal(tries, 2, "loaded again once, then kept");
+});

@@ -7,21 +7,26 @@ From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency
 - **Team review calls wait up to 600 s** for the service's answer (`REVIEW_WAIT_MS`). Node's own fetch gives up after
   300 s, which is where the five-reviewer tiers stopped on large input. Only `/team/review` and `/team/review-…` calls
   wait longer, through undici's fetch with its own Agent; every other request, and every wallet-paid call (its payment
-  window is 300 s), keeps Node's fetch. The service's per-review budget is set to fit inside the wait.
+  window is 300 s), keeps Node's fetch. The service's per-review budget is set to fit inside the wait. If undici can't
+  be loaded, that review call fails, and the next one tries again.
 - **The gate tells a frozen approvals page from one that's down:** a 423 answer with `{"frozen": true}` is refused as
   frozen (`approvals: "frozen"`, logged as "approvals frozen"); any other failure stays "can't be read"
   (`approvals: "unreadable"`). Both refuse every owner-only step, dry runs included.
 - **An allowed dry run is logged** in the decision log (`dry_run: true`, the approval's nonce and the uses left), as
   refused ones always were. It still spends nothing.
 - **The gate's decision log, after the team's probes and the review of 0.8.1:**
-  - a live log whose first line matches no start record's time is an alarm: the log was started again from a first
-    line the gate didn't write (N1);
-  - only regular files are read as the live log, kept-aside logs and start records; a named pipe or a folder there is
-    reported, and a decision with one in the live log's place fails closed instead of waiting (N3);
+  - a live log whose first line matches no start record's time (or has no time) is an alarm: the log was started again
+    from a first line the gate didn't write; so is a log with lines and no start record at all, until the next decision
+    backfills one (N1);
+  - only regular files are read as the live log, kept-aside logs and start records: each is opened without blocking or
+    following a link, and the open file itself is checked, so nothing can be swapped in between; a named pipe, a
+    folder or a link there is reported, and a decision with one in the live log's place fails closed instead of
+    waiting (N3);
   - the whole log is read only when neither its first nor its last line carries a chain `prev`, so a chained log with a
     damaged first line isn't read in full on every decision (O1);
   - only a 64-hex `prev` counts as chained; a `prev` of `null` or anything else doesn't (O2);
-  - a start record that can't be read is an alarm.
+  - a start record that can't be read, or isn't the gate's own shape (an object whose `chain_started_at` is a time or
+    `null`), is an alarm.
 - **`effort` on a wallet-paid single review** (the service takes it from any caller since Dec 5): sent in
   `POST /review`'s body and paid at most that level's live price (`GET /reviewers`, `tiers.review.effort.levels`; on
   Dec 8 low $0.05, medium $0.07, high $0.10), which is also what the daily cap counts. The service charges the
