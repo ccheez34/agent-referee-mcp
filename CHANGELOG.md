@@ -22,9 +22,14 @@ From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency
     damaged first line isn't read in full on every decision (O1);
   - only a 64-hex `prev` counts as chained; a `prev` of `null` or anything else doesn't (O2);
   - a start record that can't be read is an alarm.
+- **`effort` on a wallet-paid single review** (the service takes it from any caller since Dec 5): sent in
+  `POST /review`'s body and paid at most that level's live price (`GET /reviewers`, `tiers.review.effort.levels`; on
+  Dec 8 low $0.05, medium $0.07, high $0.10), which is also what the daily cap counts. The service charges the
+  standard price when the level is at or below the drawn model's usual one. The receipt must record the level asked
+  for, or its check fails. Still refused on every other tier and on a free review.
 - **Every refusal of bad arguments says nothing was sent or charged**, the schema's own included.
-- **Not in this release:** `effort` on wallet-paid calls (the service doesn't take it there yet); async reviews (start,
-  then poll), planned before the five-reviewer tiers open to paying callers.
+- **Not in this release:** async reviews (start, then poll), planned before the five-reviewer tiers open to paying
+  callers.
 - **Still not covered by the log itself:** a writer who reaches the gate's state folder and forges a first line with
   the time of an existing start record, or removes the start records too. Only the anchor, recorded outside, shows it.
 

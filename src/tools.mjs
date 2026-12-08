@@ -434,7 +434,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         type: "string",
         enum: ["low", "medium", "high"],
         description:
-          "Team allowance only, single review (tier \"review\") only: how hard the reviewer thinks (low, medium or high), recorded in the receipt. Refused before anything is sent, with nothing charged, for any other tier, a free review, or a wallet payment, as the service refuses it there. Leave it out for the reviewer's default.",
+          "Single review (tier \"review\") only, paid from the wallet or the team allowance: how hard the reviewer thinks (low, medium or high), recorded in the receipt. A wallet pays that level's live price (GET /reviewers: tiers.review.effort.levels; on Dec 8 low $0.05, medium $0.07, high $0.10), or the standard price when the level is at or below the drawn model's usual one; the daily cap counts the level's price. Refused before anything is sent, with nothing charged, for any other tier or a free review. Leave it out for the reviewer's default.",
       },
       wait_seconds: {
         type: "integer",
@@ -668,12 +668,13 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         if (pe) throw new ToolError(`${pe} Nothing was charged.`);
       }
     }
-    // effort (0.8.1): the service takes it on a team single review only, so it's refused here,
-    // before any payment is set up or anything is sent, everywhere else.
+    // effort (0.8.1; wallet-paid too since 0.8.3, as the service takes it there since Dec 5): the single review only,
+    // paid from the team allowance or the wallet; refused here, before any payment is set up or anything is sent,
+    // everywhere else.
     if (args.effort !== undefined) {
-      if (tier !== "review") throw new ToolError(`effort is for the single review (tier "review") on the team allowance only; ${tier} takes none. Nothing was charged.`);
-      if (!team) throw new ToolError("effort needs the team allowance (AGENT_REFEREE_TEAM_MEMBER): the service takes it only on a team review, never on a wallet payment or a free review. Nothing was charged.");
+      if (tier !== "review") throw new ToolError(`effort is for the single review (tier "review") only; ${tier} takes none. Nothing was charged.`);
       if (args.free === true) throw new ToolError("effort can't go with free: true (a free review takes no effort setting); leave one out. Nothing was charged.");
+      if (!team && !config.privateKey) throw new ToolError("effort needs a paid review: the owner's wallet (AGENT_REFEREE_PRIVATE_KEY) or the team allowance (AGENT_REFEREE_TEAM_MEMBER). A free review takes no effort setting. Nothing was charged.");
     }
     // pool "restart" (0.8.2): only on the team allowance, so never with free: true.
     const pp = poolProblem(args.pool);
@@ -691,7 +692,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
   /** The live price of this single-output review (GET /reviewers), checked against PRICE_CEILINGS: review-3 pays its
    *  plus price when the panel names a model the list marks stronger (two in one set are refused, as the service does).
    *  Any failure refuses before payment. */
-  async function livePrice(tier, panel) {
+  async function livePrice(tier, panel, effort) {
     let list;
     try {
       const f = baseFetch ?? globalThis.fetch.bind(globalThis);
@@ -712,10 +713,15 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       }
       plus = panelModels(panel).some((m) => strongList.includes(m));
     }
-    const listed = plus ? list?.tiers?.[tier]?.price_with_one_stronger_model : list?.tiers?.[tier]?.price;
+    // 0.8.3: the single review at a named effort pays at most that level's listed price (the service charges the
+    // standard price when the level is at or below the drawn model's usual one; the cap and the daily limit use the
+    // level's price either way).
+    const atEffort = tier === "review" && (effort === "medium" || effort === "high");
+    const listed = atEffort ? list?.tiers?.review?.effort?.levels?.[effort] : plus ? list?.tiers?.[tier]?.price_with_one_stronger_model : list?.tiers?.[tier]?.price;
+    const what = `${tier}${plus ? " with one stronger model" : ""}${atEffort ? ` at ${effort} effort` : ""}`;
     const micro = usdToMicro(listed);
-    if (!micro) throw new ToolError(`The service's price list has no price for ${tier}${plus ? " with one stronger model" : ""}, so nothing was paid. Nothing was charged.`);
-    if (micro > PRICE_CEILINGS[tier]) throw new ToolError(`The service lists ${tier}${plus ? " with one stronger model" : ""} at ${listed}, above the most this version of agent-referee-mcp pays (${usd(PRICE_CEILINGS[tier])}). Update agent-referee-mcp. Nothing was charged.`);
+    if (!micro) throw new ToolError(`The service's price list has no price for ${what}, so nothing was paid. Nothing was charged.`);
+    if (micro > PRICE_CEILINGS[tier]) throw new ToolError(`The service lists ${what} at ${listed}, above the most this version of agent-referee-mcp pays (${usd(PRICE_CEILINGS[tier])}). Update agent-referee-mcp. Nothing was charged.`);
     return micro;
   }
 
@@ -728,7 +734,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     // The key's format was checked in reviewPlan, before anything was saved or sent.
     // Paid calls switched off: said before the price is read, so nothing at all reaches the service.
     if (!(budget.limit > 0)) throw new ToolError(`Paid calls are turned off (${budget.limitSetting ?? "AGENT_REFEREE_DAILY_LIMIT_USD"} is 0). Nothing was charged.`);
-    const price = n ? fixedPrice : await livePrice(tier, args.panel);
+    const price = n ? fixedPrice : await livePrice(tier, args.panel, args.effort);
 
     let hold;
     try {
@@ -759,8 +765,18 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     const ref = makeClient({ url: config.url, fetch: payer.fetch, publicKeys: pinned });
     let r;
     try {
-      progress(`Sending to ${reviewersLabel(tier)} (${usd(price)}, charged only if the review completes)…`);
-      r = await ref.review(n ? { tier, task: args.task, pieces: args.pieces, title: args.title, criteria: args.criteria, panel: args.panel } : { tier, task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel });
+      progress(`Sending to ${reviewersLabel(tier)} (${args.effort ? "at most " : ""}${usd(price)}, charged only if the review completes)…`);
+      if (args.effort !== undefined) {
+        // agent-referee-client 0.13.0's review() sends no effort, so the single review at an effort is sent here and
+        // checked the same way (verifyReview), plus the level the receipt records.
+        r = await ref._call("POST", "/review", { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel, effort: args.effort });
+        r = { ...r, check: await ref.verifyReview(r?.receipt, { task: args.task, output: args.output, tier, panel: args.panel }).catch((e) => ({ ok: false, problems: [`The receipt couldn't be checked (${String(e?.message ?? e).slice(0, 200)}).`], trusts: [] })) };
+        const ran = r?.receipt?.payload?.reviewers?.effort?.level;
+        if (r?.receipt && ran !== args.effort) {
+          r.check.problems = [...(Array.isArray(r.check.problems) ? r.check.problems : []), `The receipt records effort ${ran === undefined ? "none" : JSON.stringify(ran)}, not the "${args.effort}" this review asked for.`];
+          r.check.ok = false;
+        }
+      } else r = await ref.review(n ? { tier, task: args.task, pieces: args.pieces, title: args.title, criteria: args.criteria, panel: args.panel } : { tier, task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel });
     } catch (e) {
       // A definite answer from the service (any HTTP error) means the payment never settled: release it.
       // Anything else (the connection dropped mid-request) is ambiguous, so keep it counted: the cap errs on the safe side.

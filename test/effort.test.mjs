@@ -55,18 +55,71 @@ test("effort is refused, before anything is sent, on every other tier", async ()
   assert.equal(calls.length, 0);
 });
 
-test("effort is refused with free: true, and without the team allowance (a wallet or a free review)", async () => {
+test("effort is refused with free: true, and without a wallet or the team allowance (a free review)", async () => {
   const t1 = await tools();
   await assert.rejects(t1.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /can't go with free: true.*Nothing was charged/);
   assert.equal(t1.calls.length, 0);
-  const t2 = await tools({ team: false, privateKey: "0x" + "1".repeat(64) });
-  await assert.rejects(t2.review({ task, output: "22.2", effort: "low" }, { progress: () => {} }), /needs the team allowance.*Nothing was charged/);
   const t3 = await tools({ team: false });
-  await assert.rejects(t3.review({ task, output: "22.2", effort: "low" }, { progress: () => {} }), /needs the team allowance/);
-  // Build 4's review: free: true without the team allowance is refused too, for the team allowance first.
-  const t4 = await tools({ team: false });
-  await assert.rejects(t4.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /needs the team allowance.*Nothing was charged/);
-  assert.equal(t2.calls.length + t3.calls.length + t4.calls.length, 0);
+  await assert.rejects(t3.review({ task, output: "22.2", effort: "low" }, { progress: () => {} }), /effort needs a paid review.*Nothing was charged/);
+  const t4 = await tools({ team: false, privateKey: "0x" + "1".repeat(64) });
+  await assert.rejects(t4.review({ task, output: "22.2", effort: "low", free: true }, { progress: () => {} }), /can't go with free: true.*Nothing was charged/);
+  assert.equal(t3.calls.length + t4.calls.length, 0);
+});
+
+// 0.8.3 (5.0's 0817 of Dec 8: POST /review takes effort from any caller since 2267d43, wallet-paid included).
+const LIST = { tiers: { review: { price: "$0.05", effort: { levels: { low: "$0.05", medium: "$0.07", high: "$0.10" } } } } };
+async function walletTools({ list = LIST, recorded = (e) => e } = {}) {
+  const dir = await tempDir();
+  const calls = [];
+  const caps = [];
+  const t = createTools({
+    config: { publicKeys: [], dailyLimitMicro: 1_000_000, url: "https://example.invalid", privateKey: "0x" + "1".repeat(64) },
+    makeClient: () => ({
+      _call: async (method, path, body) => {
+        calls.push({ method, path, body });
+        const payload = { review_id: "r-w-1", tier: "review", funding: "wallet", payer: "0xabc", reviewers: { models: ["m"], ...(recorded(body.effort) ? { effort: { level: recorded(body.effort), max_tokens: 16000 } } : {}) } };
+        return { review_id: "r-w-1", tier: "review", result: { verdict: "pass", unanimous: true, tally: { pass: 1 } }, votes: [], receipt: { payload } };
+      },
+      review: async () => assert.fail("a review with effort goes through _call"),
+      verifyReview: async () => ({ ok: true, problems: [], trusts: [] }),
+    }),
+    makePayingFetch: async (key, max) => (caps.push(max), { fetch: async () => assert.fail("unused"), wallet: "0xabc", lastSettlement: () => ({ transaction: "0xt", network: "base" }) }),
+    budget: new Budget({ dir, dailyLimitMicro: 1_000_000 }),
+    receipts: new ReceiptStore({ dir }),
+    baseFetch: async (url) => (String(url).endsWith("/reviewers") ? new Response(JSON.stringify(list), { status: 200, headers: { "content-type": "application/json" } }) : assert.fail(`unexpected ${url}`)),
+  });
+  return { review: t.find((x) => x.name === "sealed_review").handler, calls, caps };
+}
+
+test("a wallet-paid single review takes effort: sent in POST /review's body, capped at that level's live price", async () => {
+  for (const [effort, cap] of [["low", 50_000], ["medium", 70_000], ["high", 100_000]]) {
+    const { review, calls, caps } = await walletTools();
+    const r = await review({ task, output: "22.2", effort, wait_seconds: 5 }, { progress: () => {} });
+    assert.equal(r.verdict, "pass", effort);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].path, "/review");
+    assert.equal(calls[0].body.effort, effort);
+    assert.deepEqual(caps, [cap], effort);
+    assert.equal(r.check.ok, true, effort);
+  }
+});
+
+test("a wallet review whose receipt records another effort, or none, fails its check", async () => {
+  for (const recorded of [() => "low", () => undefined]) {
+    const { review } = await walletTools({ recorded });
+    const r = await review({ task, output: "22.2", effort: "high", wait_seconds: 5 }, { progress: () => {} });
+    assert.equal(r.check.ok, false);
+    assert.ok(r.check.problems.some((p) => /records effort .* not the "high"/.test(p)), JSON.stringify(r.check.problems));
+  }
+});
+
+test("a price list without the level's price, or above this version's ceiling, refuses before paying", async () => {
+  const none = await walletTools({ list: { tiers: { review: { price: "$0.05" } } } });
+  await assert.rejects(none.review({ task, output: "22.2", effort: "medium", wait_seconds: 5 }, { progress: () => {} }), /no price for review at medium effort.*Nothing was charged/);
+  assert.equal(none.calls.length + none.caps.length, 0);
+  const high = await walletTools({ list: { tiers: { review: { price: "$0.05", effort: { levels: { high: "$9.00" } } } } } });
+  await assert.rejects(high.review({ task, output: "22.2", effort: "high", wait_seconds: 5 }, { progress: () => {} }), /review at high effort at \$9\.00, above the most/);
+  assert.equal(high.calls.length + high.caps.length, 0);
 });
 
 test("effort with pieces on the single review is refused before anything is sent (it is never dropped)", async () => {
