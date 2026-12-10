@@ -12,8 +12,14 @@
 - **After the team's attack on it:** the session's file is read from one open handle and checked three ways (no link,
   junction or hard link; still inside the folder after opening), so a file flipped to a link can't get another file
   read; everything the step starts ends with it (a job object on Windows; the process group, and on Linux any process
-  still holding the key, elsewhere); the output stays in the gate's folder unless the step sets `show_output`; a
+  still holding the run's mark, elsewhere); the output stays in the gate's folder unless the step sets `show_output`; a
   target can't be empty after the prefix or hold a `..` step.
+- **After the second attack:** the file must sit directly in the step's folder, and the gate reaches it from the folder
+  it opened, never by name again (Linux: the open folder's handle, as openat does; Windows: a small reader that checks
+  both handles' true paths before and after the copy; macOS: a step that takes a file is refused), so swapping the
+  folder, or one above it, for a link can't get the key's file read. On Linux the left-behind-process sweep now ends
+  only processes carrying the run's own random mark, never another process that merely holds the same key. A refusal
+  no longer returns or logs the file's sha256, and a target can't hold any part made only of dots.
 
 ## 0.8.3 (2026-12-08)
 

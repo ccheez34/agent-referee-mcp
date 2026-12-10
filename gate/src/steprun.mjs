@@ -1,46 +1,138 @@
 // run_step's two risky parts (0.8.4, after 6.0's RS1 and RS2): reading a session's file without being raced into
 // reading another, and running the step so that nothing it starts outlives it holding the key.
-import { lstat, stat, realpath, open, readdir, readFile, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, writeFile, readlink } from "node:fs/promises";
 import { constants } from "node:fs";
-import { sep, basename, join } from "node:path";
+import { basename, join, resolve, dirname } from "node:path";
 import { spawn } from "node:child_process";
 
 export class StepFileError extends Error {}
 
-// Reads a file that must be a plain file inside `dir`, from one open handle. Three looks must agree on the same file
-// (by device and file number): the path's own entry (lstat, a link refused), the open handle, and the path resolved
-// again after opening. A file with a second name (a hard link) is refused, since that name could be outside `dir`.
-// The bytes come from the handle, so nothing can be swapped in between the checks and the read (6.0's RS1).
-export async function readInsideFolder(file, dir) {
-  const dirReal = await realpath(dir).catch(() => {
-    throw new StepFileError("the step's folder can't be found.");
-  });
-  const inside = (p) => p.startsWith(dirReal + sep);
-  const entry = await lstat(file, { bigint: true }).catch(() => {
-    throw new StepFileError("the file can't be found.");
-  });
-  if (!entry.isFile()) throw new StepFileError("the file isn't a plain file (a link, a junction, a folder or a device).");
-  if (entry.nlink !== 1n) throw new StepFileError("the file has more than one name (a hard link), so it may also live outside the step's folder.");
-  const first = await realpath(file).catch(() => null);
-  if (!first || !inside(first)) throw new StepFileError("the file isn't inside the folder the owner named for this step.");
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-  const fh = await open(file, flags).catch(() => {
-    throw new StepFileError("the file changed while it was checked (it can't be opened as the same plain file).");
+// Reads a session's file for a step (6.0's RS1 and RS6). The file must sit directly in the step's folder (no
+// subfolders), and it is reached from a handle on that folder, never by its name again:
+// - Linux: the folder is opened once (O_DIRECTORY, O_NOFOLLOW, so a folder swapped for a link is refused), its true
+//   path read back from the handle, and the file opened through the handle (/proc/self/fd/<n>/<name>, as openat does)
+//   with O_NOFOLLOW; a link, a second name (a hard link) or anything but a plain file is refused.
+// - Windows: a small helper opens the folder without following a junction and the file without following a link,
+//   asks Windows for both handles' true paths, and copies the file only if the file's true folder is the folder's.
+// - Elsewhere (macOS): no race-free way here, so a step that takes a file is refused.
+// The bytes are read from the handle, so the gate's copy is what was inside the folder when it was opened.
+export async function readInsideFolder(file, dir, { scratchDir, windows = process.platform === "win32" } = {}) {
+  const want = resolve(dir);
+  const given = resolve(file);
+  const norm = (p) => (windows ? p.toLowerCase() : p);
+  if (norm(dirname(given)) !== norm(want)) throw new StepFileError("the file must sit directly in the folder the owner named for this step (no subfolders).");
+  const name = basename(given);
+  if (!name || name === "." || name === "..") throw new StepFileError("the file has no usable name.");
+  if (windows) return await readInsideWindows(want, name, scratchDir);
+  if (process.platform !== "linux") throw new StepFileError("this computer has no race-free way for the gate to read a file inside a folder; a step that takes a file runs on Linux or Windows.");
+  const dflags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const d = await open(want, dflags).catch(() => {
+    throw new StepFileError("the step's folder can't be opened as a plain folder (a link is refused).");
   });
   try {
-    const held = await fh.stat({ bigint: true });
-    const same = (a) => a.dev === held.dev && a.ino === held.ino;
-    if (!held.isFile() || held.nlink !== 1n || !same(entry)) throw new StepFileError("the file changed while it was checked.");
-    const again = await realpath(file).catch(() => null);
-    const againStat = again ? await stat(again, { bigint: true }).catch(() => null) : null;
-    if (!again || !inside(again) || !againStat || !same(againStat)) throw new StepFileError("the file changed while it was checked.");
-    const bytes = await fh.readFile();
-    const after = await fh.stat({ bigint: true });
-    if (after.size !== BigInt(bytes.length) || after.mtimeNs !== held.mtimeNs) throw new StepFileError("the file changed while it was read.");
-    return { bytes, name: basename(again) };
+    const truePath = await readlink(`/proc/self/fd/${d.fd}`).catch(() => null);
+    if (truePath !== want) throw new StepFileError("the step's folder isn't where the policy says (a folder above it was swapped).");
+    const fflags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    const fh = await open(`/proc/self/fd/${d.fd}/${name}`, fflags).catch(() => {
+      throw new StepFileError("the file can't be opened as a plain file in the step's folder (missing, or a link).");
+    });
+    try {
+      const held = await fh.stat({ bigint: true });
+      if (!held.isFile()) throw new StepFileError("the file isn't a plain file.");
+      if (held.nlink !== 1n) throw new StepFileError("the file has more than one name (a hard link), so it may also live outside the step's folder.");
+      const bytes = await fh.readFile();
+      const after = await fh.stat({ bigint: true });
+      if (after.size !== BigInt(bytes.length) || after.mtimeNs !== held.mtimeNs) throw new StepFileError("the file changed while it was read.");
+      return { bytes, name };
+    } finally {
+      await fh.close().catch(() => {});
+    }
   } finally {
-    await fh.close().catch(() => {});
+    await d.close().catch(() => {});
   }
+}
+
+const READ_HELPER_CS = String.raw`
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class ArGateRead {
+  [StructLayout(LayoutKind.Sequential)] struct FT { public uint lo, hi; }
+  [StructLayout(LayoutKind.Sequential)] struct INFO { public uint Attributes; public FT Created, Accessed, Written; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out INFO info);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder buf, uint len, uint flags);
+  static string TruePath(SafeFileHandle h) { var sb = new StringBuilder(2048); uint n = GetFinalPathNameByHandleW(h, sb, 2048, 0); return (n == 0 || n >= 2048) ? null : sb.ToString(); }
+  public static string Read(string dir, string name, string copyTo) {
+    // the folder: FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, BACKUP_SEMANTICS (a folder) and OPEN_REPARSE_POINT
+    using (var d = CreateFileW(dir, 0x80, 7, IntPtr.Zero, 3, 0x02000000 | 0x00200000, IntPtr.Zero)) {
+      if (d.IsInvalid) return "the step's folder can't be opened.";
+      INFO di;
+      if (!GetFileInformationByHandle(d, out di)) return "the step's folder can't be read.";
+      if ((di.Attributes & 0x400) != 0) return "the step's folder is a link or a junction.";
+      if ((di.Attributes & 0x10) == 0) return "the step's folder isn't a folder.";
+      string dt = TruePath(d);
+      if (dt == null) return "the step's folder's true path can't be read.";
+      // the file: GENERIC_READ, FILE_SHARE_READ only (no writer while it's read), OPEN_EXISTING, OPEN_REPARSE_POINT
+      using (var f = CreateFileW(Path.Combine(dir, name), 0x80000000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero)) {
+        if (f.IsInvalid) return "the file can't be opened (missing, or being written).";
+        INFO fi;
+        if (!GetFileInformationByHandle(f, out fi)) return "the file can't be read.";
+        if ((fi.Attributes & 0x400) != 0) return "the file is a link.";
+        if ((fi.Attributes & 0x10) != 0) return "the file is a folder.";
+        if (fi.Links != 1) return "the file has more than one name (a hard link), so it may also live outside the step's folder.";
+        string ft = TruePath(f);
+        if (ft == null) return "the file's true path can't be read.";
+        if (!string.Equals(Path.GetDirectoryName(ft), dt, StringComparison.OrdinalIgnoreCase)) return "the file isn't inside the folder the owner named for this step.";
+        using (var src = new FileStream(f, FileAccess.Read))
+        using (var dst = new FileStream(copyTo, FileMode.CreateNew, FileAccess.Write)) { src.CopyTo(dst); }
+        // the same look again once the bytes are copied: a folder or file moved during the read refuses the run
+        if (TruePath(d) != dt || TruePath(f) != ft) { try { File.Delete(copyTo); } catch {} return "the step's folder or file moved while it was read."; }
+        return "";
+      }
+    }
+  }
+}
+`;
+
+async function powershellFile(scratchDir, fileName, lines) {
+  const file = join(scratchDir, fileName);
+  await writeFile(file, "\ufeff" + lines.join("\r\n") + "\r\n", { encoding: "utf8", flag: "wx" });
+  const root = process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows";
+  return { file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file] };
+}
+
+async function readInsideWindows(dir, name, scratchDir) {
+  if (!scratchDir) throw new StepFileError("the gate has no folder of its own to copy the file into.");
+  const copy = join(scratchDir, "in-" + name);
+  const spec = Buffer.from(JSON.stringify({ dir, name, copy })).toString("base64");
+  const launch = await powershellFile(scratchDir, "ar-gate-read.ps1", [
+    "$ErrorActionPreference = 'Stop'",
+    `$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${spec}')) | ConvertFrom-Json`,
+    "Add-Type -TypeDefinition @'",
+    READ_HELPER_CS.trim(),
+    "'@",
+    "$r = [ArGateRead]::Read([string]$s.dir, [string]$s.name, [string]$s.copy)",
+    "if ($r -ne '') { [Console]::Out.Write('REFUSED: ' + $r); exit 2 }",
+    "exit 0",
+  ]);
+  const env = {};
+  for (const k of ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC"]) if (process.env[k] !== undefined) env[k] = process.env[k];
+  const r = await new Promise((done) => {
+    let out = "";
+    const c = spawn(launch.file, launch.argv, { env, cwd: scratchDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    c.stdout.on("data", (b) => (out += b.toString("utf8")));
+    c.stderr.on("data", (b) => (out += b.toString("utf8")));
+    c.on("error", (e) => done({ code: null, out: String(e?.message ?? e) }));
+    c.on("close", (code) => done({ code, out }));
+  });
+  if (r.code !== 0) {
+    const m = /REFUSED: (.*)/.exec(r.out);
+    throw new StepFileError(m ? m[1].trim() : "the gate's reader on Windows failed; nothing was read.");
+  }
+  return { bytes: await readFile(copy), name, copied: copy };
 }
 
 // ---------- running the step ----------
@@ -134,16 +226,17 @@ async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir }) {
   return { file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file] };
 }
 
-// Linux only: kill this user's processes whose environment still holds the key (a detached child the group kill
-// missed). Reads /proc/<pid>/environ, which only the same user (or root) can read.
-async function killKeyHolders(key, exceptPid) {
-  if (process.platform !== "linux" || !key) return 0;
+// Linux only: kill the processes that carry this run's own mark in their environment (a detached child the group kill
+// missed), never a process just because it holds the key: the owner's own shell may hold it too (6.0's RS7). The mark
+// is a random value only this run's processes inherit. Reads /proc/<pid>/environ, which only the same user can read.
+async function killMarked(mark, exceptPid) {
+  if (process.platform !== "linux" || !mark) return 0;
   let n = 0;
-  const needle = Buffer.from(key);
+  const needle = Buffer.from(`${RUN_MARK}=${mark}\0`);
   for (const name of await readdir("/proc").catch(() => [])) {
     if (!/^\d+$/.test(name) || Number(name) === process.pid || Number(name) === exceptPid) continue;
     const env = await readFile(`/proc/${name}/environ`).catch(() => null);
-    if (env && env.includes(needle)) {
+    if (env && Buffer.concat([env, Buffer.from("\0")]).includes(needle)) {
       try {
         process.kill(Number(name), "SIGKILL");
         n++;
@@ -153,7 +246,9 @@ async function killKeyHolders(key, exceptPid) {
   return n;
 }
 
-export async function runContained({ program, args, env, cwd, timeoutMs, key, scratchDir = cwd, windows = process.platform === "win32" }) {
+export const RUN_MARK = "AR_STEP_RUN";
+
+export async function runContained({ program, args, env, cwd, timeoutMs, mark, scratchDir = cwd, windows = process.platform === "win32" }) {
   let launch;
   try {
     launch = windows ? await windowsLauncher({ program, args, cwd, timeoutMs, scratchDir }) : { file: program, argv: args };
@@ -173,7 +268,7 @@ export async function runContained({ program, args, env, cwd, timeoutMs, key, sc
         try {
           process.kill(-child.pid, "SIGKILL");
         } catch {}
-        await killKeyHolders(key, child.pid);
+        await killMarked(mark, child.pid);
       }
       resolve({ ...r, out, timed_out: timedOut });
     };

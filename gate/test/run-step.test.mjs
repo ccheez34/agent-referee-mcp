@@ -2,7 +2,7 @@
 // The session never sees the key, so it has nothing to run the step with outside the gate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, readdir, mkdir, symlink, link, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, readdir, mkdir, symlink, link, rm, rename } from "node:fs/promises";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -130,10 +130,13 @@ test("a file outside the step's folder, a missing file, or none at all runs noth
 
 test("a target without the step's prefix, or one that could read as a flag, runs nothing", async () => {
   const s = await setup();
-  const g = await gate({ policy: s.policy, records: [pub({ target: "--registry=x", target_sha256: s.pkgSha }), pub({ target: "npm:-x", target_sha256: s.pkgSha })] });
-  for (const target of ["pkg@1.0.0", "npm:-x", "--registry=x", "npm:a b", "npm:a;b", "npm:", "npm:../../etc/x", "npm:a/../b", "npm:..:x"]) {
+  const targets = ["pkg@1.0.0", "npm:-x", "--registry=x", "npm:a b", "npm:a;b", "npm:", "npm:../../etc/x", "npm:a/../b", "npm:..:x", "npm:pkg@..", "npm:pkg@../x", "npm:./x", "npm:...", "npm:a/./b"];
+  // an approval for every one of them, so only the target rule can stop it
+  const g = await gate({ policy: s.policy, records: targets.map((target) => pub({ target, target_sha256: s.pkgSha })) });
+  for (const target of targets) {
     const r = await g.call("run_step", { step: "npm_publish", target, file: s.pkg });
     assert.equal(r.ran, false, target);
+    assert.match(r.summary, /target must start/, target);
   }
   assert.ok(!existsSync(s.marker));
 });
@@ -233,7 +236,8 @@ test("a file flipped between a plain file and a link to the key never gets the k
   const s = await setup();
   const secret = join(s.root, "keys", "npm.token");
   const secretSha = sha(Buffer.from(KEY + "\n"));
-  const g = await gate({ policy: s.policy });
+  // an approval for the key's own bytes: if the gate ever read the key file, the step would run
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: secretSha })] });
   const target = join(s.outbox, "flip.tgz");
   const flipper = spawn(process.execPath, ["-e", `
     const fs = require("node:fs");
@@ -244,16 +248,17 @@ test("a file flipped between a plain file and a link to the key never gets the k
       try { fs.rmSync(t, { force: true }); fs.symlinkSync(k, t); } catch {}
     }`], { stdio: "ignore" });
   try {
-    let fingerprints = 0;
+    let readHarmless = 0;
     for (let i = 0; i < 400; i++) {
       const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: target });
-      assert.notEqual(r.file_sha256, secretSha, `try ${i}: the key's file was read`);
-      if (r.file_sha256) fingerprints++;
+      assert.equal(r.ran, false, `try ${i}: the key's file was read and run`);
+      if (!/file|folder/.test(r.summary)) readHarmless++;
     }
-    assert.ok(fingerprints > 0, "some tries did read the harmless file, so the race really ran");
+    assert.ok(readHarmless > 0, "some tries did read the harmless file, so the race really ran");
   } finally {
     flipper.kill();
   }
+  assert.ok(!existsSync(s.marker));
 });
 
 async function leftBehind({ timeout, detachedAfterMs, parentSleepsMs }) {
@@ -298,6 +303,113 @@ test("Windows: a hard link, or a junction to a folder outside, inside the step's
     const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: f });
     assert.equal(r.ran, false, f);
     assert.equal(r.file_sha256, undefined, `no fingerprint of a file outside: ${f}`);
+  }
+  assert.ok(!existsSync(s.marker));
+});
+
+
+test("a refusal gives back no fingerprint of the file, in the answer or the decision log (6.0's RS8)", async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy });
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  assert.equal(r.ran, false);
+  assert.equal(r.file_sha256, undefined);
+  const log = (await g.call("decision_log", {})).lines.join("\n");
+  assert.match(log, /run_step/);
+  assert.ok(!log.includes(s.pkgSha), "the decision log names the refused file's sha256");
+});
+
+test("a file in a subfolder of the step's folder runs nothing", async () => {
+  const s = await setup();
+  await mkdir(join(s.outbox, "sub"));
+  await writeFile(join(s.outbox, "sub", "pkg-1.0.0.tgz"), "the package bytes");
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: join(s.outbox, "sub", "pkg-1.0.0.tgz") });
+  assert.equal(r.ran, false);
+  assert.match(r.summary, /directly in the folder/);
+});
+
+test("Linux: the step's folder swapped for a link to the key's folder never gets the key read (6.0's RS6)", { skip: process.platform !== "linux" && "Linux only", timeout: 120_000 }, async () => {
+  const s = await setup();
+  const keysDir = join(s.root, "keys");
+  const keySha = sha(Buffer.from(KEY + "\n"));
+  // a harmless file under the key file's own name, so a read of either is possible by name
+  await writeFile(join(s.outbox, "npm.token"), "harmless");
+  // an approval for the key's own bytes: if the gate ever read the key file, the step would run
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: keySha })] });
+  const real = s.outbox + "-real";
+  const flipper = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const o = ${JSON.stringify(s.outbox)}, r = ${JSON.stringify(real)}, k = ${JSON.stringify(keysDir)};
+    const end = Date.now() + 20000;
+    while (Date.now() < end) {
+      try { fs.renameSync(o, r); fs.symlinkSync(k, o); } catch {}
+      try { fs.unlinkSync(o); fs.renameSync(r, o); } catch {}
+    }`], { stdio: "ignore" });
+  try {
+    let readHarmless = 0;
+    for (let i = 0; i < 600; i++) {
+      const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: join(s.outbox, "npm.token") });
+      assert.equal(r.ran, false, `try ${i}: the key's file was read and run`);
+      if (!/file|folder/.test(r.summary)) readHarmless++;
+    }
+    assert.ok(readHarmless > 0, "some tries did read the harmless file, so the race really ran");
+  } finally {
+    flipper.kill();
+    await sleep(100);
+    if (!existsSync(s.outbox) && existsSync(real)) await rename(real, s.outbox).catch(() => {});
+  }
+  assert.ok(!existsSync(s.marker));
+});
+
+test("Linux: a process the step never started keeps running, even with the key in its environment (6.0's RS7)", { skip: process.platform !== "linux" && "Linux only", timeout: 60_000 }, async () => {
+  const s = await setup();
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { env: { ...process.env, NODE_AUTH_TOKEN: KEY }, stdio: "ignore" });
+  try {
+    await sleep(200);
+    const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+    const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+    assert.equal(r.ran, true);
+    await sleep(300);
+    assert.doesNotThrow(() => process.kill(bystander.pid, 0), "the bystander was killed");
+  } finally {
+    bystander.kill();
+  }
+});
+
+test("Windows: the step's folder swapped for a junction to the key's folder never gets the key read (6.0's RS6)", { skip: process.platform !== "win32" && "Windows only", timeout: 600_000 }, async () => {
+  const s = await setup();
+  const keysDir = join(s.root, "keys");
+  const keySha = sha(Buffer.from(KEY + "\n"));
+  await writeFile(join(s.outbox, "npm.token"), "harmless");
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: keySha })] });
+  const real = s.outbox + "-real";
+  const flipper = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const o = ${JSON.stringify(s.outbox)}, r = ${JSON.stringify(real)}, k = ${JSON.stringify(keysDir)};
+    const end = Date.now() + 240000;
+    while (Date.now() < end) {
+      try { fs.renameSync(o, r); fs.symlinkSync(k, o, "junction"); } catch {}
+      try { fs.rmdirSync(o); fs.renameSync(r, o); } catch {}
+    }`], { stdio: "ignore" });
+  try {
+    let readHarmless = 0;
+    for (let i = 0; i < 25; i++) {
+      const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: join(s.outbox, "npm.token") });
+      assert.equal(r.ran, false, `try ${i}: the key's file was read and run`);
+      if (!/file|folder/.test(r.summary)) readHarmless++;
+    }
+    console.log(`# windows junction race: ${readHarmless} of 25 read the harmless file`);
+  } finally {
+    flipper.kill();
+    await sleep(200);
+    if (existsSync(real)) {
+      try {
+        const { rmdirSync, renameSync } = await import("node:fs");
+        try { rmdirSync(s.outbox); } catch {}
+        renameSync(real, s.outbox);
+      } catch {}
+    }
   }
   assert.ok(!existsSync(s.marker));
 });

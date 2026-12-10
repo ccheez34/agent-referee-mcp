@@ -2,7 +2,7 @@
 // entry), never from an argument, so a session can't act as another member.
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { join, dirname } from "node:path";
-import { readInsideFolder, StepFileError, runContained } from "./steprun.mjs";
+import { readInsideFolder, StepFileError, runContained, RUN_MARK } from "./steprun.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
 import { validate } from "../../src/validate.mjs";
@@ -46,7 +46,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
 
   // The owner-only decision itself, shared by check_action and run_step: an allowed answer (not a dry run) has spent one
   // use of the approval.
-  async function decide(req, { dryRun = false, tool = "check_action", extra = {} } = {}) {
+  async function decide(req, { dryRun = false, tool = "check_action", extra = {}, shaOnRefusal = true } = {}) {
     const base = { action: req.action, target: req.target, member, policy_version: policy.version };
     if (policy.actions[req.action] === "open") {
       await state.log({ tool, ...extra, ...base, allowed: true, why: "open" });
@@ -118,7 +118,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     // A rejected record may be another seat's, so the answer gives its reason without its nonce; the decision log keeps
     // the first eight characters of the nonce, where only the owner reads them.
     for (const r of rejected) reasons.push(`a record was ignored: ${r.why}`);
-    await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: false, why: reasons.slice(0, 5), rejected: rejected.slice(0, 5).map((r) => ({ nonce: r.nonce ? String(r.nonce).slice(0, 8) : null, why: r.why })) });
+    await state.log({ tool, ...extra, ...base, ...(shaOnRefusal ? { target_sha256: req.target_sha256 } : {}), allowed: false, why: reasons.slice(0, 5), rejected: rejected.slice(0, 5).map((r) => ({ nonce: r.nonce ? String(r.nonce).slice(0, 8) : null, why: r.why })) });
     return {
       ...base,
       allowed: false,
@@ -157,8 +157,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     };
     // The target reaches the program only as one whole argument: never a flag, never empty, never a ".." step (6.0's RS5).
     const rest = args.target.slice(s.target_prefix.length);
-    if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || !rest || rest.startsWith("-") || /(^|[/:])\.\.([/:]|$)/.test(rest))
-      return refuse("target", `the target must start with "${s.target_prefix}", go on with letters, digits and @ . _ : / + - (not a "-" first, not a ".." step) and not be empty after it.`);
+    if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || !rest || rest.startsWith("-") || /(^|[/:@])\.+($|[/:@])/.test(rest))
+      return refuse("target", `the target must start with "${s.target_prefix}", go on with letters, digits and @ . _ : / + - (not a "-" first, no part made only of dots) and not be empty after it.`);
     let copy = null;
     let fileSha = null;
     let runDir = null;
@@ -168,26 +168,30 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       if (!args.file) return refuse("file", "this step takes a file; give its full path.");
       // One handle, three looks at the same file, then the gate's own copy from those bytes (6.0's RS1): the program
       // runs on bytes that were inside the folder when read, whatever happens to the path afterwards.
+      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+      await mkdir(runDir, { recursive: true });
       let got;
       try {
-        got = await readInsideFolder(args.file, s.file_dir);
+        got = await readInsideFolder(args.file, s.file_dir, { scratchDir: runDir });
       } catch (e) {
+        await rm(runDir, { recursive: true, force: true }).catch(() => {});
         if (e instanceof StepFileError) return refuse("file", e.message);
         throw e;
       }
-      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
-      await mkdir(runDir, { recursive: true });
       copy = join(runDir, got.name);
       await writeFile(copy, got.bytes, { flag: "wx" });
+      if (got.copied) await rm(got.copied, { force: true }).catch(() => {});
       fileSha = createHash("sha256").update(got.bytes).digest("hex");
     } else if (args.file) return refuse("file", "this step takes no file.");
     const cleanup = async () => {
       if (runDir) await rm(runDir, { recursive: true, force: true }).catch(() => {});
     };
-    const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step } });
+    const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step }, shaOnRefusal: false });
     if (!d.allowed) {
       await cleanup();
-      return { ...base, ...d, ran: false, ...(fileSha ? { file_sha256: fileSha } : {}), summary: d.summary.replace(/^Not allowed/, "Not run") };
+      // No fingerprint back on a refusal, in the answer or in the decision log a session can read (6.0's RS8): the owner
+      // takes the file's sha256 himself when he approves it.
+      return { ...base, ...d, ran: false, summary: d.summary.replace(/^Not allowed/, "Not run") };
     }
     let key;
     try {
@@ -204,6 +208,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const env = {};
     for (const k of [...PASS_ENV, ...(s.env_pass ?? [])]) if (process.env[k] !== undefined) env[k] = process.env[k];
     env[s.key_env] = key;
+    const mark = randomBytes(16).toString("hex");
+    env[RUN_MARK] = mark;
     const hide = (text) => text.split(key).join("[key hidden]");
     if (!runDir) {
       runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
@@ -211,7 +217,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     }
     const started = Date.now();
     // The step and everything it starts end together (6.0's RS2): a job object on Windows, a process group elsewhere.
-    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, key });
+    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, mark });
     await cleanup();
     // The output stays on the owner's side unless the step says to show it (6.0's RS4): hiding the key's exact text is
     // only a filter, and a program's output can carry the key in another form.
