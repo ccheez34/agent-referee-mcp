@@ -77,7 +77,7 @@ test("a fitting approval runs the step once with the key; the output hides it; a
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
   assert.equal(r.ran, true, JSON.stringify(r));
-  assert.equal(r.exit_code, 0);
+  assert.equal(r.exit_code, 0, JSON.stringify(r));
   assert.equal(r.file_sha256, s.pkgSha);
   assert.ok(!JSON.stringify(r).includes(KEY), "the key never in the answer");
   assert.match(r.output, /the key is \[key hidden\]/);
@@ -276,7 +276,7 @@ await new Promise((r) => setTimeout(r, ${parentSleepsMs}));
 
 test("a detached child the step leaves behind doesn't outlive it with the key (6.0's RS2)", { timeout: 60_000 }, async () => {
   const { r, leaked } = await leftBehind({ timeout: 30, detachedAfterMs: 1500, parentSleepsMs: 200 });
-  assert.equal(r.exit_code, 0);
+  assert.equal(r.exit_code, 0, JSON.stringify(r));
   assert.equal(leaked, null, "the left-behind child wrote the key");
 });
 

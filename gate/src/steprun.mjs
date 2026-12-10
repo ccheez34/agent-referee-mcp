@@ -1,6 +1,6 @@
 // run_step's two risky parts (0.8.4, after 6.0's RS1 and RS2): reading a session's file without being raced into
 // reading another, and running the step so that nothing it starts outlives it holding the key.
-import { lstat, stat, realpath, open, readdir, readFile } from "node:fs/promises";
+import { lstat, stat, realpath, open, readdir, readFile, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { sep, basename, join } from "node:path";
 import { spawn } from "node:child_process";
@@ -113,20 +113,25 @@ public static class ArGateJob {
 }
 `;
 
-const b64utf16 = (s) => Buffer.from(s, "utf16le").toString("base64");
-
-function windowsLauncher({ program, args, cwd, timeoutMs }) {
+// The launcher is written into the run's own folder (in the gate's folder) and run with -File: an -EncodedCommand of
+// this size passes Windows' 32,767-character command line.
+async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir }) {
   const spec = Buffer.from(JSON.stringify({ program, args, cwd, timeoutMs })).toString("base64");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${spec}')) | ConvertFrom-Json`,
-    `Add-Type -TypeDefinition ([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${b64utf16(JOB_LAUNCHER_CS)}')))`,
+    "Add-Type -TypeDefinition @'",
+    JOB_LAUNCHER_CS.trim(),
+    "'@",
     "$a = [string[]]@($s.args)",
     "$code = [ArGateJob]::Run([string]$s.program, $a, [string]$s.cwd, [uint32]$s.timeoutMs)",
     "exit $code",
-  ].join("\n");
+    "",
+  ].join("\r\n");
+  const file = join(scratchDir, "ar-gate-launch.ps1");
+  await writeFile(file, "\ufeff" + script, { encoding: "utf8", flag: "wx" });
   const root = process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows";
-  return { file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64utf16(script)] };
+  return { file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file] };
 }
 
 // Linux only: kill this user's processes whose environment still holds the key (a detached child the group kill
@@ -148,8 +153,13 @@ async function killKeyHolders(key, exceptPid) {
   return n;
 }
 
-export async function runContained({ program, args, env, cwd, timeoutMs, key, windows = process.platform === "win32" }) {
-  const launch = windows ? windowsLauncher({ program, args, cwd, timeoutMs }) : { file: program, argv: args };
+export async function runContained({ program, args, env, cwd, timeoutMs, key, scratchDir = cwd, windows = process.platform === "win32" }) {
+  let launch;
+  try {
+    launch = windows ? await windowsLauncher({ program, args, cwd, timeoutMs, scratchDir }) : { file: program, argv: args };
+  } catch (e) {
+    return { code: null, error: `the launcher could not be written: ${String(e?.message ?? e)}`, out: "", timed_out: false };
+  }
   return await new Promise((resolve) => {
     let out = "";
     let settled = false;

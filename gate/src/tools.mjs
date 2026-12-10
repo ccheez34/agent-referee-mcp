@@ -161,6 +161,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       return refuse("target", `the target must start with "${s.target_prefix}", go on with letters, digits and @ . _ : / + - (not a "-" first, not a ".." step) and not be empty after it.`);
     let copy = null;
     let fileSha = null;
+    let runDir = null;
     const usesFile = s.args.some((a) => a.includes("{file}")) || s.file_dir !== undefined;
     if (usesFile) {
       if (!s.file_dir) return refuse("config", "this step uses {file} but the owner named no folder for its files (file_dir).");
@@ -174,14 +175,14 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         if (e instanceof StepFileError) return refuse("file", e.message);
         throw e;
       }
-      const runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
       await mkdir(runDir, { recursive: true });
       copy = join(runDir, got.name);
       await writeFile(copy, got.bytes, { flag: "wx" });
       fileSha = createHash("sha256").update(got.bytes).digest("hex");
     } else if (args.file) return refuse("file", "this step takes no file.");
     const cleanup = async () => {
-      if (copy) await rm(dirname(copy), { recursive: true, force: true }).catch(() => {});
+      if (runDir) await rm(runDir, { recursive: true, force: true }).catch(() => {});
     };
     const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step } });
     if (!d.allowed) {
@@ -204,9 +205,13 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     for (const k of [...PASS_ENV, ...(s.env_pass ?? [])]) if (process.env[k] !== undefined) env[k] = process.env[k];
     env[s.key_env] = key;
     const hide = (text) => text.split(key).join("[key hidden]");
+    if (!runDir) {
+      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+      await mkdir(runDir, { recursive: true });
+    }
     const started = Date.now();
     // The step and everything it starts end together (6.0's RS2): a job object on Windows, a process group elsewhere.
-    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: copy ? dirname(copy) : state.dir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, key });
+    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, key });
     await cleanup();
     // The output stays on the owner's side unless the step says to show it (6.0's RS4): hiding the key's exact text is
     // only a filter, and a program's output can carry the key in another form.
