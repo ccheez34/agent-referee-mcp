@@ -180,3 +180,14 @@ test("policy: a step must name an owner-only action, a full program path and a k
     assert.throws(() => loadPolicy(text, sha256OfText(text)), /steps\.s/, JSON.stringify(over));
   }
 });
+
+test("a session can't name the program, its arguments, the key or the folder: only the policy's step runs", async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  for (const extra of [{ program: process.execPath }, { args: ["-e", "console.log(process.env.NODE_AUTH_TOKEN)"] }, { key_env: "X" }, { file_dir: s.root }, { key_file: "/k" }]) {
+    await assert.rejects(g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg, ...extra }), /isn't a known argument/, JSON.stringify(extra));
+  }
+  assert.ok(!existsSync(s.marker));
+  // the approval is still unspent: the refused calls never reached the decision
+  assert.equal((await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg })).ran, true);
+});
