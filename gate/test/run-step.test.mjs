@@ -285,3 +285,19 @@ test("a step stopped at its time limit takes its children with it (6.0's RS2)", 
   assert.equal(r.timed_out, true, JSON.stringify(r));
   assert.equal(leaked, null, "a child of the stopped step wrote the key");
 });
+
+test("Windows: a hard link, or a junction to a folder outside, inside the step's folder reads nothing outside", { skip: posix && "Windows only" }, async () => {
+  const s = await setup();
+  const secret = join(s.root, "keys", "npm.token");
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: sha(Buffer.from(KEY + "\n")) })] });
+  await link(secret, join(s.outbox, "b.tgz"));
+  await mkdir(join(s.root, "outside"));
+  await writeFile(join(s.root, "outside", "c.tgz"), KEY + "\n");
+  await symlink(join(s.root, "outside"), join(s.outbox, "dir"), "junction");
+  for (const f of [join(s.outbox, "b.tgz"), join(s.outbox, "dir", "c.tgz")]) {
+    const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: f });
+    assert.equal(r.ran, false, f);
+    assert.equal(r.file_sha256, undefined, `no fingerprint of a file outside: ${f}`);
+  }
+  assert.ok(!existsSync(s.marker));
+});
