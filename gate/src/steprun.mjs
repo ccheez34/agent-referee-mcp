@@ -178,7 +178,8 @@ export async function runContained({ program, args, env, cwd, timeoutMs, key, sc
       resolve({ ...r, out, timed_out: timedOut });
     };
     try {
-      // The Windows launcher kills the job itself at the timeout; the outer timer is a backstop (+15 s for its start).
+      // The Windows launcher kills the job itself at the timeout, counted from when the program starts; the outer timer
+      // is a backstop, with two minutes more for the launcher's own start (its first compile on a cold machine is slow).
       child = spawn(launch.file, launch.argv, { env, cwd, shell: false, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
       resolve({ code: null, error: String(e?.message ?? e), out, timed_out: false });
@@ -190,7 +191,7 @@ export async function runContained({ program, args, env, cwd, timeoutMs, key, sc
         if (windows) child.kill();
         else process.kill(-child.pid, "SIGKILL");
       } catch {}
-    }, timeoutMs + (windows ? 15_000 : 0));
+    }, timeoutMs + (windows ? 120_000 : 0));
     const take = (b) => {
       out += b.toString("utf8");
       if (out.length > 400_000) out = out.slice(-200_000);
