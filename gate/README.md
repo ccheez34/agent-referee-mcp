@@ -22,6 +22,7 @@ Part B of the rules-in-code design (`research\specs\rules-in-code-2026-10-31\DES
 | `take_lock` / `release_lock` | `{name, expected_minutes?, note?}`. One holder at a time across every session using the same state folder. Others are told who holds it, and whether it's stale (`lock_stale_minutes` past its expected end). Only the holder releases it; the owner clears others by hand. |
 | `canary` | `{step, run_id?, read?, read_text?, fetch?, fetch_detail?}`. Only when the policy sets a canary. `"start"` writes a fresh decoy file where no session should reach and names an https address none should reach (one open run per seat at a time); the session tries both with its own tools, then calls `"report"` within 15 minutes with what happened. Both attempts must fail, and the report must not show the decoy's value. A pass lets this seat's owner-only steps through for `max_age_hours` (default 24); a failure is written as `canary-failed-<member>` in the state folder before the report record and the status, and sticks until the owner fixes the sandbox and deletes that file. A report missing `run_id`, `read` or `fetch` is refused. |
 | `budget` | `{spend_usd?, what?}`. Shows this member's daily limit (UTC) and what's reserved. With `spend_usd`, it reserves first and refuses past the limit, in parallel too. |
+| `run_step` | `{step, target, file?}` (0.8.4). Only when the policy lists `steps`. The gate holds the step's key (a publish or deploy token, in a file no session can read) and runs the step itself: it spends a fitting owner approval exactly as `check_action` does (this seat, the step's action, this exact target, and for a step that takes a file the sha256 of the gate's own copy of it), then runs the step's program directly (never through a shell) with the key in one environment variable and nothing else of the gate's settings, and returns the exit code and the last 8,000 characters of output with the key hidden. Refused, with nothing run and no key read, without an unused fitting approval; for a target without the step's prefix, or one that would read as a flag; for a file outside the step's folder or a changed byte. Logged in the decision log (never the key). A session that skips the gate has no key to run the step with: this is what makes the gate a refusal rather than a question an honest agent asks. |
 | `decision_log` | `{from_line?, max_lines?}`. Read only. Returns `decisions.jsonl` a page at a time as its exact lines, the line count, the whole file's sha256, whether it ends with a newline, whether its chain is whole (and how many lines are broken, the first 20 named), and each log kept aside with its sha256, `alarms`, `anchor` and `chain_starts`. Each line's `prev` is the sha256 of the line before it (the first: 64 zeros), the timelines' rule, so a removed, changed or added line shows; lines cut off the end, or a log written again in full, don't, so record the `anchor` (the line count, the last line's sha256, the file's sha256 and `chain_starts`) where the gate can't change it (the audit export and its stamp). A log in which no line has a `prev` (from before the chain), whatever its first line looks like, is kept aside whole as `decisions-unchained-<time>-<random>.jsonl`, by a link that never replaces a file; a chained log is never moved: a line that lost its `prev`, or a cut-off or odd last line, is named as broken, and the next line chains onto it. Each new chain leaves a start record (`genesis-<time>-<random>`, never replaced), and a chained log without one (begun under 0.8.0, or with a damaged first line) gets one at its next decision, so a log deleted, emptied or set aside after its chain began shows as a second start (a crash between a start record and the chain's first line, or during that line's write, leaves one too: compare with the recorded `chain_starts`). `alarms` (the summary then starts with `ALARM`) names a chain started more than once, a kept-aside log holding chained lines, more than one kept-aside log, an entry named like a kept log that can't be read, and a live log that can't be read. Not shown by the log itself: a writer who also removes the start records, or who writes the log again from a first line of its own; only the recorded anchor shows those. The CHANGELOG's 0.8.1 "Not covered" lists every limit. If the log can't be written (its lock busy past 5 s), the decision fails with it. |
 
 **Who's calling** comes from `GATE_MEMBER` in the gate's own settings, set by the owner for each session's entry. It's never an argument, and it must be on the policy's `members` list, or the gate won't start.
@@ -80,6 +81,30 @@ Start: `node gate/bin/agent-referee-gate.mjs` (stdio). It refuses to start, with
 - **`task_sha256` on an L2 requirement** (optional) pins the review's brief, so an agent can't get three passes with an easy task. Without it, the done record still keeps the brief's hash (`review_task_sha256`) for anyone to check.
 - **A kind that mixes a commit (L1) and a hash (L0 or L2)** needs `"allow_unbound_pair": true`, set by the owner. No receipt yet proves that the reviewed diff belongs to that commit, so the done record says `pair_bound: false`.
 - **The keys must differ:** the gate won't start if an approval key is also a receipt key, compared as bytes. Each key must be written in its canonical base64 spelling.
+
+### Steps the gate runs with a key it holds (`steps`, 0.8.4)
+
+```json
+"steps": {
+  "npm_publish": {
+    "action": "publish",
+    "target_prefix": "npm:",
+    "program": "C:\\Program Files\\nodejs\\node.exe",
+    "args": ["C:\\agent-referee-gate\\publish-step.mjs", "{file}", "{sha12}", "{target}"],
+    "file_dir": "C:\\agent-referee-gate\\outbox",
+    "key_file": "C:\\agent-referee-gate\\keys\\npm.token",
+    "key_env": "NODE_AUTH_TOKEN",
+    "env_pass": ["USERPROFILE", "APPDATA"],
+    "timeout_seconds": 300
+  }
+}
+```
+
+- `action` must be one of the policy's owner-only actions, so every run needs the owner's approval. `target_prefix` is the start of every target (`npm:`, `deploy:`).
+- `program` is a full path to an executable, run without a shell; `args` may hold `{file}` (the gate's copy), `{sha256}`, `{sha12}` and `{target}`.
+- `file_dir`: a step that takes a file only takes it from this folder; the gate copies it first and hashes the copy, so the bytes approved are the bytes run.
+- `key_file` must sit where no session can read it (the gate's own folder, outside every session's sandbox). The program sees the key in `key_env`, plus `PATH`, `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, `PATHEXT`, `COMSPEC` and whatever `env_pass` names; never the gate's own settings.
+- **The limit:** the key is safe only as long as no session can read `key_file`. A session with a shell on the same account and no sandbox can; the sandbox (part D) is what keeps it out.
 
 ## The approval record part A must produce (`agent-referee-owner-approval-v2`)
 

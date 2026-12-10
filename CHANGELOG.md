@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.4 (not yet released)
+
+- **The gate can hold a step's key** (`run_step`, with `steps` in the policy). The owner lists a step (an owner-only
+  action, a program, its arguments, a key file no session can read); `run_step {step, target, file?}` spends a fitting
+  approval exactly as `check_action` does, then runs the program itself with the key in one environment variable and
+  returns its exit code and output, the key hidden. Nothing runs without an unused approval for this seat, this exact
+  target and, for a step that takes a file, the sha256 of the gate's own copy of it. A session that skips the gate has
+  no key to do the step with, so the refusal no longer depends on the session asking. The key is safe only while no
+  session can read its file (the sandbox's job).
+
 ## 0.8.3 (2026-12-08)
 
 From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).

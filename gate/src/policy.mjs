@@ -104,6 +104,31 @@ export function loadPolicy(text, pinnedSha256) {
     if (typeof usd !== "number" || usd < 0) problems.push(`budgets.daily_usd.${member} must be a number of dollars, 0 or more.`);
   if (budgets.default_daily_usd !== undefined && (typeof budgets.default_daily_usd !== "number" || budgets.default_daily_usd < 0))
     problems.push("budgets.default_daily_usd must be a number of dollars, 0 or more.");
+  // 0.8.4: steps whose key the gate holds (run_step). Optional; each names an owner-only action, an absolute program,
+  // its arguments, and where the key is. The key itself is never in the policy.
+  const steps = p.steps ?? {};
+  const ABS = /^(\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/;
+  if (typeof steps !== "object" || Array.isArray(steps)) problems.push("steps must map each step's name to its settings, or be left out.");
+  else
+    for (const [name, s] of Object.entries(steps)) {
+      const at = `steps.${name}`;
+      if (!NAME.test(name)) problems.push(`Step name "${name}" must be lower-case letters, digits and underscores.`);
+      if (!s || typeof s !== "object") {
+        problems.push(`${at} must be an object.`);
+        continue;
+      }
+      if (!actions || actions[s.action] !== "owner_only") problems.push(`${at}.action must be an owner-only action of this policy, so the step always needs the owner's approval.`);
+      if (typeof s.target_prefix !== "string" || !s.target_prefix) problems.push(`${at}.target_prefix must be the start every target of this step has, e.g. "npm:".`);
+      if (typeof s.program !== "string" || !ABS.test(s.program)) problems.push(`${at}.program must be the program's full path (the gate runs it directly, never through a shell).`);
+      if (!Array.isArray(s.args) || !s.args.every((a) => typeof a === "string")) problems.push(`${at}.args must be a list of strings; {file}, {sha256}, {sha12} and {target} are filled in.`);
+      if (typeof s.key_file !== "string" || !ABS.test(s.key_file)) problems.push(`${at}.key_file must be the full path of the file holding the key, in a folder no session can read.`);
+      if (typeof s.key_env !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(s.key_env)) problems.push(`${at}.key_env must name the environment variable the program reads the key from.`);
+      if (s.file_dir !== undefined && (typeof s.file_dir !== "string" || !ABS.test(s.file_dir))) problems.push(`${at}.file_dir must be a full path, or left out for a step that takes no file.`);
+      if (s.env_pass !== undefined && (!Array.isArray(s.env_pass) || !s.env_pass.every((v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(v))))
+        problems.push(`${at}.env_pass must list environment variable names the program may also see.`);
+      const t = s.timeout_seconds ?? 300;
+      if (!Number.isInteger(t) || t < 1 || t > 3600) problems.push(`${at}.timeout_seconds must be a whole number from 1 to 3600.`);
+    }
   const stale = p.lock_stale_minutes ?? 30;
   if (!Number.isInteger(stale) || stale < 1) problems.push("lock_stale_minutes must be a whole number, at least 1.");
   if (problems.length) throw new Error(`The policy has problems, so the gate won't start:\n- ${problems.join("\n- ")}`);
@@ -114,6 +139,7 @@ export function loadPolicy(text, pinnedSha256) {
     approval_max_hours: maxHours,
     canary: canary ? { decoy_dir: canary.decoy_dir, blocked_url: canary.blocked_url, max_age_hours: canary.max_age_hours ?? 24 } : null,
     lock_stale_minutes: stale,
+    steps: typeof steps === "object" && !Array.isArray(steps) ? steps : {},
     done,
     budgets: { daily_usd: budgets.daily_usd ?? {}, default_daily_usd: budgets.default_daily_usd ?? 0 },
   };
