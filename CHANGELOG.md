@@ -9,6 +9,11 @@
   target and, for a step that takes a file, the sha256 of the gate's own copy of it. A session that skips the gate has
   no key to do the step with, so the refusal no longer depends on the session asking. The key is safe only while no
   session can read its file (the sandbox's job).
+- **After the team's attack on it:** the session's file is read from one open handle and checked three ways (no link,
+  junction or hard link; still inside the folder after opening), so a file flipped to a link can't get another file
+  read; everything the step starts ends with it (a job object on Windows; the process group, and on Linux any process
+  still holding the key, elsewhere); the output stays in the gate's folder unless the step sets `show_output`; a
+  target can't be empty after the prefix or hold a `..` step.
 
 ## 0.8.3 (2026-12-08)
 

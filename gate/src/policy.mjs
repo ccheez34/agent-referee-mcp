@@ -126,6 +126,7 @@ export function loadPolicy(text, pinnedSha256) {
       if (s.file_dir !== undefined && (typeof s.file_dir !== "string" || !ABS.test(s.file_dir))) problems.push(`${at}.file_dir must be a full path, or left out for a step that takes no file.`);
       if (s.env_pass !== undefined && (!Array.isArray(s.env_pass) || !s.env_pass.every((v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(v))))
         problems.push(`${at}.env_pass must list environment variable names the program may also see.`);
+      if (s.show_output !== undefined && typeof s.show_output !== "boolean") problems.push(`${at}.show_output must be true or false (default false: the output stays in the gate's folder).`);
       const t = s.timeout_seconds ?? 300;
       if (!Number.isInteger(t) || t < 1 || t > 3600) problems.push(`${at}.timeout_seconds must be a whole number from 1 to 3600.`);
     }

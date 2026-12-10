@@ -2,8 +2,10 @@
 // The session never sees the key, so it has nothing to run the step with outside the gate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, readdir, mkdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { mkdtemp, writeFile, readFile, readdir, mkdir, symlink, link, rm } from "node:fs/promises";
+import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -71,7 +73,7 @@ test("with no approval nothing runs and the key stays unread", async () => {
 });
 
 test("a fitting approval runs the step once with the key; the output hides it; a second run is refused", async () => {
-  const s = await setup({ printKey: true });
+  const s = await setup({ printKey: true, stepOver: { show_output: true } });
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
   assert.equal(r.ran, true, JSON.stringify(r));
@@ -129,7 +131,7 @@ test("a file outside the step's folder, a missing file, or none at all runs noth
 test("a target without the step's prefix, or one that could read as a flag, runs nothing", async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target: "--registry=x", target_sha256: s.pkgSha }), pub({ target: "npm:-x", target_sha256: s.pkgSha })] });
-  for (const target of ["pkg@1.0.0", "npm:-x", "--registry=x", "npm:a b", "npm:a;b"]) {
+  for (const target of ["pkg@1.0.0", "npm:-x", "--registry=x", "npm:a b", "npm:a;b", "npm:", "npm:../../etc/x", "npm:a/../b", "npm:..:x"]) {
     const r = await g.call("run_step", { step: "npm_publish", target, file: s.pkg });
     assert.equal(r.ran, false, target);
   }
@@ -190,4 +192,96 @@ test("a session can't name the program, its arguments, the key or the folder: on
   assert.ok(!existsSync(s.marker));
   // the approval is still unspent: the refused calls never reached the decision
   assert.equal((await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg })).ran, true);
+});
+
+
+test("by default the output stays in the gate's folder, the key hidden there too; the answer gives only its size", async () => {
+  const s = await setup({ printKey: true });
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  assert.equal(r.ran, true);
+  assert.equal(r.output, undefined);
+  assert.ok(r.output_bytes > 0);
+  const dir = join(g.dir, "state", "run-output");
+  const files = await readdir(dir);
+  assert.equal(files.length, 1);
+  const kept = await readFile(join(dir, files[0]), "utf8");
+  assert.match(kept, /the key is \[key hidden\]/);
+  assert.ok(!kept.includes(KEY));
+});
+
+const posix = process.platform !== "win32";
+
+test("a link, a hard link or a linked folder inside the step's folder runs nothing and reads nothing outside", { skip: !posix && "links need extra rights on Windows" }, async () => {
+  const s = await setup();
+  const secret = join(s.root, "keys", "npm.token");
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: sha(Buffer.from(KEY + "\n")) })] });
+  await symlink(secret, join(s.outbox, "a.tgz"));
+  await link(secret, join(s.outbox, "b.tgz"));
+  await mkdir(join(s.root, "outside"));
+  await writeFile(join(s.root, "outside", "c.tgz"), KEY + "\n");
+  await symlink(join(s.root, "outside"), join(s.outbox, "dir"));
+  for (const f of [join(s.outbox, "a.tgz"), join(s.outbox, "b.tgz"), join(s.outbox, "dir", "c.tgz")]) {
+    const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: f });
+    assert.equal(r.ran, false, f);
+    assert.equal(r.file_sha256, undefined, `no fingerprint of a file outside: ${f}`);
+  }
+  assert.ok(!existsSync(s.marker));
+});
+
+test("a file flipped between a plain file and a link to the key never gets the key read (6.0's RS1)", { skip: !posix && "links need extra rights on Windows" }, async () => {
+  const s = await setup();
+  const secret = join(s.root, "keys", "npm.token");
+  const secretSha = sha(Buffer.from(KEY + "\n"));
+  const g = await gate({ policy: s.policy });
+  const target = join(s.outbox, "flip.tgz");
+  const flipper = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const t = ${JSON.stringify(target)}, k = ${JSON.stringify(secret)};
+    const end = Date.now() + 8000;
+    while (Date.now() < end) {
+      try { fs.rmSync(t, { force: true }); fs.writeFileSync(t, "harmless"); } catch {}
+      try { fs.rmSync(t, { force: true }); fs.symlinkSync(k, t); } catch {}
+    }`], { stdio: "ignore" });
+  try {
+    let fingerprints = 0;
+    for (let i = 0; i < 400; i++) {
+      const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: target });
+      assert.notEqual(r.file_sha256, secretSha, `try ${i}: the key's file was read`);
+      if (r.file_sha256) fingerprints++;
+    }
+    assert.ok(fingerprints > 0, "some tries did read the harmless file, so the race really ran");
+  } finally {
+    flipper.kill();
+  }
+});
+
+async function leftBehind({ timeout, detachedAfterMs, parentSleepsMs }) {
+  const s = await setup({ stepOver: { timeout_seconds: timeout } });
+  const leak = join(s.root, "leak.txt");
+  const prog = join(s.root, "spawner.mjs");
+  await writeFile(prog, `
+import { spawn } from "node:child_process";
+spawn(process.execPath, ["-e", "setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(leak).replaceAll('"', '\\"')}, process.env.NODE_AUTH_TOKEN || ''), ${detachedAfterMs})"], { detached: true, stdio: "ignore" }).unref();
+await new Promise((r) => setTimeout(r, ${parentSleepsMs}));
+`);
+  const policyText = JSON.stringify(policyObject({ steps: { npm_publish: { ...s.policy.steps.npm_publish, args: [prog, "{file}"] } } }));
+  const policy = loadPolicy(policyText, sha256OfText(policyText));
+  const g = await gate({ policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  assert.equal(r.ran, true, JSON.stringify(r));
+  await sleep(detachedAfterMs + 2500);
+  return { r, leaked: existsSync(leak) ? await readFile(leak, "utf8") : null };
+}
+
+test("a detached child the step leaves behind doesn't outlive it with the key (6.0's RS2)", { timeout: 60_000 }, async () => {
+  const { r, leaked } = await leftBehind({ timeout: 30, detachedAfterMs: 1500, parentSleepsMs: 200 });
+  assert.equal(r.exit_code, 0);
+  assert.equal(leaked, null, "the left-behind child wrote the key");
+});
+
+test("a step stopped at its time limit takes its children with it (6.0's RS2)", { timeout: 60_000 }, async () => {
+  const { r, leaked } = await leftBehind({ timeout: 1, detachedAfterMs: 3000, parentSleepsMs: 10_000 });
+  assert.equal(r.timed_out, true, JSON.stringify(r));
+  assert.equal(leaked, null, "a child of the stopped step wrote the key");
 });

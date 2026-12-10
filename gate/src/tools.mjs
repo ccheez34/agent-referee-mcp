@@ -1,8 +1,8 @@
 // The gate's tools. Who is calling comes from the gate's own settings (GATE_MEMBER, set by the owner per session's
 // entry), never from an argument, so a session can't act as another member.
-import { readFile, writeFile, realpath, mkdir, copyFile, rm } from "node:fs/promises";
-import { join, sep, basename, dirname } from "node:path";
-import { spawn } from "node:child_process";
+import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { readInsideFolder, StepFileError, runContained } from "./steprun.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
 import { validate } from "../../src/validate.mjs";
@@ -155,27 +155,30 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       await state.log({ tool: "run_step", ...base, allowed: false, why, ...more }).catch(() => {});
       return { ...base, allowed: false, ran: false, summary: `Not run: ${summary}` };
     };
-    if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || args.target.slice(s.target_prefix.length).startsWith("-"))
-      return refuse("target", `the target must start with "${s.target_prefix}" and hold only letters, digits and @ . _ : / + -.`);
+    // The target reaches the program only as one whole argument: never a flag, never empty, never a ".." step (6.0's RS5).
+    const rest = args.target.slice(s.target_prefix.length);
+    if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || !rest || rest.startsWith("-") || /(^|[/:])\.\.([/:]|$)/.test(rest))
+      return refuse("target", `the target must start with "${s.target_prefix}", go on with letters, digits and @ . _ : / + - (not a "-" first, not a ".." step) and not be empty after it.`);
     let copy = null;
     let fileSha = null;
     const usesFile = s.args.some((a) => a.includes("{file}")) || s.file_dir !== undefined;
     if (usesFile) {
       if (!s.file_dir) return refuse("config", "this step uses {file} but the owner named no folder for its files (file_dir).");
       if (!args.file) return refuse("file", "this step takes a file; give its full path.");
-      let real, dirReal;
+      // One handle, three looks at the same file, then the gate's own copy from those bytes (6.0's RS1): the program
+      // runs on bytes that were inside the folder when read, whatever happens to the path afterwards.
+      let got;
       try {
-        [real, dirReal] = await Promise.all([realpath(args.file), realpath(s.file_dir)]);
-      } catch {
-        return refuse("file", "the file or the step's folder can't be found.");
+        got = await readInsideFolder(args.file, s.file_dir);
+      } catch (e) {
+        if (e instanceof StepFileError) return refuse("file", e.message);
+        throw e;
       }
-      if (!real.startsWith(dirReal + sep)) return refuse("file", "the file isn't inside the folder the owner named for this step.");
-      // The gate runs on its own copy, hashed after copying, so the file can't change between the check and the run.
       const runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
       await mkdir(runDir, { recursive: true });
-      copy = join(runDir, basename(real));
-      await copyFile(real, copy);
-      fileSha = createHash("sha256").update(await readFile(copy)).digest("hex");
+      copy = join(runDir, got.name);
+      await writeFile(copy, got.bytes, { flag: "wx" });
+      fileSha = createHash("sha256").update(got.bytes).digest("hex");
     } else if (args.file) return refuse("file", "this step takes no file.");
     const cleanup = async () => {
       if (copy) await rm(dirname(copy), { recursive: true, force: true }).catch(() => {});
@@ -202,27 +205,16 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     env[s.key_env] = key;
     const hide = (text) => text.split(key).join("[key hidden]");
     const started = Date.now();
-    const result = await new Promise((resolve) => {
-      let out = "";
-      let child;
-      try {
-        child = spawn(s.program, s.args.map(fill), { env, shell: false, windowsHide: true, timeout: (s.timeout_seconds ?? 300) * 1000, cwd: copy ? dirname(copy) : state.dir });
-      } catch (e) {
-        resolve({ code: null, error: String(e?.message ?? e), out });
-        return;
-      }
-      const take = (b) => {
-        out += b.toString("utf8");
-        if (out.length > 200_000) out = out.slice(-100_000);
-      };
-      child.stdout.on("data", take);
-      child.stderr.on("data", take);
-      child.on("error", (e) => resolve({ code: null, error: String(e?.message ?? e), out }));
-      child.on("close", (code, signal) => resolve({ code, signal, out }));
-    });
+    // The step and everything it starts end together (6.0's RS2): a job object on Windows, a process group elsewhere.
+    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: copy ? dirname(copy) : state.dir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, key });
     await cleanup();
-    const output = hide(result.out).slice(-8000);
-    await state.log({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: true, approval_nonce: d.approval_nonce, exit_code: result.code, ms: Date.now() - started });
+    // The output stays on the owner's side unless the step says to show it (6.0's RS4): hiding the key's exact text is
+    // only a filter, and a program's output can carry the key in another form.
+    const shown = hide(result.out);
+    const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
+    await mkdir(dirname(outFile), { recursive: true }).catch(() => {});
+    await writeFile(outFile, shown, { flag: "wx" }).catch(() => {});
+    await state.log({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: true, approval_nonce: d.approval_nonce, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started });
     return {
       ...base,
       allowed: true,
@@ -230,9 +222,10 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       approval_nonce: d.approval_nonce,
       ...(fileSha ? { file_sha256: fileSha } : {}),
       exit_code: result.code,
+      ...(result.timed_out ? { timed_out: true } : {}),
       ...(result.error ? { error: hide(result.error).slice(0, 300) } : {}),
-      output,
-      summary: `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.signal ? ` (${result.signal})` : ""}. The key stayed with the gate.`,
+      ...(s.show_output ? { output: shown.slice(-8000) } : { output_bytes: Buffer.byteLength(shown), output_kept: "in the gate's own folder (run-output), for the owner" }),
+      summary: `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. The key stayed with the gate.`,
     };
   }
 
