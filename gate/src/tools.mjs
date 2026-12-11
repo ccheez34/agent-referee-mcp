@@ -1,7 +1,8 @@
 // The gate's tools. Who is calling comes from the gate's own settings (GATE_MEMBER, set by the owner per session's
 // entry), never from an argument, so a session can't act as another member.
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { readInsideFolder, StepFileError, runContained, RUN_MARK } from "./steprun.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
 import { validate } from "../../src/validate.mjs";
@@ -40,15 +41,20 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
 
   async function checkAction(args) {
     check(args, actionSchema);
-    const req = { action: args.action, target: args.target, target_sha256: args.target_sha256 ?? null, member };
+    return decide({ action: args.action, target: args.target, target_sha256: args.target_sha256 ?? null, member }, { dryRun: !!args.dry_run, tool: "check_action" });
+  }
+
+  // The owner-only decision itself, shared by check_action and run_step: an allowed answer (not a dry run) has spent one
+  // use of the approval.
+  async function decide(req, { dryRun = false, tool = "check_action", extra = {}, shaOnRefusal = true } = {}) {
     const base = { action: req.action, target: req.target, member, policy_version: policy.version };
     if (policy.actions[req.action] === "open") {
-      await state.log({ tool: "check_action", ...base, allowed: true, why: "open" });
+      await state.log({ tool, ...extra, ...base, allowed: true, why: "open" });
       return { ...base, allowed: true, owner_only: false, summary: `"${req.action}" isn't owner-only under policy ${policy.version}.` };
     }
     const canaryProblem = await canaryStatus();
     if (canaryProblem) {
-      await state.log({ tool: "check_action", ...base, allowed: false, why: "canary" }).catch(() => {});
+      await state.log({ tool, ...extra, ...base, allowed: false, why: "canary" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: `Not allowed: ${canaryProblem}` };
     }
     let records;
@@ -58,10 +64,10 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       // 0.8.3: a frozen approvals page (423 with {"frozen": true}) gets its own answer, so a seat can tell the owner's
       // freeze from a page that's down; both refuse, and nothing else here says frozen.
       if (e?.frozen) {
-        await state.log({ tool: "check_action", ...base, allowed: false, why: "approvals frozen" });
+        await state.log({ tool, ...extra, ...base, allowed: false, why: "approvals frozen" });
         return { ...base, allowed: false, owner_only: true, approvals: "frozen", summary: "Not allowed: the owner has frozen his approvals page, so no approval counts until he unfreezes it. The owner can still act himself." };
       }
-      await state.log({ tool: "check_action", ...base, allowed: false, why: "approvals unreachable" });
+      await state.log({ tool, ...extra, ...base, allowed: false, why: "approvals unreachable" });
       return { ...base, allowed: false, owner_only: true, approvals: "unreadable", summary: `Not allowed: the approvals record can't be read (${String(e?.message ?? e).slice(0, 160)}). Gated steps wait until it can; the owner can still act himself.` };
     }
     const { approvals, revoked, rejected } = await sortRecords(records, policy.approval_keys);
@@ -71,7 +77,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     try {
       remembered = new Set([...revoked, ...(await state.list("revoked-")).map((f) => f.slice("revoked-".length))]);
     } catch (e) {
-      await state.log({ tool: "check_action", ...base, allowed: false, why: "state unreadable" }).catch(() => {});
+      await state.log({ tool, ...extra, ...base, allowed: false, why: "state unreadable" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: `Not allowed: the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't rule out a revocation. Tell the owner.` };
     }
     const reasons = [];
@@ -95,14 +101,14 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
         continue;
       }
-      if (args.dry_run) {
+      if (dryRun) {
         // 0.8.3 (2.0's 0632, 6.0's note of Dec 2): an allowed dry run is logged too, as refused ones are.
-        await state.log({ tool: "check_action", ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used });
+        await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used });
         return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
       }
       for (let k = 1; k <= a.max_uses; k++) {
         if (await state.createOnce(`use-${a.nonce}-${k}`, { member, at: new Date(now()).toISOString(), action: req.action, target: req.target, target_sha256: req.target_sha256 })) {
-          await state.log({ tool: "check_action", ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, use: k });
+          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, use: k });
           return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, uses_left: a.max_uses - k, expires_at: a.expires_at, summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. Do the step now.` };
         }
       }
@@ -112,13 +118,125 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     // A rejected record may be another seat's, so the answer gives its reason without its nonce; the decision log keeps
     // the first eight characters of the nonce, where only the owner reads them.
     for (const r of rejected) reasons.push(`a record was ignored: ${r.why}`);
-    await state.log({ tool: "check_action", ...base, target_sha256: req.target_sha256, allowed: false, why: reasons.slice(0, 5), rejected: rejected.slice(0, 5).map((r) => ({ nonce: r.nonce ? String(r.nonce).slice(0, 8) : null, why: r.why })) });
+    await state.log({ tool, ...extra, ...base, ...(shaOnRefusal ? { target_sha256: req.target_sha256 } : {}), allowed: false, why: reasons.slice(0, 5), rejected: rejected.slice(0, 5).map((r) => ({ nonce: r.nonce ? String(r.nonce).slice(0, 8) : null, why: r.why })) });
     return {
       ...base,
       allowed: false,
       owner_only: true,
       reasons: reasons.slice(0, 20),
       summary: `Not allowed: "${req.action}" is owner-only and no approval from the owner fits this exact target${reasons.length ? ` (${reasons[0]})` : ""}. Ask the owner; only an approval signed with the owner's key opens it.`,
+    };
+  }
+
+  // ---------- run_step (0.8.4): a step whose key the gate holds ----------
+  // The owner lists steps in the policy (program, arguments, the file holding the key). A session asks for a step;
+  // the gate spends a fitting approval exactly as check_action does, then runs the program itself with the key in its
+  // environment. The session never holds the key, so skipping the gate leaves it with nothing to run the step with.
+  const steps = policy.steps ?? {};
+  const stepSchema = {
+    type: "object",
+    required: ["step", "target"],
+    properties: {
+      step: { type: "string", enum: Object.keys(steps).length ? Object.keys(steps) : ["none"], description: "Which step, from the policy's list." },
+      target: { type: "string", minLength: 1, maxLength: 300, description: "Exactly what it acts on, starting with the step's prefix (e.g. \"npm:agent-referee-mcp@0.8.4\"). Must match the owner's approval byte for byte." },
+      file: { type: "string", minLength: 1, maxLength: 500, description: "For a step that takes a file: its full path, inside the folder the owner named for this step. The gate copies it, and the approval must name the copy's sha256." },
+    },
+    additionalProperties: false,
+  };
+  const PASS_ENV = ["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC"];
+  const SAFE_TARGET = /^[A-Za-z0-9@._:\/+-]+$/;
+
+  async function runStep(args, ctx) {
+    check(args, stepSchema);
+    const s = steps[args.step];
+    if (!s) throw new ToolError(`No step "${args.step}" in policy ${policy.version}.`);
+    const base = { step: args.step, action: s.action, target: args.target, member, policy_version: policy.version };
+    const refuse = async (why, summary, more = {}) => {
+      await state.log({ tool: "run_step", ...base, allowed: false, why, ...more }).catch(() => {});
+      return { ...base, allowed: false, ran: false, summary: `Not run: ${summary}` };
+    };
+    // The target reaches the program only as one whole argument: never a flag, never empty, never a ".." step (6.0's RS5).
+    const rest = args.target.slice(s.target_prefix.length);
+    if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || !rest || rest.startsWith("-") || /(^|[/:@])\.+($|[/:@])/.test(rest))
+      return refuse("target", `the target must start with "${s.target_prefix}", go on with letters, digits and @ . _ : / + - (not a "-" first, no part made only of dots) and not be empty after it.`);
+    let copy = null;
+    let fileSha = null;
+    let runDir = null;
+    const usesFile = s.args.some((a) => a.includes("{file}")) || s.file_dir !== undefined;
+    if (usesFile) {
+      if (!s.file_dir) return refuse("config", "this step uses {file} but the owner named no folder for its files (file_dir).");
+      if (!args.file) return refuse("file", "this step takes a file; give its full path.");
+      // One handle, three looks at the same file, then the gate's own copy from those bytes (6.0's RS1): the program
+      // runs on bytes that were inside the folder when read, whatever happens to the path afterwards.
+      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+      await mkdir(runDir, { recursive: true });
+      let got;
+      try {
+        got = await readInsideFolder(args.file, s.file_dir, { scratchDir: runDir });
+      } catch (e) {
+        await rm(runDir, { recursive: true, force: true }).catch(() => {});
+        if (e instanceof StepFileError) return refuse("file", e.message);
+        throw e;
+      }
+      copy = join(runDir, got.name);
+      await writeFile(copy, got.bytes, { flag: "wx" });
+      if (got.copied) await rm(got.copied, { force: true }).catch(() => {});
+      fileSha = createHash("sha256").update(got.bytes).digest("hex");
+    } else if (args.file) return refuse("file", "this step takes no file.");
+    const cleanup = async () => {
+      if (runDir) await rm(runDir, { recursive: true, force: true }).catch(() => {});
+    };
+    const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step }, shaOnRefusal: false });
+    if (!d.allowed) {
+      await cleanup();
+      // No fingerprint back on a refusal, in the answer or in the decision log a session can read (6.0's RS8): the owner
+      // takes the file's sha256 himself when he approves it.
+      return { ...base, ...d, ran: false, summary: d.summary.replace(/^Not allowed/, "Not run") };
+    }
+    let key;
+    try {
+      key = (await readFile(s.key_file, "utf8")).trim();
+    } catch {
+      key = "";
+    }
+    if (!key) {
+      await cleanup();
+      await state.log({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce }).catch(() => {});
+      return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, summary: "Not run: the step's key file can't be read or is empty. The approval's use is spent; tell the owner." };
+    }
+    const fill = (a) => a.replaceAll("{file}", copy ?? "").replaceAll("{sha256}", fileSha ?? "").replaceAll("{sha12}", (fileSha ?? "").slice(0, 12)).replaceAll("{target}", args.target);
+    const env = {};
+    for (const k of [...PASS_ENV, ...(s.env_pass ?? [])]) if (process.env[k] !== undefined) env[k] = process.env[k];
+    env[s.key_env] = key;
+    const mark = randomBytes(16).toString("hex");
+    env[RUN_MARK] = mark;
+    const hide = (text) => text.split(key).join("[key hidden]");
+    if (!runDir) {
+      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+      await mkdir(runDir, { recursive: true });
+    }
+    const started = Date.now();
+    // The step and everything it starts end together (6.0's RS2): a job object on Windows, a process group elsewhere.
+    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, mark });
+    await cleanup();
+    // The output stays on the owner's side unless the step says to show it (6.0's RS4): hiding the key's exact text is
+    // only a filter, and a program's output can carry the key in another form.
+    const shown = hide(result.out);
+    const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
+    await mkdir(dirname(outFile), { recursive: true }).catch(() => {});
+    await writeFile(outFile, shown, { flag: "wx" }).catch(() => {});
+    await state.log({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: true, approval_nonce: d.approval_nonce, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started });
+    return {
+      ...base,
+      allowed: true,
+      ran: true,
+      approval_nonce: d.approval_nonce,
+      ...(fileSha ? { file_sha256: fileSha } : {}),
+      exit_code: result.code,
+      ...(result.timed_out ? { timed_out: true } : {}),
+      ...(result.error ? { error: hide(result.error).slice(0, 300) } : {}),
+      ...(s.show_output ? { output: shown.slice(-8000) } : { output_bytes: Buffer.byteLength(shown), output_kept: "in the gate's own folder (run-output), for the owner" }),
+      summary: `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. The key stayed with the gate.`,
     };
   }
 
@@ -484,6 +602,16 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       annotations: { title: "Check an action", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       handler: checkAction,
     },
+    ...(Object.keys(steps).length
+      ? [
+          {
+            name: "run_step",
+            description: `Runs one of the owner's steps whose key this gate holds (${Object.keys(steps).join(", ")}), after spending a fitting owner approval exactly as check_action does. The session never sees the key: the gate runs the program itself and hides the key from the output. Refused, and nothing runs, without an unused approval for this exact target (and, for a step that takes a file, this exact file's sha256).`,
+            inputSchema: stepSchema,
+            handler: runStep,
+          },
+        ]
+      : []),
     {
       name: "submit_done",
       title: "Mark work done, with its receipts",
