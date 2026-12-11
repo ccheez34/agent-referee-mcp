@@ -20,6 +20,14 @@
   folder, or one above it, for a link can't get the key's file read. On Linux the left-behind-process sweep now ends
   only processes carrying the run's own random mark, never another process that merely holds the same key. A refusal
   no longer returns or logs the file's sha256, and a target can't hold any part made only of dots.
+- **Each allowed decision names the key that verified it.** An allowed `check_action` (dry run or real) and an allowed
+  `run_step` now log and return `approval_key`: the first 12 hex of the sha256 of the policy key whose signature
+  matched (a public key's fingerprint, not a secret). With two keys on the policy, the decision log shows which one
+  signed each approval, so an owner can test a second approver and see any approval he didn't sign. A record no policy
+  key verifies is still refused, and no key is named for it. Each policy key is tried on its own; only the policy's
+  keys count, as before.
+- **Docs:** a step's program should be one the owner trusts, since a process that hides from the gate can outlive a
+  run on Linux and macOS.
 
 ## 0.8.3 (2026-12-08)
 

@@ -103,13 +103,13 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       }
       if (dryRun) {
         // 0.8.3 (2.0's 0632, 6.0's note of Dec 2): an allowed dry run is logged too, as refused ones are.
-        await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used });
-        return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
+        await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used });
+        return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
       }
       for (let k = 1; k <= a.max_uses; k++) {
         if (await state.createOnce(`use-${a.nonce}-${k}`, { member, at: new Date(now()).toISOString(), action: req.action, target: req.target, target_sha256: req.target_sha256 })) {
-          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, use: k });
-          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, uses_left: a.max_uses - k, expires_at: a.expires_at, summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. Do the step now.` };
+          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k });
+          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. Do the step now.` };
         }
       }
       reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
@@ -201,7 +201,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     }
     if (!key) {
       await cleanup();
-      await state.log({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce }).catch(() => {});
+      await state.log({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce, approval_key: d.approval_key }).catch(() => {});
       return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, summary: "Not run: the step's key file can't be read or is empty. The approval's use is spent; tell the owner." };
     }
     const fill = (a) => a.replaceAll("{file}", copy ?? "").replaceAll("{sha256}", fileSha ?? "").replaceAll("{sha12}", (fileSha ?? "").slice(0, 12)).replaceAll("{target}", args.target);
@@ -225,12 +225,13 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
     await mkdir(dirname(outFile), { recursive: true }).catch(() => {});
     await writeFile(outFile, shown, { flag: "wx" }).catch(() => {});
-    await state.log({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: true, approval_nonce: d.approval_nonce, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started });
+    await state.log({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: true, approval_nonce: d.approval_nonce, approval_key: d.approval_key, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started });
     return {
       ...base,
       allowed: true,
       ran: true,
       approval_nonce: d.approval_nonce,
+      approval_key: d.approval_key,
       ...(fileSha ? { file_sha256: fileSha } : {}),
       exit_code: result.code,
       ...(result.timed_out ? { timed_out: true } : {}),
