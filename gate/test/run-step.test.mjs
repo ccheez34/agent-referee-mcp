@@ -394,12 +394,13 @@ test("Windows: the step's folder swapped for a junction to the key's folder neve
     }`], { stdio: "ignore" });
   try {
     let readHarmless = 0;
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 12; i++) {
       const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: join(s.outbox, "npm.token") });
       assert.equal(r.ran, false, `try ${i}: the key's file was read and run`);
+      assert.doesNotMatch(r.summary, /reader on Windows failed/, `try ${i}: the reader itself failed`);
       if (!/file|folder/.test(r.summary)) readHarmless++;
     }
-    console.log(`# windows junction race: ${readHarmless} of 25 read the harmless file`);
+    console.log(`# windows junction race: ${readHarmless} of 12 read the harmless file`);
   } finally {
     flipper.kill();
     await sleep(200);

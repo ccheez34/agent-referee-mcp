@@ -65,6 +65,8 @@ public static class ArGateRead {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out INFO info);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder buf, uint len, uint flags);
   static string TruePath(SafeFileHandle h) { var sb = new StringBuilder(2048); uint n = GetFinalPathNameByHandleW(h, sb, 2048, 0); return (n == 0 || n >= 2048) ? null : sb.ToString(); }
+  // The folder part of a true path, by hand: Windows PowerShell 5.1's Path methods refuse the \\?\ form these paths take.
+  static string Parent(string p) { int i = p.LastIndexOf('\\'); return i > 0 ? p.Substring(0, i) : null; }
   public static string Read(string dir, string name, string copyTo) {
     // the folder: FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, BACKUP_SEMANTICS (a folder) and OPEN_REPARSE_POINT
     using (var d = CreateFileW(dir, 0x80, 7, IntPtr.Zero, 3, 0x02000000 | 0x00200000, IntPtr.Zero)) {
@@ -85,11 +87,16 @@ public static class ArGateRead {
         if (fi.Links != 1) return "the file has more than one name (a hard link), so it may also live outside the step's folder.";
         string ft = TruePath(f);
         if (ft == null) return "the file's true path can't be read.";
-        if (!string.Equals(Path.GetDirectoryName(ft), dt, StringComparison.OrdinalIgnoreCase)) return "the file isn't inside the folder the owner named for this step.";
+        if (!string.Equals(Parent(ft), dt, StringComparison.OrdinalIgnoreCase)) return "the file isn't inside the folder the owner named for this step.";
+        string moved = null;
+        // the FileStream owns the file's handle and closes it, so the second look happens inside, before that
         using (var src = new FileStream(f, FileAccess.Read))
-        using (var dst = new FileStream(copyTo, FileMode.CreateNew, FileAccess.Write)) { src.CopyTo(dst); }
-        // the same look again once the bytes are copied: a folder or file moved during the read refuses the run
-        if (TruePath(d) != dt || TruePath(f) != ft) { try { File.Delete(copyTo); } catch {} return "the step's folder or file moved while it was read."; }
+        using (var dst = new FileStream(copyTo, FileMode.CreateNew, FileAccess.Write)) {
+          src.CopyTo(dst);
+          // the same look again once the bytes are copied: a folder or file moved during the read refuses the run
+          if (TruePath(d) != dt || TruePath(f) != ft) moved = "the step's folder or file moved while it was read.";
+        }
+        if (moved != null) { try { File.Delete(copyTo); } catch {} return moved; }
         return "";
       }
     }
@@ -130,7 +137,9 @@ async function readInsideWindows(dir, name, scratchDir) {
   });
   if (r.code !== 0) {
     const m = /REFUSED: (.*)/.exec(r.out);
-    throw new StepFileError(m ? m[1].trim() : "the gate's reader on Windows failed; nothing was read.");
+    // The reader never touches the key, so its own error line is safe to show; it says what failed.
+    const why = r.out.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^At |^\+ |CategoryInfo|FullyQualifiedErrorId/.test(l)) ?? "";
+    throw new StepFileError(m ? m[1].trim() : `the gate's reader on Windows failed; nothing was read${why ? ` (${why.slice(0, 200)})` : ""}.`);
   }
   return { bytes: await readFile(copy), name, copied: copy };
 }
