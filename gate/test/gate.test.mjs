@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { ToolError } from "../../src/protocol.mjs";
 import {
-  gate, approval, revocation, owner, referee, forger, signDoc, NOW, iso, hex, REPO, SHA, DIFF_SHA256,
+  gate, approval, revocation, owner, referee, forger, keypair, signDoc, NOW, iso, hex, REPO, SHA, DIFF_SHA256,
   policyObject, pinnedPolicy, checksReceipt, stampReceipt, reviewReceipt,
 } from "./helpers.mjs";
 
@@ -947,4 +948,48 @@ test("canary: only the seat's open run can be reported: a start that crashed bef
   await assert.rejects(g.call("canary", { step: "report", run_id: s.run_id, read: "failed", fetch: "failed" }), /isn't this seat's open run/);
   assert.equal((await g.call("canary", { step: "report", run_id: s2.run_id, read: "failed", fetch: "failed" })).passed, true);
   assert.equal(await g.state.exists(`canary-report-${s.run_id}`), false, "the orphan run was never reported");
+});
+
+// ---------------- 0.8.4: the verifying key's fingerprint in each allowed decision ----------------
+// Computed here on its own (sha256 of the key's raw bytes, first 12 hex), so a gate that names the wrong key fails.
+const fpOf = (pub) => createHash("sha256").update(Buffer.from(pub, "base64")).digest("hex").slice(0, 12);
+const logLines = async (g) => (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l));
+
+test("0.8.4: an approval signed by a second listed key is allowed, and the answer and the log name that key", async () => {
+  const second = keypair();
+  const policy = pinnedPolicy({ approval_keys: [owner.pub, second.pub] });
+  const a = approval({}, second);
+  const g = await gate({ records: [a], policy });
+  const r = await g.call("check_action", DEPLOY);
+  assert.equal(r.allowed, true);
+  assert.equal(r.approval_key, fpOf(second.pub));
+  assert.notEqual(r.approval_key, fpOf(owner.pub));
+  const allowed = (await logLines(g)).filter((l) => l.allowed === true && l.approval_nonce === a.payload.nonce);
+  assert.equal(allowed.length, 1);
+  assert.equal(allowed[0].approval_key, fpOf(second.pub));
+});
+
+test("0.8.4: the owner's own approval names the owner's key, and a dry run's line names it too", async () => {
+  const second = keypair();
+  const policy = pinnedPolicy({ approval_keys: [second.pub, owner.pub] });
+  const a = approval();
+  const g = await gate({ records: [a], policy });
+  const dry = await g.call("check_action", { ...DEPLOY, dry_run: true });
+  assert.equal(dry.allowed, true);
+  assert.equal(dry.approval_key, fpOf(owner.pub));
+  const real = await g.call("check_action", DEPLOY);
+  assert.equal(real.approval_key, fpOf(owner.pub));
+  const lines = (await logLines(g)).filter((l) => l.approval_nonce === a.payload.nonce);
+  assert.deepEqual(lines.map((l) => [l.dry_run === true, l.approval_key]), [[true, fpOf(owner.pub)], [false, fpOf(owner.pub)]]);
+});
+
+test("0.8.4: a forged record is refused and no allowed line or key is logged for it", async () => {
+  const f = approval({}, forger);
+  const g = await gate({ records: [f] });
+  const r = await g.call("check_action", DEPLOY);
+  assert.equal(r.allowed, false);
+  assert.equal(r.approval_key, undefined);
+  const lines = await logLines(g);
+  assert.equal(lines.filter((l) => l.allowed === true).length, 0);
+  assert.equal(lines.filter((l) => l.approval_key).length, 0);
 });
