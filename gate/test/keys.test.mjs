@@ -86,3 +86,15 @@ test("WK1: an encoding that isn't on the curve is refused; real keys still load"
   const two = keypair();
   assert.equal(pinnedPolicy({ approval_keys: [owner.pub, two.pub] }).approval_keys.length, 2);
 });
+
+test("WK2: a real key plus an order-8 point is outside the prime-order subgroup and refused in either key list", () => {
+  const t8 = [...smallOrderPoints().values()].find((q) => !isId(mul(q, 4n)));
+  assert.ok(t8, "an order-8 point");
+  for (const k of [owner.pub, referee.pub, keypair().pub]) {
+    assert.equal(weakKeyReason(k), null);
+    const mixed = encode(edAdd(pointOf(k), t8));
+    assert.equal(weakKeyReason(mixed), "a point outside the prime-order subgroup");
+    assert.throws(() => pinnedPolicy({ approval_keys: [owner.pub, mixed] }), /approval_keys holds .*outside the prime-order subgroup/);
+    assert.throws(() => pinnedPolicy({ receipt_keys: [referee.pub, mixed] }), /receipt_keys holds .*outside the prime-order subgroup/);
+  }
+});

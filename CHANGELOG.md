@@ -7,6 +7,9 @@
   or not on the curve. With such a key on the list, anyone could make an approval or receipt that verifies (R the
   identity, S zero), and nobody holds its private key. This matters before a second approver's key is added. Tests
   derive all eight small-order points by arithmetic and check each is refused in both lists.
+- **Keys outside the prime-order subgroup refused too.** A real key with a small-order point added gives outsiders
+  nothing, since only its holder can sign, but its signatures verify under some libraries' rules and not others'. The
+  loader now checks that the group order times the key is the identity, and refuses the key otherwise.
 - **The gate can hold a step's key** (`run_step`, with `steps` in the policy). The owner lists a step (an owner-only
   action, a program, its arguments, a key file no session can read); `run_step {step, target, file?}` spends a fitting
   approval exactly as `check_action` does, then runs the program itself with the key in one environment variable and
