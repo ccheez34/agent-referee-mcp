@@ -8,6 +8,55 @@ const KEY = /^[A-Za-z0-9+/]{43}=$/; // a base64 Ed25519 public key (32 bytes)
 // Canonical spelling only: the same 32 bytes have several base64 spellings, so keys are compared as decoded bytes too.
 const canonicalKey = (k) => KEY.test(k) && Buffer.from(k, "base64").length === 32 && Buffer.from(k, "base64").toString("base64") === k;
 const SUBJECT_OF = { L0: "sha256", L1: "commit", L2: "sha256" };
+
+// 0.8.4 (6.0's WK1): a key on the policy must be a point of the prime-order group, in its one canonical encoding.
+// A small-order point (one of the 8 whose 8th multiple is the identity) lets anyone make a signature that verifies
+// (R the identity, S zero), and nobody holds its private key; a non-canonical or off-curve encoding is refused too.
+// Plain BigInt Edwards arithmetic (curve25519, a = -1), kept in this one file so the loader stays self-contained.
+const ED_P = 2n ** 255n - 19n;
+const edMod = (a) => ((a % ED_P) + ED_P) % ED_P;
+const edPow = (b, e) => {
+  let r = 1n;
+  b = edMod(b);
+  while (e > 0n) {
+    if (e & 1n) r = (r * b) % ED_P;
+    b = (b * b) % ED_P;
+    e >>= 1n;
+  }
+  return r;
+};
+const edInv = (a) => edPow(a, ED_P - 2n);
+const ED_D = edMod(-121665n * edInv(121666n));
+const ED_SQRT_M1 = edPow(2n, (ED_P - 1n) / 4n);
+/** Decodes a 32-byte encoding: { point } or { problem }. */
+export function edDecode(bytes) {
+  if (bytes.length !== 32) return { problem: "not 32 bytes" };
+  const sign = bytes[31] >> 7;
+  let y = 0n;
+  for (let i = 31; i >= 0; i--) y = (y << 8n) | BigInt(i === 31 ? bytes[i] & 0x7f : bytes[i]);
+  if (y >= ED_P) return { problem: "a non-canonical encoding" };
+  const y2 = (y * y) % ED_P;
+  const x2 = edMod((y2 - 1n) * edInv(ED_D * y2 + 1n));
+  let x = edPow(x2, (ED_P + 3n) / 8n);
+  if (edMod(x * x - x2) !== 0n) x = (x * ED_SQRT_M1) % ED_P;
+  if (edMod(x * x - x2) !== 0n) return { problem: "not a point on the curve" };
+  if (x === 0n && sign === 1) return { problem: "a non-canonical encoding" };
+  if (Number(x & 1n) !== sign) x = ED_P - x;
+  return { point: [x, y] };
+}
+/** Adds two points (the unified twisted Edwards formula; complete for this curve). */
+export function edAdd([x1, y1], [x2, y2]) {
+  const t = (ED_D * x1 * x2 % ED_P) * y1 * y2 % ED_P;
+  return [edMod((x1 * y2 + y1 * x2) * edInv(1n + t)), edMod((y1 * y2 + x1 * x2) * edInv(1n - t))];
+}
+/** Why a base64 public key can't be trusted, or null. */
+export function weakKeyReason(k) {
+  const d = edDecode(Buffer.from(String(k), "base64"));
+  if (d.problem) return d.problem;
+  let q = d.point;
+  for (let i = 0; i < 3; i++) q = edAdd(q, q);
+  return q[0] === 0n && q[1] === 1n ? "a small-order point" : null;
+}
 const NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const MEMBER = /^[A-Za-z0-9._-]{1,40}$/;
@@ -64,6 +113,10 @@ export function loadPolicy(text, pinnedSha256) {
   }
   for (const field of ["approval_keys", "receipt_keys"]) {
     if (!Array.isArray(p[field]) || !p[field].length || !p[field].every(canonicalKey)) problems.push(`${field} must be a non-empty list of base64 Ed25519 public keys, each in its canonical spelling.`);
+    else for (const k of p[field]) {
+      const why = weakKeyReason(k);
+      if (why) problems.push(`${field} holds ${k.slice(0, 8)}…, which is ${why}: anyone could make a signature it accepts, so it is refused.`);
+    }
   }
   const bytes = (k) => Buffer.from(String(k), "base64").toString("hex");
   if (Array.isArray(p.approval_keys) && Array.isArray(p.receipt_keys) && p.approval_keys.some((k) => p.receipt_keys.map(bytes).includes(bytes(k))))

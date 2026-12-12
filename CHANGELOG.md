@@ -2,6 +2,11 @@
 
 ## 0.8.4 (not yet released)
 
+- **Weak keys refused (a gap from before 0.8.4, found by the team's attack).** The policy loader now refuses any
+  key in `approval_keys` or `receipt_keys` that is one of Ed25519's eight small-order points, a non-canonical encoding
+  or not on the curve. With such a key on the list, anyone could make an approval or receipt that verifies (R the
+  identity, S zero), and nobody holds its private key. This matters before a second approver's key is added. Tests
+  derive all eight small-order points by arithmetic and check each is refused in both lists.
 - **The gate can hold a step's key** (`run_step`, with `steps` in the policy). The owner lists a step (an owner-only
   action, a program, its arguments, a key file no session can read); `run_step {step, target, file?}` spends a fitting
   approval exactly as `check_action` does, then runs the program itself with the key in one environment variable and
