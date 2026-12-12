@@ -10,6 +10,8 @@
 - **Keys outside the prime-order subgroup refused too.** A real key with a small-order point added gives outsiders
   nothing, since only its holder can sign, but its signatures verify under some libraries' rules and not others'. The
   loader now checks that the group order times the key is the identity, and refuses the key otherwise.
+- **Two process-cleanup tests get more room** (60 to 180 seconds): on GitHub's Windows runners they sometimes needed
+  more than a minute to start and end their processes, and failed on time alone.
 - **The gate can hold a step's key** (`run_step`, with `steps` in the policy). The owner lists a step (an owner-only
   action, a program, its arguments, a key file no session can read); `run_step {step, target, file?}` spends a fitting
   approval exactly as `check_action` does, then runs the program itself with the key in one environment variable and

@@ -284,13 +284,13 @@ await new Promise((r) => setTimeout(r, ${parentSleepsMs}));
   return { r, leaked: existsSync(leak) ? await readFile(leak, "utf8") : null };
 }
 
-test("a detached child the step leaves behind doesn't outlive it with the key (6.0's RS2)", { timeout: 60_000 }, async () => {
+test("a detached child the step leaves behind doesn't outlive it with the key (6.0's RS2)", { timeout: 180_000 }, async () => {
   const { r, leaked } = await leftBehind({ timeout: 30, detachedAfterMs: 1500, parentSleepsMs: 200 });
   assert.equal(r.exit_code, 0, JSON.stringify(r));
   assert.equal(leaked, null, "the left-behind child wrote the key");
 });
 
-test("a step stopped at its time limit takes its children with it (6.0's RS2)", { timeout: 60_000 }, async () => {
+test("a step stopped at its time limit takes its children with it (6.0's RS2)", { timeout: 180_000 }, async () => {
   const { r, leaked } = await leftBehind({ timeout: 1, detachedAfterMs: 3000, parentSleepsMs: 10_000 });
   assert.equal(r.timed_out, true, JSON.stringify(r));
   assert.equal(leaked, null, "a child of the stopped step wrote the key");
