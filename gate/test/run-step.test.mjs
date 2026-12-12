@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, policyObject, NOW, iso } from "./helpers.mjs";
+import { gate, approval, policyObject, NOW, iso, owner } from "./helpers.mjs";
 
 const KEY = "npm_TESTKEY_" + "x".repeat(24);
 process.env.GATE_TEST_SETTING = "a setting of the gate's own"; // must not reach the step's program
@@ -93,6 +93,11 @@ test("a fitting approval runs the step once with the key; the output hides it; a
   const log = (await g.call("decision_log", {})).lines.join("\n");
   assert.ok(!log.includes(KEY), "the key never in the decision log");
   assert.match(log, /"tool":"run_step"/);
+  // 0.8.4: the run's allowed line names the key that verified the approval (computed here on its own).
+  const fp = createHash("sha256").update(Buffer.from(owner.pub, "base64")).digest("hex").slice(0, 12);
+  const runLine = (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l)).find((l) => l.tool === "run_step" && l.ran === true);
+  assert.equal(runLine?.approval_key, fp);
+  assert.equal(r.approval_key, fp);
 });
 
 test("an approval for another target, or for other bytes, runs nothing", async () => {

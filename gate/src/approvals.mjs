@@ -3,6 +3,10 @@
 // member), the exact action and target with its hash, the policy version, an expiry and a one-time nonce, and it is
 // used once. A revocation is another owner-signed record naming the nonce.
 import { canonicalJson, verifySignature } from "agent-referee-client";
+import { createHash } from "node:crypto";
+
+/** A policy key's fingerprint for the decision log: the first 12 hex of the sha256 of its raw bytes (not secret). */
+export const keyFingerprint = (k) => createHash("sha256").update(Buffer.from(String(k), "base64")).digest("hex").slice(0, 12);
 
 export const APPROVAL_FORMAT = "agent-referee-owner-approval-v2";
 const OLD_FORMAT = "agent-referee-owner-approval-v1";
@@ -72,12 +76,21 @@ export async function sortRecords(records, approvalKeys) {
       rejected.push({ nonce: p?.nonce ?? null, why: problem });
       continue;
     }
-    if (!(await verifySignature(r, approvalKeys))) {
+    // 0.8.4: find which of the policy's keys verifies the record, so an allowed decision can name it (RECOVERY's
+    // second-approver test and its section 5). Each key is tried alone; only the policy's keys count, as before.
+    let signer = null;
+    for (const k of approvalKeys) {
+      if (await verifySignature(r, [k])) {
+        signer = k;
+        break;
+      }
+    }
+    if (!signer) {
       rejected.push({ nonce: p.nonce, why: "not signed by the owner's approval key" });
       continue;
     }
     if (p.type === "revocation") revoked.add(p.nonce);
-    else approvals.push({ ...p, max_uses: p.max_uses ?? 1, canonical: canonicalJson(p) });
+    else approvals.push({ ...p, max_uses: p.max_uses ?? 1, canonical: canonicalJson(p), key_fp: keyFingerprint(signer) });
   }
   return { approvals, revoked, rejected };
 }
