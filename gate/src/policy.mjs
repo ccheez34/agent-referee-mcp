@@ -49,13 +49,31 @@ export function edAdd([x1, y1], [x2, y2]) {
   const t = (ED_D * x1 * x2 % ED_P) * y1 * y2 % ED_P;
   return [edMod((x1 * y2 + y1 * x2) * edInv(1n + t)), edMod((y1 * y2 + x1 * x2) * edInv(1n - t))];
 }
+// 0.8.4 (6.0's WK2): a real key with a small-order point added is outside the prime-order subgroup. Only its holder can
+// sign, but its signatures verify under some libraries' rules and not others', so it is refused too: [L]A must be the
+// identity. Extended coordinates (X, Y, Z, T), so the multiplication needs no inversion per step.
+const ED_L = 2n ** 252n + 27742317777372353535851937790883648493n;
+function edAddX([x1, y1, z1, t1], [x2, y2, z2, t2]) {
+  const a = edMod((y1 - x1) * (y2 - x2)), b = edMod((y1 + x1) * (y2 + x2));
+  const c = edMod(2n * ((t1 * t2) % ED_P) * ED_D), d = edMod(2n * z1 * z2);
+  const e = b - a, f = d - c, g = d + c, h = b + a;
+  return [edMod(e * f), edMod(g * h), edMod(f * g), edMod(e * h)];
+}
+function edMulX(n, p) {
+  let q = [0n, 1n, 1n, 0n];
+  for (; n > 0n; n >>= 1n, p = edAddX(p, p)) if (n & 1n) q = edAddX(q, p);
+  return q;
+}
 /** Why a base64 public key can't be trusted, or null. */
 export function weakKeyReason(k) {
   const d = edDecode(Buffer.from(String(k), "base64"));
   if (d.problem) return d.problem;
   let q = d.point;
   for (let i = 0; i < 3; i++) q = edAdd(q, q);
-  return q[0] === 0n && q[1] === 1n ? "a small-order point" : null;
+  if (q[0] === 0n && q[1] === 1n) return "a small-order point";
+  const [x, y] = d.point;
+  const r = edMulX(ED_L, [x, y, 1n, (x * y) % ED_P]);
+  return r[0] === 0n && r[1] === r[2] ? null : "a point outside the prime-order subgroup";
 }
 const NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -115,7 +133,8 @@ export function loadPolicy(text, pinnedSha256) {
     if (!Array.isArray(p[field]) || !p[field].length || !p[field].every(canonicalKey)) problems.push(`${field} must be a non-empty list of base64 Ed25519 public keys, each in its canonical spelling.`);
     else for (const k of p[field]) {
       const why = weakKeyReason(k);
-      if (why) problems.push(`${field} holds ${k.slice(0, 8)}…, which is ${why}: anyone could make a signature it accepts, so it is refused.`);
+      if (why === "a point outside the prime-order subgroup") problems.push(`${field} holds ${k.slice(0, 8)}…, which is ${why}: its signatures verify under some rules and not others, so it is refused.`);
+      else if (why) problems.push(`${field} holds ${k.slice(0, 8)}…, which is ${why}: anyone could make a signature it accepts, so it is refused.`);
     }
   }
   const bytes = (k) => Buffer.from(String(k), "base64").toString("hex");
