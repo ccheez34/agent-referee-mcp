@@ -3,7 +3,7 @@
 // points Q), not copied from a list, and L itself is checked against real keys.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, webcrypto } from "node:crypto";
 import { verifySignature, canonicalJson } from "agent-referee-client";
 import { edDecode, edAdd, weakKeyReason } from "../src/policy.mjs";
 import { pinnedPolicy, owner, referee, keypair, approval } from "./helpers.mjs";
@@ -54,9 +54,15 @@ test("WK1: all 8 small-order points are found, each with 8P the identity, and ea
 test("WK1: why it matters: with the identity on the list, a made-up signature (R identity, S zero) verifies", async () => {
   const idKey = encode(ID);
   const rec = approval();
-  const forged = { payload: rec.payload, signature: Buffer.concat([Buffer.from(idKey, "base64"), Buffer.alloc(32)]).toString("base64"), algorithm: "Ed25519", public_key: idKey };
-  assert.ok(canonicalJson(forged.payload).length > 0);
-  assert.equal(await verifySignature(forged, [idKey]), true, "the forgery 6.0 found");
+  const sig = Buffer.concat([Buffer.from(idKey, "base64"), Buffer.alloc(32)]);
+  const data = new TextEncoder().encode(canonicalJson(rec.payload));
+  // The platform's own Ed25519 check (WebCrypto) takes the made-up signature: the forgery 6.0 found.
+  const key = await webcrypto.subtle.importKey("raw", Buffer.from(idKey, "base64"), { name: "Ed25519" }, false, ["verify"]);
+  assert.equal(await webcrypto.subtle.verify({ name: "Ed25519" }, key, sig, data), true, "the forgery 6.0 found");
+  // The client takes it in 0.13.0 and refuses it from 0.13.1 (which exports weakKeyReason), so this passes with either.
+  const client = await import("agent-referee-client");
+  const forged = { payload: rec.payload, signature: sig.toString("base64"), algorithm: "Ed25519", public_key: idKey };
+  assert.equal(await verifySignature(forged, [idKey]), typeof client.weakKeyReason !== "function");
   assert.throws(() => pinnedPolicy({ approval_keys: [idKey] }), /small-order point/);
 });
 
