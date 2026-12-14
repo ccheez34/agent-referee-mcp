@@ -27,7 +27,7 @@
     "test:gate": "node --test gate/test/gate.test.mjs gate/test/decision-log.test.mjs gate/test/run-step.test.mjs gate/test/keys.test.mjs"
   },
   "dependencies": {
-    "agent-referee-client": "^0.13.0",
+    "agent-referee-client": "^0.13.1",
     "undici": "^6.29.2"
   },
   "devDependencies": {

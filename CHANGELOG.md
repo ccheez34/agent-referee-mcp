@@ -2,6 +2,8 @@
 
 ## 0.8.4 (not yet released)
 
+- **Needs agent-referee-client 0.13.1 or later.** That client release refuses weak keys in `verifySignature` itself,
+  which the gate uses to check approvals and receipts, so a fresh install also gets the client-side check.
 - **Weak keys refused (a gap from before 0.8.4, found by the team's attack).** The policy loader now refuses any
   key in `approval_keys` or `receipt_keys` that is one of Ed25519's eight small-order points, a non-canonical encoding
   or not on the curve. With such a key on the list, anyone could make an approval or receipt that verifies (R the
