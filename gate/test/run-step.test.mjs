@@ -163,6 +163,50 @@ test("an unreadable key runs nothing and says so", async () => {
   assert.ok(!existsSync(s.marker));
 });
 
+// 6.0's SL-1: another holder keeps the decision log's lock (alive, refreshing) for the whole call.
+async function holdLog(g) {
+  let release;
+  const holding = new Promise((r) => (release = r));
+  let held;
+  const heldNow = new Promise((r) => (held = r));
+  const holder = g.state.withMutex("decisions", async () => {
+    held();
+    await holding;
+  });
+  await heldNow;
+  return async () => {
+    release();
+    await holder;
+  };
+}
+
+test("a run whose decision-log line can't be written says so, and the approval's use stays spent (6.0's SL-1)", async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
+  const letGo = await holdLog(g);
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  await letGo();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  assert.equal(r.log_problem, "EGATEBUSY");
+  assert.match(r.summary, /Its line in the decision log couldn't be written \(EGATEBUSY\): tell the owner\./);
+  const again = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  assert.equal(again.ran, false);
+  assert.match(again.summary, /used up/);
+});
+
+test("an unreadable key whose decision-log line can't be written says both (6.0's SL-1)", async () => {
+  const s = await setup({ stepOver: { key_file: "/no/such/key" } });
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
+  const letGo = await holdLog(g);
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  await letGo();
+  assert.equal(r.ran, false);
+  assert.match(r.summary, /key file/);
+  assert.equal(r.log_problem, "EGATEBUSY");
+  assert.match(r.summary, /Its line in the decision log couldn't be written \(EGATEBUSY\): tell the owner\./);
+  assert.ok(!existsSync(s.marker));
+});
+
 test("the gate's copies are cleaned up after each run", async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
