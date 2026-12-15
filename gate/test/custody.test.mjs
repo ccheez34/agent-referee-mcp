@@ -57,7 +57,7 @@ test("the gate won't start with its state or a step's key file in a team folder"
   await assert.rejects(loadGateConfig({ ...withKey, GATE_STATE_DIR: join(safe, "state2") }), /key file of step "npm_publish" is inside a team folder/);
 });
 
-test("a link or junction outside the team folder that leads into it is refused, as is one that leads under Downloads (6.0's CU-1)", async () => {
+test("a link or junction outside the team folder that leads into it is refused, as is one that leads under Downloads", async () => {
   const { symlink } = await import("node:fs/promises");
   const team = await teamFolder();
   await mkdir(join(team, "gate"));
@@ -80,4 +80,30 @@ test("a path whose real place can't be read (a link loop) is refused, never pass
   await symlink(join(root, "b"), join(root, "a"));
   await symlink(join(root, "a"), join(root, "b"));
   assert.match(await custodyProblem(join(root, "a", "state"), "GATE_STATE_DIR"), /can't be checked/);
+});
+
+test("a key file is judged by its own real place: a key file that is a link into a team folder, or has a second name, is refused", async () => {
+  const { symlink, link } = await import("node:fs/promises");
+  const team = await teamFolder();
+  await mkdir(join(team, "keys"));
+  const inTeam = join(team, "keys", "npm.token");
+  await writeFile(inTeam, "made-up\n");
+  const outside = await mkdtemp(join(tmpdir(), "custody-keys-"));
+  let linked = false;
+  try {
+    await symlink(inTeam, join(outside, "npm.token"), "file");
+    linked = true;
+  } catch {}
+  if (linked) assert.match(await custodyProblem(join(outside, "npm.token"), "The key file", { file: true }), /inside a team folder/);
+  const plain = join(outside, "plain.token");
+  await writeFile(plain, "made-up\n");
+  assert.equal(await custodyProblem(plain, "The key file", { file: true }), null);
+  await link(plain, join(outside, "second-name.token"));
+  assert.match(await custodyProblem(plain, "The key file", { file: true }), /second name/);
+});
+
+test("a path with a '..' part is refused outright, written as either separator", async () => {
+  const root = await mkdtemp(join(tmpdir(), "custody-dots-"));
+  for (const p of [join(root, "a") + "/../state", join(root, "a") + "\\..\\state"]) assert.match(await custodyProblem(p, "GATE_STATE_DIR"), /a "\.\." part/, p);
+  assert.equal(await custodyProblem(join(root, "a..b", "state"), "GATE_STATE_DIR"), null, "two dots inside a name are fine");
 });
