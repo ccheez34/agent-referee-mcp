@@ -52,10 +52,19 @@ export function compareBatch(a, b) {
   return d < 0 ? -1 : d > 0 ? 1 : 0;
 }
 
-export function createGateTools({ policy, state, member, approvalsSource, now = () => Date.now(), fetchImpl = fetch, mutexTimeoutMs = 5000 }) {
+export function createGateTools({ policy, state, member, approvalsSource, now = () => Date.now(), fetchImpl = fetch, mutexTimeoutMs = 5000, logWaitMs = 35_000 }) {
   if (!member || !/^[A-Za-z0-9._-]{1,40}$/.test(member)) throw new Error("GATE_MEMBER must name this session's member (letters, digits, . _ -), set by the owner.");
   if (!policy.members.includes(member)) throw new Error(`GATE_MEMBER "${member}" isn't on the policy's members list, so this gate won't start.`);
   const skewMs = policy.clock_skew_seconds * 1000;
+  // An allowed step's line in the decision log, written after its approval's use is spent: it waits longer for the
+  // log's lock (a crashed writer's lock is broken after 30 s), and when the line still can't be written the answer
+  // says so instead of staying silent (6.0's SL-1). null when the line is written.
+  const logSpent = (entry) =>
+    state.log(entry, { timeoutMs: logWaitMs }).then(
+      () => null,
+      (e) => String(e?.code || e?.message || e || "").slice(0, 80) || "an error with no message",
+    );
+  const logLine = (problem) => (problem ? ` Its line in the decision log couldn't be written (${problem}): tell the owner.` : "");
   const maxLifeMs = policy.approval_max_hours * 3_600_000;
   const check = (args, schema) => {
     const problems = validate(args ?? {}, schema);
@@ -88,8 +97,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     if (req.action !== "rule_change" || typeof req.target !== "string" || !req.target.startsWith(BATCH_PREFIX)) return decideNow(req, opts);
     const lockName = `batchlock-${sha256(member).slice(0, 12)}`;
     try {
-      // A holder's lock is judged stale only after five minutes: a decision that waits on a slow approvals page keeps
-      // it, and a crashed holder blocks batches for five minutes at most.
+      // A holder keeps its lock while it works (the lock refreshes its file), so a decision that waits on a slow
+      // approvals page keeps it; a crashed holder blocks batches for five minutes, or fifty if another program has
+      // taken its process id (ten stale times; 6.0's N5).
       return await state.withMutex(lockName, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs, staleMs: 300_000 });
     } catch (e) {
       // Only this lock's own busy answer (its code and its name, not its words) is a plain "nothing spent" refusal; any
@@ -224,7 +234,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
               recordProblem = String(e?.code || e?.message || e || "").slice(0, 80) || "an error with no message";
             }
           }
-          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: active?.version ?? null }), batch_activated: isMine } : {}) }).catch(() => {});
+          const logProblem = await logSpent({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: active?.version ?? null }), batch_activated: isMine } : {}) });
           const batchLine =
             batch === null
               ? "Do the step now."
@@ -235,7 +245,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
                     ? `Rules batch ${batch} was already active for ${member}, with these bytes; nothing changed.`
                     : `Rules batch ${batch} is now active for ${member}.`
                   : `The approval's use is spent, but rules batch ${batch} is not the active one for ${member}${active ? `: batch ${active.version} (${active.sha256.slice(0, 12)}) is` : ""}. Tell the owner.`;
-          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: shownBatch(active) }), batch_activated: isMine } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}` };
+          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: shownBatch(active) }), batch_activated: isMine } : {}), ...(logProblem ? { log_problem: logProblem } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}${logLine(logProblem)}` };
         }
       }
       reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
@@ -390,8 +400,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     }
     if (!key) {
       await cleanup();
-      await state.log({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce, approval_key: d.approval_key }).catch(() => {});
-      return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, summary: "Not run: the step's key file can't be read or is empty. The approval's use is spent; tell the owner." };
+      const logProblem = await logSpent({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce, approval_key: d.approval_key });
+      return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, ...(logProblem ? { log_problem: logProblem } : {}), summary: `Not run: the step's key file can't be read or is empty. The approval's use is spent; tell the owner.${logLine(logProblem)}` };
     }
     const fill = (a) => a.replaceAll("{file}", copy ?? "").replaceAll("{sha256}", fileSha ?? "").replaceAll("{sha12}", (fileSha ?? "").slice(0, 12)).replaceAll("{target}", args.target);
     const env = {};
@@ -417,7 +427,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
     await mkdir(dirname(outFile), { recursive: true }).catch(() => {});
     await writeFile(outFile, shown, { flag: "wx" }).catch(() => {});
-    await state.log({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: true, approval_nonce: d.approval_nonce, approval_key: d.approval_key, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started });
+    const logProblem = await logSpent({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: true, approval_nonce: d.approval_nonce, approval_key: d.approval_key, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started });
     return {
       ...base,
       allowed: true,
@@ -429,7 +439,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       ...(result.timed_out ? { timed_out: true } : {}),
       ...(result.error ? { error: hide(result.error).slice(0, 300) } : {}),
       ...(s.show_output ? { output: shown.slice(-8000) } : { output_bytes: Buffer.byteLength(shown), output_kept: "in the gate's own folder (run-output), for the owner" }),
-      summary: `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. The key stayed with the gate.`,
+      ...(logProblem ? { log_problem: logProblem } : {}),
+      summary: `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. The key stayed with the gate.${logLine(logProblem)}`,
     };
   }
 

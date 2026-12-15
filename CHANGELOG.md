@@ -13,6 +13,14 @@
   moment the old lock could be taken twice (a release between its check and its remove, two callers breaking one
   crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's code with two callers inside at
   once.
+- **An allowed step's decision-log line is never dropped in silence.** Once an approval's use is spent (an allowed
+  `check_action`, or `run_step` whether or not the program ran), its line waits up to 35 s for the log's lock (a crashed
+  writer's lock is broken after 30 s); if the line still can't be written, the answer says so (`log_problem`, and a
+  sentence telling you to tell the owner) instead of staying quiet. Refusals go on without their line, as before.
+- **A planted lock file can't wedge a lock or make callers spin:** generation numbers of 12 to 15 digits are read, so
+  one past 999999999999 still counts; the last possible number ends the lock with a plain error
+  (`EGATELOCKSPENT`) instead of a wait; after a lost create a caller pauses before it looks again; and a link or a
+  folder where a holder's file goes counts as stale by its own time, never its target's.
 - **Install it on every gate entry at once** (a full restart of the app does that): a 0.8.4 gate keeps its lock in
   `mutex-<name>`, which this version neither uses nor waits on, so the two versions wouldn't keep each other out. A
   leftover `mutex-<name>` file can be removed by the owner, or left.

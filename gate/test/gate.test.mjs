@@ -142,6 +142,27 @@ test("an allowed dry run is logged (0.8.3), and spends nothing", async () => {
   assert.equal((await g.call("check_action", DEPLOY)).allowed, true);
 });
 
+test("an allowed step whose decision-log line can't be written says so, and its use stays spent (6.0's SL-1)", async () => {
+  const g = await gate({ records: [approval()], logWaitMs: 150 });
+  // Another holder keeps the decision log's lock (alive, refreshing) for the whole call.
+  let release;
+  const holding = new Promise((r) => (release = r));
+  let held;
+  const heldNow = new Promise((r) => (held = r));
+  const holder = g.state.withMutex("decisions", async () => {
+    held();
+    await holding;
+  });
+  await heldNow;
+  const r = await g.call("check_action", DEPLOY);
+  release();
+  await holder;
+  assert.equal(r.allowed, true);
+  assert.equal(r.log_problem, "EGATEBUSY");
+  assert.match(r.summary, /Its line in the decision log couldn't be written \(EGATEBUSY\): tell the owner\./);
+  assert.equal((await g.call("check_action", DEPLOY)).allowed, false, "the approval's one use was spent");
+});
+
 test("a dry run spends nothing", async () => {
   const g = await gate({ records: [approval()] });
   assert.equal((await g.call("check_action", { ...DEPLOY, dry_run: true })).allowed, true);

@@ -4,7 +4,7 @@
 // a caller at that moment; each of them fails on the old code.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, utimes } from "node:fs/promises";
+import { mkdtemp, readdir, utimes, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -272,4 +272,49 @@ test("a newest generation whose file is gone (cleaned up meanwhile, or removed b
   assert.equal(await c.withMutex("x", async () => "ran", { timeoutMs: 300 }), "ran");
   // It marked generation 3 broken and took 4; 4's clean-up then removed 3's mark.
   assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000004", "lk-x-000000000004-done"]);
+});
+
+test("a planted generation 999999999999 doesn't stick the lock: the next one is read with 13 digits (6.0's SL-2)", async () => {
+  const dir = await folder();
+  const s = new GateState(dir);
+  assert.equal(await s.createOnce("lk-x-999999999999-done", { token: "planted", at: Date.now() }), true);
+  const started = Date.now();
+  assert.equal(await s.withMutex("x", async () => "ran", { timeoutMs: 1000 }), "ran");
+  assert.ok(Date.now() - started < 900, `took ${Date.now() - started} ms`);
+  assert.ok((await readdir(dir)).includes("lk-x-1000000000000-done"));
+});
+
+test("the last generation number ends the lock with a plain error, at once (6.0's SL-2)", async () => {
+  const dir = await folder();
+  const s = new GateState(dir);
+  assert.equal(await s.createOnce("lk-x-999999999999999-done", { token: "planted", at: Date.now() }), true);
+  const started = Date.now();
+  await assert.rejects(s.withMutex("x", async () => "ran", { timeoutMs: 2000 }), (e) => e.code === "EGATELOCKSPENT" && e.lock === "x" && /no generation number left/.test(e.message));
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
+});
+
+test("a link where a holder's file goes is judged by the link's own time, never its target's (6.0's N2)", { skip: process.platform === "win32" ? "links need a privilege on Windows" : false }, async () => {
+  const dir = await folder();
+  const s = new GateState(dir);
+  // The target is a live-looking record (this process, fresh), outside the state folder.
+  const target = join(await folder(), "fresh.json");
+  await writeFile(target, JSON.stringify({ token: "live", pid: process.pid, at: Date.now() }));
+  await symlink(target, join(dir, "lk-x-000000000001"));
+  const started = Date.now();
+  assert.equal(await s.withMutex("x", async () => "ran", { timeoutMs: 1000 }), "ran");
+  assert.ok(Date.now() - started < 900, `took ${Date.now() - started} ms`);
+});
+
+test("a caller that keeps losing its create pauses between looks instead of spinning (6.0's SL-2)", async () => {
+  const dir = await folder();
+  const s = new GateState(dir);
+  let looks = 0;
+  const files = s.lockFiles.bind(s);
+  s.lockFiles = async (base) => {
+    looks += 1;
+    return files(base);
+  };
+  s.createOnce = async () => false; // every create lost, as if another caller always got there first
+  await assert.rejects(s.withMutex("x", async () => "ran", { timeoutMs: 300 }), (e) => e.code === "EGATEBUSY");
+  assert.ok(looks < 60, `${looks} looks at the folder in 300 ms`);
 });

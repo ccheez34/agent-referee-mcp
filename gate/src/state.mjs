@@ -2,7 +2,7 @@
 // Every record that must happen once is a file linked into place from a temporary file (the link fails if the name
 // exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds (DESIGN §3B, §3D):
 // a session that can delete files here can undo its own used-nonce records.
-import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, open, utimes } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, lstat, open, utimes } from "node:fs/promises";
 import { constants as FS } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
@@ -10,7 +10,10 @@ import { randomBytes, createHash } from "node:crypto";
 const SAFE = /^[A-Za-z0-9._-]{1,200}$/;
 /** A lock generation's number in its file name: 12 digits, so names sort and never run short. */
 const genName = (g) => String(g).padStart(12, "0");
-const GEN_PART = /^(\d{12})(-done|-broken)?$/;
+// 12 to 15 digits: a generation past 999999999999 (only a planted file gets there) is still read, and the last one,
+// GEN_LAST, ends the lock with a plain error instead of a wait (6.0's SL-2).
+const GEN_PART = /^(\d{12,15})(-done|-broken)?$/;
+const GEN_LAST = 999_999_999_999_999;
 /** A lock's file for one generation (`lk-<name>-<12 digits>`), as withMutex names it. */
 export const lockFileName = (name, gen = 1) => `lk-${name}-${genName(gen)}`;
 /** Whether a process with this id is running on this computer (one owned by another user counts as running). */
@@ -206,6 +209,7 @@ export class GateState {
       if (!first && Date.now() - started > timeoutMs) throw Object.assign(new Error(`The gate's ${name} record is busy; try again.`), { code: "EGATEBUSY", lock: name });
       const top = await this.lockTop(base);
       if (top.free) {
+        if (top.gen >= GEN_LAST) throw Object.assign(new Error(`The gate's ${name} lock has no generation number left (a file named ${base}${genName(top.gen)} sits in the gate's state folder): the owner can remove that lock's ${base} files while no gate runs.`), { code: "EGATELOCKSPENT", lock: name });
         const next = top.gen + 1;
         if (await this.createOnce(base + genName(next), { token, pid: process.pid, at: Date.now() })) {
           if ((await this.lockTop(base)).gen === next) {
@@ -215,13 +219,16 @@ export class GateState {
           // A number reused after the clean-up, below a newer generation: never this caller's lock.
           await this.createOnce(`${base}${genName(next)}-done`, { token, at: Date.now(), stepped_back: true }).catch(() => {});
         }
-        continue; // another caller took it, or it stepped back: look again
+        await new Promise((r) => setTimeout(r, 25)); // another caller took it, or it stepped back: a pause, then look again
+        continue;
       }
       // The newest generation is held. Its file can be missing only if a newer generation's clean-up removed it (then
-      // marking it broken changes nothing) or if it was removed by hand: either way it holds nothing, so it counts as
-      // stale. Any other error reading it counts as fresh, so the caller waits.
+      // marking it broken changes nothing) or if someone with write access to the gate's state folder (the owner)
+      // removed it: then it counts as stale, and if its holder is still at work a second caller gets in (6.0's N1).
+      // Anything there but a plain file (a link, a folder) was never written by withMutex: stale too, its own time
+      // read by lstat, never a target's (6.0's N2). Any other error reading it counts as fresh, so the caller waits.
       const held = base + genName(top.gen);
-      const age = await stat(this.path(held)).then((st) => Date.now() - st.mtimeMs, (e) => (e?.code === "ENOENT" ? Infinity : 0));
+      const age = await lstat(this.path(held)).then((st) => (st.isFile() ? Date.now() - st.mtimeMs : Infinity), (e) => (e?.code === "ENOENT" ? Infinity : 0));
       if (age > staleMs) {
         const rec = Number.isFinite(age) ? await this.read(held).catch(() => null) : null;
         if (age > staleMs * 10 || !processAlive(rec?.pid)) {
@@ -332,9 +339,11 @@ export class GateState {
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.
-   * If the mutex can't be had (5 s), log() throws and the caller's decision fails with it (fail closed).
+   * If the mutex can't be had (5 s, or the caller's own timeoutMs), log() throws. A refusal's caller goes on
+   * without its line (nothing was allowed); a caller whose approval's use is already spent waits longer and says in
+   * its answer when the line couldn't be written (6.0's SL-1).
    */
-  async log(entry) {
+  async log(entry, { timeoutMs } = {}) {
     await this.withMutex("decisions", async () => {
       let ends = await this.ends("decisions.jsonl");
       if (ends) {
@@ -367,7 +376,7 @@ export class GateState {
       if (!ends) await this.recordStart(at, "start");
       const line = JSON.stringify({ at, ...entry, prev: ends ? sha256(ends.last) : GENESIS });
       await appendRegular(this.path("decisions.jsonl"), line + "\n");
-    });
+    }, timeoutMs ? { timeoutMs } : undefined);
   }
 
   /** A chain-start record: genesis-<time>-<random>, never replacing another (createOnce links, it never overwrites). */
