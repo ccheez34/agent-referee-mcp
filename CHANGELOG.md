@@ -61,6 +61,15 @@
 - **Docs:** a step's program should be one the owner trusts, since a process that hides from the gate can outlive a
   run on Linux and macOS.
 
+- **New tool `advice`** (team allowance only): three advisors read the task and your output and each give up to five
+  concrete suggestions (a title, where, an exact quote from the output, why, the suggestion, how to check it, must_fix
+  or consider, and their confidence), through the service's advice tier (`POST /team/advice-3`). Advice scores
+  nothing and is no verdict; criteria and a pre-judge brief can't be sent. The answer shown is the advice inside the
+  signed receipt (format `agent-referee-advice-v1`), checked first: the pinned signature, type, format, tier, the
+  task's and output's SHA-256 and team funding. It runs as a job like `sealed_review` (past `wait_seconds`, a `job_id`
+  for `review_result`), waits as long as a review, and saves its receipt. `verify_receipt` now checks advice receipts
+  too.
+
 ## 0.8.3 (2026-12-08)
 
 From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).
