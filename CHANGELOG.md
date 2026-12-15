@@ -2,6 +2,30 @@
 
 ## 0.8.4 (not yet released)
 
+- **An authorization pass over the gate** (after a report on failures in MCP servers like this one, and the team's
+  attack plan). Every tool the gate offers now has an entry saying who it is for (owner-only, or this seat's own
+  bookkeeping): the gate won't start with a tool that has none, and a test fails if an entry names no tool. Every
+  policy action is owner-only or open, as before, now checked tool by tool in a test.
+- **A key written in pieces could show in a step's output (found by the new planted-key test).** The step's two output
+  streams were merged as they arrived and the key hidden in the merged text, so a key written to one stream in two
+  pieces, with the other stream's text arriving between them, was never whole and wasn't hidden. Each stream is now
+  hidden on its own, a piece of the key at either edge of a stream is hidden too, and stderr follows stdout under a
+  line of its own. A planted key is searched for in the answer, error text, the decision log and every file in the
+  gate's folder. This mattered only for a step with `show_output` on; by default the output stays in the gate's folder.
+- **On Windows the step's program now gets only the gate's own short list of environment variables.** It inherited the
+  launcher's environment, which Windows PowerShell adds its own variables to (PSModulePath and the like): no secrets,
+  but not the minimal set. The launcher now builds the program's environment from the names the gate chose; only the
+  names are written to its file, never the values. A test checks the program's whole environment on every system.
+- **The gate won't start with its state folder, or a step's key file, where sessions can reach them:** inside a
+  team folder (one holding a `messages` folder and `SEALED-FILES.txt`, at any depth above) or under a Downloads
+  folder. The message names no path. If your gate's folders sit in either place, move them to a folder of their own
+  before installing this version.
+- **File names Windows reads as something else are refused before the reader starts:** a `:` (a stream of a file, or
+  a drive's own folder), a trailing dot or space (Windows drops them, so two spellings reach one file), device names
+  such as CON, NUL, COM1 and LPT1 with or without an extension, and `< > " | ? *`. The first look at the folder folds
+  only A to Z, so it never calls two folders one when NTFS would call them two (a Kelvin sign, a full-width letter, a
+  decomposed accent); the reader's check of the file's true folder is still the wall behind it.
+
 - **Needs agent-referee-client 0.13.1 or later.** That client release refuses weak keys in `verifySignature` itself,
   which the gate uses to check approvals and receipts, so a fresh install also gets the client-side check.
 - **Weak keys refused (a gap from before 0.8.4, found by the team's attack).** The policy loader now refuses any

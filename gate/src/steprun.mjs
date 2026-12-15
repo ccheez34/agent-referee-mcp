@@ -2,10 +2,32 @@
 // reading another, and running the step so that nothing it starts outlives it holding the key.
 import { open, readdir, readFile, writeFile, readlink } from "node:fs/promises";
 import { constants } from "node:fs";
-import { basename, join, resolve, dirname } from "node:path";
+import { join, win32, posix } from "node:path";
 import { spawn } from "node:child_process";
 
 export class StepFileError extends Error {}
+
+// A file name the gate won't read for a step, whatever folder it names (0.8.4's authorization pass, after the Duet
+// report on MCP server failures: path checks fooled by another spelling of the same name). Windows reads some names as
+// something else: ":" opens a stream of a file or a path on a drive's own folder; it drops a trailing dot or space, so
+// two spellings reach one file; and CON, NUL, COM1 and the like are devices in any folder, with or without an
+// extension (and with a superscript digit, as COM followed by a superscript 1). These are refused before the reader starts, with a plain reason; the reader's own check
+// of the file's true folder stays the wall behind it. A control character is refused everywhere.
+const WIN_DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|clock\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\..*)?$/i;
+export function fileNameProblem(name, { windows = process.platform === "win32" } = {}) {
+  if (!name || name === "." || name === "..") return "the file has no usable name.";
+  if (/[\u0000-\u001f\u007f]/.test(name)) return "the file's name holds a control character.";
+  if (!windows) return null;
+  if (/[<>:"|?*]/.test(name)) return 'the file\'s name holds a character Windows reads as a stream, a drive or a pattern (< > : " | ? *).';
+  if (/[. ]$/.test(name)) return "the file's name ends in a dot or a space, which Windows drops, so another spelling would reach the same file.";
+  if (WIN_DEVICE.test(name)) return "the file's name is a Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9).";
+  return null;
+}
+
+// Windows compares names without letter case; the gate's first look folds only A to Z, never other letters, so it
+// never calls two folders one when NTFS would call them two (a Kelvin sign is not a K there). Other letters in another
+// case are refused here, on the safe side; the reader's check of true paths decides the rest.
+const foldAscii = (p) => p.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 // Reads a session's file for a step (6.0's RS1 and RS6). The file must sit directly in the step's folder (no
 // subfolders), and it is reached from a handle on that folder, never by its name again:
@@ -16,14 +38,18 @@ export class StepFileError extends Error {}
 //   asks Windows for both handles' true paths, and copies the file only if the file's true folder is the folder's.
 // - Elsewhere (macOS): no race-free way here, so a step that takes a file is refused.
 // The bytes are read from the handle, so the gate's copy is what was inside the folder when it was opened.
-export async function readInsideFolder(file, dir, { scratchDir, windows = process.platform === "win32" } = {}) {
-  const want = resolve(dir);
-  const given = resolve(file);
-  const norm = (p) => (windows ? p.toLowerCase() : p);
-  if (norm(dirname(given)) !== norm(want)) throw new StepFileError("the file must sit directly in the folder the owner named for this step (no subfolders).");
-  const name = basename(given);
-  if (!name || name === "." || name === "..") throw new StepFileError("the file has no usable name.");
-  if (windows) return await readInsideWindows(want, name, scratchDir);
+export async function readInsideFolder(file, dir, { scratchDir, windows = process.platform === "win32", readWindows = readInsideWindows } = {}) {
+  const P = windows ? win32 : posix;
+  const want = P.resolve(dir);
+  const given = P.resolve(file);
+  const norm = (p) => (windows ? foldAscii(p) : p);
+  if (norm(P.dirname(given)) !== norm(want)) throw new StepFileError("the file must sit directly in the folder the owner named for this step (no subfolders).");
+  const name = P.basename(given);
+  const bad = fileNameProblem(name, { windows });
+  if (bad) throw new StepFileError(bad);
+  // From here only the policy's folder and the bare name are used: whatever folder the session spelled, the bytes come
+  // from the folder the owner named.
+  if (windows) return await readWindows(want, name, scratchDir);
   if (process.platform !== "linux") throw new StepFileError("this computer has no race-free way for the gate to read a file inside a folder; a step that takes a file runs on Linux or Windows.");
   const dflags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   const d = await open(want, dflags).catch(() => {
@@ -187,7 +213,23 @@ public static class ArGateJob {
     sb.Append('\\', bs * 2); sb.Append('"');
     return sb.ToString();
   }
-  public static int Run(string program, string[] args, string dir, uint timeoutMs) {
+  // The program's environment is built here from the names the gate chose, each read from this launcher's own
+  // environment, so nothing Windows PowerShell adds to its own (PSModulePath and the like) reaches the step. Only the
+  // names travel in the launcher's file; the values, the key's among them, never touch the disk.
+  static IntPtr EnvBlock(string[] names) {
+    var sorted = (string[])names.Clone();
+    Array.Sort(sorted, StringComparer.OrdinalIgnoreCase);
+    var sb = new StringBuilder();
+    foreach (var n in sorted) {
+      if (string.IsNullOrEmpty(n) || n.IndexOf('=') >= 0) continue;
+      var v = Environment.GetEnvironmentVariable(n);
+      if (v == null) continue;
+      sb.Append(n); sb.Append('='); sb.Append(v); sb.Append('\0');
+    }
+    sb.Append('\0');
+    return Marshal.StringToHGlobalUni(sb.ToString());
+  }
+  public static int Run(string program, string[] args, string dir, uint timeoutMs, string[] envNames) {
     IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
     if (job == IntPtr.Zero) return 250;
     var info = new EXTENDED_LIMIT();
@@ -200,8 +242,12 @@ public static class ArGateJob {
     si.dwFlags = 0x100; // STARTF_USESTDHANDLES
     si.hStdInput = GetStdHandle(-10); si.hStdOutput = GetStdHandle(-11); si.hStdError = GetStdHandle(-12);
     PROCESS_INFORMATION pi;
-    // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW; the environment is this launcher's own
-    if (!CreateProcessW(program, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x4 | 0x400 | 0x08000000, IntPtr.Zero, dir, ref si, out pi)) return 252;
+    // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW; the environment holds only the gate's names
+    IntPtr env = EnvBlock(envNames);
+    bool made;
+    try { made = CreateProcessW(program, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x4 | 0x400 | 0x08000000, env, dir, ref si, out pi); }
+    finally { Marshal.FreeHGlobal(env); }
+    if (!made) return 252;
     if (!AssignProcessToJobObject(job, pi.hProcess)) { TerminateProcess(pi.hProcess, 253); return 253; }
     ResumeThread(pi.hThread);
     uint w = WaitForSingleObject(pi.hProcess, timeoutMs);
@@ -216,8 +262,8 @@ public static class ArGateJob {
 
 // The launcher is written into the run's own folder (in the gate's folder) and run with -File: an -EncodedCommand of
 // this size passes Windows' 32,767-character command line.
-async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir }) {
-  const spec = Buffer.from(JSON.stringify({ program, args, cwd, timeoutMs })).toString("base64");
+async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envNames = [] }) {
+  const spec = Buffer.from(JSON.stringify({ program, args, cwd, timeoutMs, envNames })).toString("base64");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${spec}')) | ConvertFrom-Json`,
@@ -225,7 +271,8 @@ async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir }) {
     JOB_LAUNCHER_CS.trim(),
     "'@",
     "$a = [string[]]@($s.args)",
-    "$code = [ArGateJob]::Run([string]$s.program, $a, [string]$s.cwd, [uint32]$s.timeoutMs)",
+    "$n = [string[]]@($s.envNames)",
+    "$code = [ArGateJob]::Run([string]$s.program, $a, [string]$s.cwd, [uint32]$s.timeoutMs, $n)",
     "exit $code",
     "",
   ].join("\r\n");
@@ -257,15 +304,40 @@ async function killMarked(mark, exceptPid) {
 
 export const RUN_MARK = "AR_STEP_RUN";
 
+// Hides the key in one stream's text (0.8.4's authorization pass). Each stream is hidden on its own: merged as the
+// chunks arrive, a key written in two pieces to one stream, with the other stream's text arriving between them, never
+// appears whole, and a filter on the merged text missed it (the planted-key test found this). A piece of the key at
+// either edge of a stream, where the stream was cut short at its start or stopped in the middle of the key, is hidden
+// too (four characters or more). This is still only a filter: a program that prints the key in another form shows it,
+// so a step's output stays in the gate's folder unless the owner sets show_output.
+export function hideKey(text, key, { minPiece = 4 } = {}) {
+  let t = String(text ?? "");
+  if (!key) return t;
+  t = t.split(key).join("[key hidden]");
+  for (let n = Math.min(key.length - 1, t.length); n >= minPiece; n--)
+    if (t.startsWith(key.slice(-n))) {
+      t = "[key hidden]" + t.slice(n);
+      break;
+    }
+  for (let n = Math.min(key.length - 1, t.length); n >= minPiece; n--)
+    if (t.endsWith(key.slice(0, n))) {
+      t = t.slice(0, t.length - n) + "[key hidden]";
+      break;
+    }
+  return t;
+}
+
 export async function runContained({ program, args, env, cwd, timeoutMs, mark, scratchDir = cwd, windows = process.platform === "win32" }) {
   let launch;
   try {
-    launch = windows ? await windowsLauncher({ program, args, cwd, timeoutMs, scratchDir }) : { file: program, argv: args };
+    launch = windows ? await windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envNames: Object.keys(env) }) : { file: program, argv: args };
   } catch (e) {
     return { code: null, error: `the launcher could not be written: ${String(e?.message ?? e)}`, out: "", timed_out: false };
   }
   return await new Promise((resolve) => {
-    let out = "";
+    // Each stream kept on its own (see hideKey), each cut to its last 200,000 characters past 400,000.
+    const buf = { stdout: "", stderr: "" };
+    const both = () => buf.stdout + buf.stderr;
     let settled = false;
     let timedOut = false;
     let child;
@@ -279,14 +351,14 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
         } catch {}
         await killMarked(mark, child.pid);
       }
-      resolve({ ...r, out, timed_out: timedOut });
+      resolve({ ...r, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: timedOut });
     };
     try {
       // The Windows launcher kills the job itself at the timeout, counted from when the program starts; the outer timer
       // is a backstop, with two minutes more for the launcher's own start (its first compile on a cold machine is slow).
       child = spawn(launch.file, launch.argv, { env, cwd, shell: false, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
-      resolve({ code: null, error: String(e?.message ?? e), out, timed_out: false });
+      resolve({ code: null, error: String(e?.message ?? e), out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: false });
       return;
     }
     const timer = setTimeout(() => {
@@ -296,12 +368,12 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
         else process.kill(-child.pid, "SIGKILL");
       } catch {}
     }, timeoutMs + (windows ? 120_000 : 0));
-    const take = (b) => {
-      out += b.toString("utf8");
-      if (out.length > 400_000) out = out.slice(-200_000);
+    const take = (which) => (b) => {
+      buf[which] += b.toString("utf8");
+      if (buf[which].length > 400_000) buf[which] = buf[which].slice(-200_000);
     };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
+    child.stdout.on("data", take("stdout"));
+    child.stderr.on("data", take("stderr"));
     child.on("error", (e) => finish({ code: null, error: String(e?.message ?? e) }));
     child.on("exit", (code, signal) => {
       if (!windows && child.pid) {
