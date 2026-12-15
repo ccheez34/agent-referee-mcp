@@ -2,7 +2,7 @@
 // entry), never from an argument, so a session can't act as another member.
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { join, dirname } from "node:path";
-import { readInsideFolder, StepFileError, runContained, RUN_MARK } from "./steprun.mjs";
+import { readInsideFolder, StepFileError, runContained, RUN_MARK, hideKey } from "./steprun.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
 import { validate } from "../../src/validate.mjs";
@@ -15,6 +15,22 @@ const LOCK = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const sha256 = (t) => createHash("sha256").update(t, "utf8").digest("hex");
 export const CANARY_RUN_MINUTES = 15;
+
+// Who each tool is for (0.8.4's authorization pass, after the Duet report on MCP server failures: a tool added without
+// a decision about who may use it). "owner_only": it does nothing for an owner-only action without the owner's signed
+// approval for this seat and this exact target. "seat": this seat's own bookkeeping (receipts, locks, its canary, the
+// log, its budget), never an owner-only step. The gate refuses to start if a tool it offers has no entry here, and a
+// test fails if an entry names no tool.
+export const GATE_TOOL_ACCESS = Object.freeze({
+  check_action: "owner_only",
+  run_step: "owner_only",
+  submit_done: "seat",
+  take_lock: "seat",
+  release_lock: "seat",
+  canary: "seat",
+  decision_log: "seat",
+  budget: "seat",
+});
 
 export function createGateTools({ policy, state, member, approvalsSource, now = () => Date.now(), fetchImpl = fetch, mutexTimeoutMs = 5000 }) {
   if (!member || !/^[A-Za-z0-9._-]{1,40}$/.test(member)) throw new Error("GATE_MEMBER must name this session's member (letters, digits, . _ -), set by the owner.");
@@ -210,7 +226,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     env[s.key_env] = key;
     const mark = randomBytes(16).toString("hex");
     env[RUN_MARK] = mark;
-    const hide = (text) => text.split(key).join("[key hidden]");
+    const hide = (text) => hideKey(text, key);
     if (!runDir) {
       runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
       await mkdir(runDir, { recursive: true });
@@ -221,7 +237,10 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     await cleanup();
     // The output stays on the owner's side unless the step says to show it (6.0's RS4): hiding the key's exact text is
     // only a filter, and a program's output can carry the key in another form.
-    const shown = hide(result.out);
+    // Each stream hidden on its own, then joined, stderr after stdout (hideKey says why).
+    const out1 = hide(result.stdout ?? result.out ?? "");
+    const out2 = hide(result.stderr ?? "");
+    const shown = out2 ? `${out1}${out1 && !out1.endsWith("\n") ? "\n" : ""}--- stderr ---\n${out2}` : out1;
     const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
     await mkdir(dirname(outFile), { recursive: true }).catch(() => {});
     await writeFile(outFile, shown, { flag: "wx" }).catch(() => {});
@@ -594,7 +613,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     }, { timeoutMs: mutexTimeoutMs });
   }
   const NOT_APPROVAL = "A receipt can pass a quality step; it never stands in for the owner's yes.";
-  return [
+  const tools = [
     {
       name: "check_action",
       title: "Is this step allowed?",
@@ -666,4 +685,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       handler: budget,
     },
   ];
+  const unclassified = tools.map((t) => t.name).filter((n) => !Object.hasOwn(GATE_TOOL_ACCESS, n));
+  if (unclassified.length) throw new Error(`The gate offers tool(s) with no access entry (${unclassified.join(", ")}), so it won't start.`);
+  return tools;
 }
