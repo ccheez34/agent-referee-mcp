@@ -277,6 +277,7 @@ test("when the record can't be written or read back after the spend, the answer 
   assert.equal(r.allowed, true, "the use was spent");
   assert.equal(r.batch_activated, false);
   assert.equal(r.record_problem, "EACCES");
+  assert.equal("active_batch" in r, false, "no active_batch that could read as none active");
   assert.match(r.summary, /couldn't be written or read back \(EACCES\)/);
 });
 
@@ -286,4 +287,44 @@ test("only the batch lock's own busy answer is a plain refusal; another busy err
     throw new Error("The gate's canary record is busy; try again.");
   };
   await assert.rejects(activate(g, "4", H1), /canary record is busy/);
+});
+
+// ---------- after the re-check of Dec 15 ----------
+
+test("a planted use file doesn't make a record spent: the use must name this seat, rule_change, and the record's target and sha256", async () => {
+  const real = batchApproval("4", H1);
+  const unspent = batchApproval("5", H2);
+  const g = await gate({ records: [real, unspent] });
+  assert.equal((await activate(g, "4", H1)).allowed, true);
+  const p = unspent.payload;
+  await g.state.createOnce(recordName("3.0", "5"), { member: "3.0", version: "5", target: p.target, sha256: p.target_sha256, approval_nonce: p.nonce, approval: unspent });
+  const wrong = [
+    { member: "3.0", action: "rule_change", target: "rules-batch:4", target_sha256: H1 },
+    { member: "4.0", action: "rule_change", target: p.target, target_sha256: p.target_sha256 },
+    { member: "3.0", action: "rule_change", target: p.target, target_sha256: H1 },
+    { member: "3.0", action: "publish", target: p.target, target_sha256: p.target_sha256 },
+  ];
+  for (const [i, use] of wrong.entries()) {
+    await g.state.createOnce(`use-${p.nonce}-${i + 1}`, { at: "2026-12-15T00:00:00.000Z", ...use });
+    const b = await g.call("active_batch", {});
+    assert.equal(b.state, "unreadable", JSON.stringify(use));
+    await g.state.remove(`use-${p.nonce}-${i + 1}`);
+  }
+  await g.state.createOnce(`use-${p.nonce}-1`, { member: "3.0", at: "2026-12-15T00:00:00.000Z", action: "rule_change", target: p.target, target_sha256: p.target_sha256 });
+  assert.equal((await g.call("active_batch", {})).active.version, "5", "a use that names it all counts (the control)");
+});
+
+test("an error that only reads like the batch lock's busy answer is passed on, not taken as one", async () => {
+  const g = await gate({ records: [batchApproval("4", H1)] });
+  const lockName = `batchlock-${createHash("sha256").update("3.0", "utf8").digest("hex").slice(0, 12)}`;
+  g.state.withMutex = async () => {
+    throw new Error(`The gate's ${lockName} record is busy; try again.`);
+  };
+  await assert.rejects(activate(g, "4", H1), /record is busy/);
+});
+
+test("the gate's busy answer carries its code and the lock's name", async () => {
+  const g = await gate({});
+  assert.equal(await g.state.createOnce("mutex-some-lock", { token: "someone else", at: Date.now() }), true);
+  await assert.rejects(g.state.withMutex("some-lock", async () => 1, { timeoutMs: 50 }), (e) => e.code === "EGATEBUSY" && e.lock === "some-lock" && /some-lock record is busy/.test(e.message));
 });

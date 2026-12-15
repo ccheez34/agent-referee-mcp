@@ -92,9 +92,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       // it, and a crashed holder blocks batches for five minutes at most.
       return await state.withMutex(lockName, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs, staleMs: 300_000 });
     } catch (e) {
-      // Only this lock's own busy answer is a plain "nothing spent" refusal; any other error, from inside the decision
-      // too, is passed on as it is.
-      if (!String(e?.message).includes(`${lockName} record is busy`)) throw e;
+      // Only this lock's own busy answer (its code and its name, not its words) is a plain "nothing spent" refusal; any
+      // other error, from inside the decision too, is passed on as it is.
+      if (!(e?.code === "EGATEBUSY" && e?.lock === lockName)) throw e;
       const base = { action: req.action, target: req.target, member, policy_version: policy.version };
       await state.log({ tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...base, allowed: false, why: "batch busy" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: "Not allowed: another rules batch is being activated for this seat right now. Nothing was spent; try again in a moment." };
@@ -222,7 +222,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
               recordProblem = String(e?.code ?? e?.message ?? e).slice(0, 80);
             }
           }
-          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { active_batch: active?.version ?? null, batch_activated: isMine, ...(recordProblem ? { record_problem: recordProblem } : {}) } : {}) }).catch(() => {});
+          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: active?.version ?? null }), batch_activated: isMine } : {}) }).catch(() => {});
           const batchLine =
             batch === null
               ? "Do the step now."
@@ -231,7 +231,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
                 : isMine
                   ? `Rules batch ${batch} is now active for ${member}.`
                   : `The approval's use is spent, but rules batch ${batch} is not the active one for ${member}${active ? `: batch ${active.version} (${active.sha256.slice(0, 12)}) is` : ""}. Tell the owner.`;
-          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { active_batch: shownBatch(active), batch_activated: isMine, ...(recordProblem ? { record_problem: recordProblem } : {}) } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}` };
+          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: shownBatch(active) }), batch_activated: isMine } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}` };
         }
       }
       reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
@@ -270,7 +270,17 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       throw bad("carries an approval for something other than this seat's rules batch");
     if (p.target !== r.target || p.target_sha256 !== r.sha256 || p.nonce !== r.approval_nonce || canonBatch(want[1]) !== r.version || r.member !== m)
       throw bad("doesn't match the approval it carries");
-    if (!(await state.list(`use-${p.nonce}-`)).length) throw bad("has no spent use of the approval it carries");
+    // A spent use of that approval, recorded by the gate for this seat and this batch (its member, action, target and
+    // sha256), not only a file of that name.
+    let spent = false;
+    for (const u of await state.list(`use-${p.nonce}-`)) {
+      const use = await state.read(u).catch(() => null);
+      if (use?.member === m && use.action === "rule_change" && use.target === r.target && use.target_sha256 === r.sha256) {
+        spent = true;
+        break;
+      }
+    }
+    if (!spent) throw bad("has no spent use of the approval it carries");
     return { ...r, approval_key: p.key_fp };
   }
   // What an answer shows of a record: everything but the signed approval document itself.
@@ -849,7 +859,17 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       handler: budget,
     },
   ];
-  const unclassified = tools.map((t) => t.name).filter((n) => !Object.hasOwn(GATE_TOOL_ACCESS, n));
-  if (unclassified.length) throw new Error(`The gate offers tool(s) with no access entry (${unclassified.join(", ")}), so it won't start.`);
+  const accessProblem = toolAccessProblem(tools.map((t) => t.name));
+  if (accessProblem) throw new Error(accessProblem);
   return tools;
+}
+
+/** Why the gate won't start with these tools: one with no access entry, or an entry that is neither "owner_only" nor
+ * "seat"; or null. */
+export function toolAccessProblem(names, access = GATE_TOOL_ACCESS) {
+  const unclassified = names.filter((n) => !Object.hasOwn(access, n));
+  if (unclassified.length) return `The gate offers tool(s) with no access entry (${unclassified.join(", ")}), so it won't start.`;
+  const odd = names.filter((n) => access[n] !== "owner_only" && access[n] !== "seat");
+  if (odd.length) return `The gate's access entry for ${odd.join(", ")} is neither "owner_only" nor "seat", so it won't start.`;
+  return null;
 }

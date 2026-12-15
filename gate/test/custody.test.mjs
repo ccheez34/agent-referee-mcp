@@ -107,3 +107,45 @@ test("a path with a '..' part is refused outright, written as either separator",
   for (const p of [join(root, "a") + "/../state", join(root, "a") + "\\..\\state"]) assert.match(await custodyProblem(p, "GATE_STATE_DIR"), /a "\.\." part/, p);
   assert.equal(await custodyProblem(join(root, "a..b", "state"), "GATE_STATE_DIR"), null, "two dots inside a name are fine");
 });
+
+// ---------- after the re-check of Dec 15 ----------
+const posixLinks = { skip: process.platform === "win32" && "links need a privilege on Windows runners" };
+
+test("a link that leads nowhere yet is refused, as the folder itself, on its path, or as a key file; plain paths not made yet still pass", posixLinks, async () => {
+  const { symlink } = await import("node:fs/promises");
+  const team = await teamFolder();
+  const outside = await mkdtemp(join(tmpdir(), "custody-dangling-"));
+  await symlink(join(team, "gate-not-yet"), join(outside, "state-link"));
+  assert.match(await custodyProblem(join(outside, "state-link"), "GATE_STATE_DIR"), /a link on its path that leads nowhere yet/);
+  assert.match(await custodyProblem(join(outside, "state-link", "deeper"), "GATE_STATE_DIR"), /leads nowhere yet/);
+  await symlink(join(team, "keys", "npm.token"), join(outside, "npm.token"));
+  const p = await custodyProblem(join(outside, "npm.token"), "The key file", { file: true });
+  assert.match(p, /leads nowhere yet/);
+  assert.ok(!p.includes(outside) && !p.includes(team), "no path in the answer");
+  assert.equal(await custodyProblem(join(outside, "plain", "state"), "GATE_STATE_DIR"), null);
+  assert.equal(await custodyProblem(join(outside, "later.token"), "The key file", { file: true }), null);
+});
+
+test("a team folder's mark that can't be read refuses the path instead of passing it", posixLinks, async () => {
+  const { symlink } = await import("node:fs/promises");
+  const root = await mkdtemp(join(tmpdir(), "custody-marks-"));
+  await writeFile(join(root, "SEALED-FILES.txt"), "sealed\n");
+  await symlink(join(root, "messages-b"), join(root, "messages"));
+  await symlink(join(root, "messages"), join(root, "messages-b"));
+  await mkdir(join(root, "gate"));
+  assert.match(await custodyProblem(join(root, "gate", "state"), "GATE_STATE_DIR"), /can't be checked: a folder above it couldn't be read \(ELOOP\)/);
+});
+
+test("on Windows, a Downloads part with trailing dots or spaces (which Windows drops) is still Downloads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "custody-"));
+  for (const d of ["Downloads.", "downloads ", "DOWNLOADS. ."]) assert.match(await custodyProblem(join(root, d, "gate-state"), "GATE_STATE_DIR", { windows: true }), /under a Downloads folder/, JSON.stringify(d));
+  assert.equal(await custodyProblem(join(root, "Downloads.d", "gate-state"), "GATE_STATE_DIR", { windows: true }), null);
+  assert.equal(await custodyProblem(join(root, "...", "gate-state"), "GATE_STATE_DIR", { windows: true }), null, "a name of dots alone is no Downloads");
+});
+
+test("on Windows, a path on a drive that isn't there is refused", { skip: process.platform !== "win32" && "drive letters are Windows'" }, async (t) => {
+  const { existsSync } = await import("node:fs");
+  const letter = [..."ZYXWVUTSRQPONMLKJ"].find((l) => !existsSync(`${l}:\\`));
+  if (!letter) return t.skip("every drive letter from J to Z is in use");
+  assert.match(await custodyProblem(`${letter}:\\gate\\state`, "GATE_STATE_DIR"), /nothing exists, not even its drive or root|can't be checked/);
+});

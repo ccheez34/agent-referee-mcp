@@ -182,7 +182,9 @@ export class GateState {
         const again = await this.read(lock).catch(() => null);
         if (JSON.stringify(again) === JSON.stringify(seen)) await this.remove(lock);
       }
-      if (Date.now() - started > timeoutMs) throw new Error(`The gate's ${name} record is busy; try again.`);
+      // The busy answer carries a code and the lock's name, so a caller can tell its own lock's answer from any other
+      // error without reading the message.
+      if (Date.now() - started > timeoutMs) throw Object.assign(new Error(`The gate's ${name} record is busy; try again.`), { code: "EGATEBUSY", lock: name });
       await new Promise((r) => setTimeout(r, 25));
     }
     try {
