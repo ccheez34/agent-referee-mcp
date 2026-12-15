@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gate, approval } from "./helpers.mjs";
+import { createHash } from "node:crypto";
 import { canonBatch, compareBatch } from "../src/tools.mjs";
 
 const H1 = "1".repeat(64);
@@ -138,4 +139,42 @@ test("versions: numbers compare part by part; a leading v and trailing .0 parts 
   assert.equal(canonBatch("1.0.0"), "1");
   assert.equal(canonBatch("0.0"), "0");
   assert.equal(compareBatch("0.4", "0.4.1"), -1);
+});
+
+test("two activations of one version with different bytes at once: one wins, the other is refused and spends nothing (6.0's 1738)", async () => {
+  const a1 = batchApproval("0.7", H1);
+  const a2 = batchApproval("0.7", H2);
+  const g = await gate({ records: [a1, a2] });
+  const [r1, r2] = await Promise.all([activate(g, "0.7", H1), activate(g, "0.7", H2)]);
+  const won = [r1, r2].filter((r) => r.allowed);
+  assert.equal(won.length, 1, JSON.stringify([r1.summary, r2.summary]));
+  assert.equal(won[0].batch_activated, true);
+  const lost = r1.allowed ? r2 : r1;
+  assert.match(lost.summary, /already active for 3.0 with other bytes/);
+  assert.equal((await usesOf(g, a1)) + (await usesOf(g, a2)), 1, "only the winner's approval was spent");
+  const b = await g.call("active_batch", {});
+  assert.equal(b.active.sha256, won[0].active_batch.sha256);
+});
+
+test("a lower and a higher version at once: the higher one is active at the end, whichever ran first", async () => {
+  const g = await gate({ records: [batchApproval("0.8", H1), batchApproval("0.9", H2)] });
+  const [r8, r9] = await Promise.all([activate(g, "0.8", H1), activate(g, "0.9", H2)]);
+  assert.equal(r9.allowed, true);
+  assert.equal(r9.batch_activated, true);
+  if (r8.allowed) assert.equal(r8.batch_activated, true, "0.8 ran first, and was active until 0.9");
+  else assert.match(r8.summary, /older than the active batch 0.9/);
+  assert.equal((await g.call("active_batch", {})).active.version, "0.9");
+});
+
+test("a busy batch lock is a plain refusal that spends nothing", async () => {
+  const a = batchApproval("0.4", H1);
+  const g = await gate({ records: [a], mutexTimeoutMs: 100 });
+  const lock = `mutex-batchlock-${createHash("sha256").update("3.0", "utf8").digest("hex").slice(0, 12)}`;
+  assert.equal(await g.state.createOnce(lock, { token: "someone else", at: Date.now() }), true);
+  const r = await activate(g, "0.4", H1);
+  assert.equal(r.allowed, false);
+  assert.match(r.summary, /being activated for this seat right now/);
+  assert.equal(await usesOf(g, a), 0);
+  await g.state.remove(lock);
+  assert.equal((await activate(g, "0.4", H1)).allowed, true);
 });

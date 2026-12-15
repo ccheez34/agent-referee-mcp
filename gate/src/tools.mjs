@@ -83,8 +83,21 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   }
 
   // The owner-only decision itself, shared by check_action and run_step: an allowed answer (not a dry run) has spent one
-  // use of the approval.
-  async function decide(req, { dryRun = false, tool = "check_action", extra = {}, shaOnRefusal = true } = {}) {
+  // use of the approval. A rules batch (0.8.4) is decided under this seat's own batch lock (a file in the gate's state,
+  // so it holds across processes): the checks against the active batch, the spend and the record happen as one step, so
+  // two activations at once can't both pass the checks (6.0's 1738: two commits racing).
+  async function decide(req, opts = {}) {
+    if (req.action !== "rule_change" || typeof req.target !== "string" || !req.target.startsWith(BATCH_PREFIX)) return decideNow(req, opts);
+    try {
+      return await state.withMutex(`batchlock-${sha256(member).slice(0, 12)}`, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs });
+    } catch (e) {
+      if (!/is busy/.test(String(e?.message))) throw e;
+      const base = { action: req.action, target: req.target, member, policy_version: policy.version };
+      await state.log({ tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...base, allowed: false, why: "batch busy" }).catch(() => {});
+      return { ...base, allowed: false, owner_only: true, summary: "Not allowed: another rules batch is being activated for this seat right now. Nothing was spent; try again in a moment." };
+    }
+  }
+  async function decideNow(req, { dryRun = false, tool = "check_action", extra = {}, shaOnRefusal = true } = {}) {
     const base = { action: req.action, target: req.target, member, policy_version: policy.version };
     if (policy.actions[req.action] === "open") {
       await state.log({ tool, ...extra, ...base, allowed: true, why: "open" });
@@ -169,14 +182,19 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       }
       for (let k = 1; k <= a.max_uses; k++) {
         if (await state.createOnce(`use-${a.nonce}-${k}`, { member, at: new Date(now()).toISOString(), action: req.action, target: req.target, target_sha256: req.target_sha256 })) {
-          let activated = null;
+          let active = null;
+          let isMine = false;
           if (batch !== null) {
-            activated = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version };
-            // false when this version is already recorded: the same bytes, as checked above
-            await state.createOnce(`${batchPrefix(member)}${batch}`, activated);
+            const record = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version };
+            // Written once (an atomic link), and under the batch lock above; false when this version is already recorded.
+            await state.createOnce(`${batchPrefix(member)}${batch}`, record);
+            // The answer names the batch that is actually active after the write, read back, never the one asked for.
+            active = await activeBatchOf(member);
+            isMine = !!active && active.version === batch && active.sha256 === req.target_sha256;
           }
-          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(activated ? { active_batch: batch } : {}) });
-          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(activated ? { active_batch: activated } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${activated ? `Rules batch ${batch} is now active for ${member}.` : "Do the step now."}` };
+          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { active_batch: active?.version ?? null, batch_activated: isMine } : {}) });
+          const batchLine = batch === null ? "Do the step now." : isMine ? `Rules batch ${batch} is now active for ${member}.` : `The approval's use is spent, but rules batch ${batch} is not the active one for ${member}${active ? `: batch ${active.version} (${active.sha256.slice(0, 12)}) is` : ""}. Tell the owner.`;
+          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { active_batch: active, batch_activated: isMine } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}` };
         }
       }
       reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
