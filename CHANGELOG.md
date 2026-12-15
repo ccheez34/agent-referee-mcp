@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.8.4 (not yet released)
+## 0.8.4 (2026-12-15)
+
+From 0.8.3. Needs agent-referee-client 0.13.1 or later.
 
 - **After two paid reviews of this release (five reviewers each):**
   - a C1 control character (U+0080 to U+009F) in a step's file name is refused, as C0 ones and DEL are;
