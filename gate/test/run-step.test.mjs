@@ -247,14 +247,16 @@ test("a file flipped between a plain file and a link to the key never gets the k
   const flipper = spawn(process.execPath, ["-e", `
     const fs = require("node:fs");
     const t = ${JSON.stringify(target)}, k = ${JSON.stringify(secret)};
-    const end = Date.now() + 8000;
+    const end = Date.now() + 90000;
     while (Date.now() < end) {
       try { fs.rmSync(t, { force: true }); fs.writeFileSync(t, "harmless"); } catch {}
       try { fs.rmSync(t, { force: true }); fs.symlinkSync(k, t); } catch {}
     }`], { stdio: "ignore" });
   try {
     let readHarmless = 0;
-    for (let i = 0; i < 400; i++) {
+    // 400 tries, and more (up to 3,000) until one has read the harmless file: on a slow runner the plain file's moment
+    // is short, and the check below only shows the race really ran. Every try must still leave the key unread.
+    for (let i = 0; i < 3000 && (i < 400 || readHarmless === 0); i++) {
       const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: target });
       assert.equal(r.ran, false, `try ${i}: the key's file was read and run`);
       if (!/file|folder/.test(r.summary)) readHarmless++;

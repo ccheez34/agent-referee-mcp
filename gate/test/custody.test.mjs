@@ -1,0 +1,58 @@
+// The gate's custody check at start (0.8.4, after the custody attack): its state folder and the steps' key files must
+// not sit inside a team folder (one holding messages and SEALED-FILES.txt) or under a Downloads folder.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { custodyProblem } from "../src/custody.mjs";
+import { loadGateConfig } from "../src/server.mjs";
+import { sha256OfText } from "../src/policy.mjs";
+import { policyObject } from "./helpers.mjs";
+
+async function teamFolder() {
+  const root = await mkdtemp(join(tmpdir(), "custody-"));
+  await mkdir(join(root, "messages"));
+  await writeFile(join(root, "SEALED-FILES.txt"), "sealed\n");
+  return root;
+}
+
+test("a folder inside a team folder, at any depth, is refused; a folder with only one of the two marks is not", async () => {
+  const team = await teamFolder();
+  assert.match(await custodyProblem(join(team, "gate", "state"), "GATE_STATE_DIR"), /inside a team folder/);
+  assert.match(await custodyProblem(team, "GATE_STATE_DIR"), /inside a team folder/);
+  const onlyMessages = await mkdtemp(join(tmpdir(), "custody-"));
+  await mkdir(join(onlyMessages, "messages"));
+  assert.equal(await custodyProblem(join(onlyMessages, "state"), "GATE_STATE_DIR"), null);
+  assert.equal(await custodyProblem(await mkdtemp(join(tmpdir(), "custody-")), "GATE_STATE_DIR"), null);
+});
+
+test("a folder under Downloads is refused, in any letter case, and the answer names no path", async () => {
+  const root = await mkdtemp(join(tmpdir(), "custody-"));
+  for (const d of ["Downloads", "downloads", "DOWNLOADS"]) {
+    const p = await custodyProblem(join(root, d, "gate-state"), "GATE_STATE_DIR");
+    assert.match(p, /under a Downloads folder/);
+    assert.ok(!p.includes(root), "no path in the answer");
+  }
+  assert.equal(await custodyProblem(join(root, "my-downloads-archive", "state"), "GATE_STATE_DIR"), null);
+});
+
+test("the gate won't start with its state or a step's key file in a team folder", async () => {
+  const team = await teamFolder();
+  const safe = await mkdtemp(join(tmpdir(), "custody-safe-"));
+  const write = async (steps) => {
+    const text = JSON.stringify(policyObject(steps ? { steps } : {}), null, 2);
+    const file = join(safe, `policy-${Math.random().toString(36).slice(2)}.json`);
+    await writeFile(file, text);
+    return { GATE_POLICY: file, GATE_POLICY_SHA256: sha256OfText(text), GATE_MEMBER: "3.0", GATE_APPROVALS_FILE: join(safe, "approvals.json") };
+  };
+  const plain = await write();
+  await assert.rejects(loadGateConfig({ ...plain, GATE_STATE_DIR: join(team, "state") }), /GATE_STATE_DIR is inside a team folder/);
+  const ok = await loadGateConfig({ ...plain, GATE_STATE_DIR: join(safe, "state") });
+  assert.equal(ok.member, "3.0");
+  const outbox = join(safe, "outbox");
+  await mkdir(outbox);
+  const step = { action: "publish", target_prefix: "npm:", program: process.execPath, args: ["{file}"], key_file: join(team, "keys", "npm.token"), key_env: "NODE_AUTH_TOKEN", file_dir: outbox, timeout_seconds: 60 };
+  const withKey = await write({ npm_publish: step });
+  await assert.rejects(loadGateConfig({ ...withKey, GATE_STATE_DIR: join(safe, "state2") }), /key file of step "npm_publish" is inside a team folder/);
+});

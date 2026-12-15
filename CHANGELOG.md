@@ -28,6 +28,10 @@
   launcher's environment, which Windows PowerShell adds its own variables to (PSModulePath and the like): no secrets,
   but not the minimal set. The launcher now builds the program's environment from the names the gate chose; only the
   names are written to its file, never the values. A test checks the program's whole environment on every system.
+- **The gate won't start with its state folder, or a step's key file, where sessions can reach them:** inside a
+  team folder (one holding a `messages` folder and `SEALED-FILES.txt`, at any depth above) or under a Downloads
+  folder. The message names no path. If your gate's folders sit in either place, move them to a folder of their own
+  before installing this version.
 - **File names Windows reads as something else are refused before the reader starts:** a `:` (a stream of a file, or
   a drive's own folder), a trailing dot or space (Windows drops them, so two spellings reach one file), device names
   such as CON, NUL, COM1 and LPT1 with or without an extension, and `< > " | ? *`. The first look at the folder folds
@@ -72,6 +76,15 @@
   keys count, as before.
 - **Docs:** a step's program should be one the owner trusts, since a process that hides from the gate can outlive a
   run on Linux and macOS.
+
+- **New tool `advice`** (team allowance only): three advisors read the task and your output and each give up to five
+  concrete suggestions (a title, where, an exact quote from the output, why, the suggestion, how to check it, must_fix
+  or consider, and their confidence), through the service's advice tier (`POST /team/advice-3`). Advice scores
+  nothing and is no verdict; criteria and a pre-judge brief can't be sent. The answer shown is the advice inside the
+  signed receipt (format `agent-referee-advice-v1`), checked first: the pinned signature, type, format, tier, the
+  task's and output's SHA-256 and team funding. It runs as a job like `sealed_review` (past `wait_seconds`, a `job_id`
+  for `review_result`), waits as long as a review, and saves its receipt. `verify_receipt` now checks advice receipts
+  too.
 
 ## 0.8.3 (2026-12-08)
 
