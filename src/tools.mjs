@@ -77,7 +77,7 @@ const reviewersLabel = (tier) => (tier === "review" ? "the reviewer" : tier === 
 
 /** How long a team review call waits for the service's answer (0.8.3). Node's own fetch gives up on an answer after
  * 300 s (undici's headersTimeout), and the five-reviewer tiers can take longer: the service allows a team review-5x3
- * or max 600 s, with a 630 s slot lease (his 10:24 Dec 8, 5.0's 1029), so the wait is that plus room for the answer to
+ * or max 600 s, with a 630 s slot lease, so the wait is that plus room for the answer to
  * arrive. Wallet-paid calls keep Node's default: their payment window is 300 s. */
 export const REVIEW_WAIT_MS = 660_000;
 

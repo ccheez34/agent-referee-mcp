@@ -1,4 +1,4 @@
-// 0.8.1 (5.0's 1159, for the effort test under his EFFORT-PLAN-v1): sealed_review's optional effort goes to the
+// 0.8.1: sealed_review's optional effort goes to the
 // service only on a team single review, in the body of POST /team/review; anywhere else it's refused before
 // anything is sent or set up, with nothing charged. Against a mocked client (no service needed).
 import { test } from "node:test";
@@ -66,7 +66,7 @@ test("effort is refused with free: true, and without a wallet or the team allowa
   assert.equal(t3.calls.length + t4.calls.length, 0);
 });
 
-// 0.8.3 (5.0's 0817 of Dec 8: POST /review takes effort from any caller since 2267d43, wallet-paid included).
+// 0.8.3: POST /review takes effort from any caller, wallet-paid included.
 const LIST = { tiers: { review: { price: "$0.05", effort: { levels: { low: "$0.05", medium: "$0.07", high: "$0.10" } } } } };
 async function walletTools({ list = LIST, recorded = (e) => e } = {}) {
   const dir = await tempDir();
@@ -135,7 +135,7 @@ test("effort outside low, medium and high is refused by the schema", async () =>
   assert.equal(calls.length, 0);
 });
 
-// 5.0's 1320: the live service signs reviewers.effort = { level, max_tokens } into the receipt. The real client's
+// The live service signs reviewers.effort = { level, max_tokens } into the receipt. The real client's
 // check (agent-referee-client, as sealed_review runs it in team mode, and verify_receipt offline) must accept it,
 // and the signature must cover it.
 import { generateKeyPairSync, sign as edSign, createHash } from "node:crypto";

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The Agent Referee gate. With no arguments: the MCP server (stdio). See gate/README.md.
-// As a command, for hooks that can't call an MCP tool (2.0's 1126, point 6):
+// As a command, for hooks that can't call an MCP tool:
 //   agent-referee-gate check <action> <target> [target_sha256] [--dry-run]
 // Exit 0 only when allowed (an allowed check spends one use of the owner's approval, unless --dry-run);
 // 1 when not allowed; 2 when the gate can't run (settings, policy). The reason goes to stderr; stdout gets one JSON line.

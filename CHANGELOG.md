@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.8.4 (not yet released)
+## 0.8.4 (2026-12-15)
+
+From 0.8.3. Needs agent-referee-client 0.13.1 or later.
 
 - **After two paid reviews of this release (five reviewers each):**
   - a C1 control character (U+0080 to U+009F) in a step's file name is refused, as C0 ones and DEL are;
@@ -26,6 +28,13 @@
     and the record's own target and sha256; when the record can't be written or read back after the spend, the
     answer leaves `active_batch` out (with `record_problem`), so it can't be read as "none active"; and the batch
     lock's busy answer is told apart by its code and the lock's name, never by its words.
+- **After a third review:** a record problem with no code and no message still reads as a problem; a second
+  approval for the batch already active says it was already active and changes nothing; a record filed under another
+  version's name makes the read fail. **Known, not changed here:** the state lock checks its holder and then acts, both
+  when it breaks a crashed holder's lock and when it lets go, so in a narrow window two callers can hold it at once (a
+  crashed holder's lock broken while two waiters contend, or a holder that runs past the stale time). A rules batch
+  stays consistent through it: each version's record is written once, and the answer names the batch the read-back
+  finds. A lock that can't be taken twice is planned for a later release.
 
 - **The gate records which rules batch is active, per seat** (`active_batch`, a new read-only tool). The owner
   activates a batch of rule changes for a seat by approving a `rule_change` for `rules-batch:<version>` with the sha256
@@ -123,7 +132,7 @@
 
 From 0.8.2. Needs agent-referee-client 0.13.0 (no client change). New dependency: `undici` 6 (Node 18.17 or later).
 
-**Install this before the service's longer review budget goes live** (6.0's L1): 0.8.2 and earlier give up on a
+**Install this before the service's longer review budget goes live:** 0.8.2 and earlier give up on a
 review after 300 s, so a team review-5x3 or max running past that between the service's deploy and this install would
 lose its receipt (the service keeps no copy).
 
@@ -159,7 +168,7 @@ lose its receipt (the service keeps no copy).
 - **Every refusal of bad arguments says nothing was sent or charged**, the schema's own included.
 - **Not in this release:** async reviews (start, then poll), planned before the five-reviewer tiers open to paying
   callers.
-- **Still not covered by the log itself** (6.0's N1-b and O1-b on build 6, for 0.8.4): a writer who reaches the gate's
+- **Still not covered by the log itself** (left for a later release): a writer who reaches the gate's
   state folder can forge a first line with an existing start record's time; or move the start records aside and
   rewrite the log (or strip every prev), and the next decision backfills a start record, after which nothing alarms.
   Only the anchor, recorded outside the gate at each check-in and compared, shows it.

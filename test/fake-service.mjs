@@ -18,7 +18,7 @@ const load = (f) => import(pathToFileURL(join(SERVER_DIR, "src", f)).href);
 // The model settings from the server's own wrangler.jsonc (its top-level "vars", which the live service deploys with),
 // so the stand-in judges and reviews as the live service does: Claude judges off, Mistral excluded from judging until
 // it passes a judge trial (Oct 31), judge-3's default closed with two companies, review-3 with its own list. Set by hand
-// before Nov 13, they had drifted (the Python client's stand-in had the same drift: 5.0's 1155 of Nov 13).
+// before Nov 13, they had drifted (the Python client's stand-in had the same drift).
 export const MODEL_KEYS = ["CLAUDE_JUDGES_ENABLED", "JUDGE_MODEL", "JUDGE_MODEL_POOL", "JUDGE_EXCLUDE", "OPT_IN_MODELS", "PANEL_MODELS", "PANEL_2_MODELS", "PANEL_3_MODELS", "REVIEW_3_MODELS"];
 /** JSON as wrangler.jsonc allows it: line and block comments, and trailing commas, outside strings, are dropped. */
 export function parseJsonc(text) {
