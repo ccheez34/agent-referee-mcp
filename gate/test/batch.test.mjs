@@ -328,3 +328,41 @@ test("the gate's busy answer carries its code and the lock's name", async () => 
   assert.equal(await g.state.createOnce("mutex-some-lock", { token: "someone else", at: Date.now() }), true);
   await assert.rejects(g.state.withMutex("some-lock", async () => 1, { timeoutMs: 50 }), (e) => e.code === "EGATEBUSY" && e.lock === "some-lock" && /some-lock record is busy/.test(e.message));
 });
+
+// ---------- after the third review of Dec 15 ----------
+
+test("a record problem with no code and no message still reads as a problem, never as none active", async () => {
+  const g = await gate({ records: [batchApproval("4", H1)] });
+  const list = g.state.list.bind(g.state);
+  let batchLists = 0;
+  g.state.list = async (prefix) => {
+    if (prefix.startsWith("batch-") && ++batchLists === 2) throw new Error("");
+    return list(prefix);
+  };
+  const r = await activate(g, "4", H1);
+  assert.equal(r.allowed, true);
+  assert.equal(r.batch_activated, false);
+  assert.ok(typeof r.record_problem === "string" && r.record_problem.length > 0, JSON.stringify(r));
+  assert.equal("active_batch" in r, false);
+  assert.match(r.summary, /couldn't be written or read back/);
+});
+
+test("a second approval for the batch already active says it was already active, and changes nothing", async () => {
+  const g = await gate({ records: [batchApproval("4", H1), batchApproval("4", H1)] });
+  const first = await activate(g, "4", H1);
+  assert.match(first.summary, /Rules batch 4 is now active/);
+  const second = await activate(g, "4", H1);
+  assert.equal(second.allowed, true);
+  assert.equal(second.batch_activated, true);
+  assert.match(second.summary, /was already active for 3\.0, with these bytes; nothing changed/);
+  assert.equal((await g.call("active_batch", {})).active.version, "4");
+});
+
+test("a record filed under another version's name makes the read fail", async () => {
+  const g = await gate({ records: [batchApproval("4", H1)] });
+  assert.equal((await activate(g, "4", H1)).allowed, true);
+  const real = await g.state.read(recordName("3.0", "4"));
+  assert.equal(await g.state.createOnce(recordName("3.0", "6"), real), true);
+  const b = await g.call("active_batch", {});
+  assert.equal(b.state, "unreadable");
+});

@@ -26,6 +26,13 @@
     and the record's own target and sha256; when the record can't be written or read back after the spend, the
     answer leaves `active_batch` out (with `record_problem`), so it can't be read as "none active"; and the batch
     lock's busy answer is told apart by its code and the lock's name, never by its words.
+- **After a third review:** a record problem with no code and no message still reads as a problem; a second
+  approval for the batch already active says it was already active and changes nothing; a record filed under another
+  version's name makes the read fail. **Known, not changed here:** the state lock checks its holder and then acts, both
+  when it breaks a crashed holder's lock and when it lets go, so in a narrow window two callers can hold it at once (a
+  crashed holder's lock broken while two waiters contend, or a holder that runs past the stale time). A rules batch
+  stays consistent through it: each version's record is written once, and the answer names the batch the read-back
+  finds. A lock that can't be taken twice is planned for a later release.
 
 - **The gate records which rules batch is active, per seat** (`active_batch`, a new read-only tool). The owner
   activates a batch of rule changes for a seat by approving a `rule_change` for `rules-batch:<version>` with the sha256

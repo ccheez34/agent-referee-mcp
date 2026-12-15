@@ -208,18 +208,20 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         if (await state.createOnce(`use-${a.nonce}-${k}`, { member, at: new Date(now()).toISOString(), action: req.action, target: req.target, target_sha256: req.target_sha256 })) {
           let active = null;
           let isMine = false;
+          let wasThere = false;
           let recordProblem = null;
           if (batch !== null) {
             try {
               const record = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version, approval: signedDoc };
               // Written once (an atomic link), and under the batch lock above; false when this version is already recorded.
-              await state.createOnce(`${batchPrefix(member)}${batch}`, record);
+              wasThere = !(await state.createOnce(`${batchPrefix(member)}${batch}`, record));
               // The answer names the batch that is actually active after the write, read back, never the one asked for.
               active = await activeBatchOf(member);
               isMine = !!active && active.version === batch && active.sha256 === req.target_sha256;
             } catch (e) {
               // The use is already spent: the answer says so plainly instead of failing the call.
-              recordProblem = String(e?.code ?? e?.message ?? e).slice(0, 80);
+              // Never empty: an error with no code and no message would otherwise read as no problem at all.
+              recordProblem = String(e?.code || e?.message || e || "").slice(0, 80) || "an error with no message";
             }
           }
           await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: active?.version ?? null }), batch_activated: isMine } : {}) }).catch(() => {});
@@ -229,7 +231,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
               : recordProblem
                 ? `The approval's use is spent, but the batch's record couldn't be written or read back (${recordProblem}), so rules batch ${batch} isn't shown as active. Tell the owner.`
                 : isMine
-                  ? `Rules batch ${batch} is now active for ${member}.`
+                  ? wasThere
+                    ? `Rules batch ${batch} was already active for ${member}, with these bytes; nothing changed.`
+                    : `Rules batch ${batch} is now active for ${member}.`
                   : `The approval's use is spent, but rules batch ${batch} is not the active one for ${member}${active ? `: batch ${active.version} (${active.sha256.slice(0, 12)}) is` : ""}. Tell the owner.`;
           return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: shownBatch(active) }), batch_activated: isMine } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}` };
         }
@@ -270,6 +274,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       throw bad("carries an approval for something other than this seat's rules batch");
     if (p.target !== r.target || p.target_sha256 !== r.sha256 || p.nonce !== r.approval_nonce || canonBatch(want[1]) !== r.version || r.member !== m)
       throw bad("doesn't match the approval it carries");
+    // The record sits under its own version's name, and names whole bytes: a record filed under another version's name
+    // would block that version's own record.
+    if (name !== `${batchPrefix(m)}${r.version}` || !/^[0-9a-f]{64}$/.test(String(r.sha256))) throw bad("isn't filed under its own version, or names no sha256");
     // A spent use of that approval, recorded by the gate for this seat and this batch (its member, action, target and
     // sha256), not only a file of that name.
     let spent = false;
@@ -404,7 +411,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     // The output stays on the owner's side unless the step says to show it: hiding the key's exact text is
     // only a filter, and a program's output can carry the key in another form.
     // Each stream hidden on its own, then joined, stderr after stdout (hideKey says why).
-    const out1 = hide(result.stdout ?? result.out ?? "");
+    const out1 = hide(result.stdout ?? "");
     const out2 = hide(result.stderr ?? "");
     const shown = out2 ? `${out1}${out1 && !out1.endsWith("\n") ? "\n" : ""}--- stderr ---\n${out2}` : out1;
     const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
