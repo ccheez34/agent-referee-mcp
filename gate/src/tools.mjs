@@ -89,7 +89,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   async function decide(req, opts = {}) {
     if (req.action !== "rule_change" || typeof req.target !== "string" || !req.target.startsWith(BATCH_PREFIX)) return decideNow(req, opts);
     try {
-      return await state.withMutex(`batchlock-${sha256(member).slice(0, 12)}`, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs });
+      // A holder's lock is judged stale only after five minutes (6.0's AB-3): a decision that waits on a slow approvals
+      // page keeps it, and a crashed holder blocks batches for five minutes at most.
+      return await state.withMutex(`batchlock-${sha256(member).slice(0, 12)}`, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs, staleMs: 300_000 });
     } catch (e) {
       if (!/is busy/.test(String(e?.message))) throw e;
       const base = { action: req.action, target: req.target, member, policy_version: policy.version };
@@ -185,7 +187,18 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
           let active = null;
           let isMine = false;
           if (batch !== null) {
-            const record = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version };
+            // The record keeps the owner's signed approval itself (6.0's AB-2), so a record planted in the state folder
+            // can't become the anchor: every read verifies it with the policy's pinned keys.
+            let signedDoc = null;
+            for (const r of records) {
+              if (!r?.payload || r.payload.nonce !== a.nonce) continue;
+              const v = await sortRecords([r], policy.approval_keys);
+              if (v.approvals.length === 1 && v.approvals[0].canonical === a.canonical) {
+                signedDoc = { payload: r.payload, signature: r.signature, algorithm: r.algorithm, public_key: r.public_key };
+                break;
+              }
+            }
+            const record = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version, approval: signedDoc };
             // Written once (an atomic link), and under the batch lock above; false when this version is already recorded.
             await state.createOnce(`${batchPrefix(member)}${batch}`, record);
             // The answer names the batch that is actually active after the write, read back, never the one asked for.
@@ -216,11 +229,27 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   // ---------- active_batch (0.8.4): which rules batch the owner activated for this seat ----------
   // Records are per seat (an approval names one member), named by a hash of the member so no name can collide.
   const batchPrefix = (m) => `batch-${sha256(m).slice(0, 12)}-`;
+  // Every record is checked against the owner's signed approval it carries (6.0's AB-2): signed by one of the policy's
+  // approval keys, a rule_change for this seat, and its target and sha256 the record's own. A record that fails is not
+  // skipped: the read throws, so active_batch says unreadable and a batch is refused, and the owner looks at the folder.
+  async function verifiedBatch(r, m, name) {
+    const bad = (why) => Object.assign(new Error(`batch record ${name} ${why}`), { code: "EBADBATCH" });
+    if (!r || typeof r !== "object") throw bad("can't be read");
+    if (!r.approval?.payload) throw bad("carries no signed approval");
+    const v = await sortRecords([r.approval], policy.approval_keys);
+    if (v.approvals.length !== 1) throw bad("carries an approval no key of the policy signed");
+    const p = v.approvals[0];
+    const want = BATCH_VERSION.exec(String(p.target ?? "").slice(BATCH_PREFIX.length));
+    if (p.type !== "approval" || p.action !== "rule_change" || p.member !== m || !String(p.target).startsWith(BATCH_PREFIX) || !want)
+      throw bad("carries an approval for something other than this seat's rules batch");
+    if (p.target !== r.target || p.target_sha256 !== r.sha256 || p.nonce !== r.approval_nonce || canonBatch(want[1]) !== r.version || r.member !== m)
+      throw bad("doesn't match the approval it carries");
+    return r;
+  }
   async function activeBatchOf(m) {
     let best = null;
     for (const n of await state.list(batchPrefix(m))) {
-      const r = await state.read(n);
-      if (!r || r.member !== m || typeof r.version !== "string" || !BATCH_VERSION.test(r.version)) continue;
+      const r = await verifiedBatch(await state.read(n), m, n);
       if (!best || compareBatch(r.version, best.version) > 0) best = r;
     }
     return best;

@@ -8,9 +8,11 @@
   version, the sha256, the approval, its key, when, the policy version). A lower version, or the same version with
   other bytes, is refused before any approval is looked at, so it spends nothing. The checks, the spend and the record
   happen under the seat's own batch lock (a file in the gate's state), so two activations at once can't both pass, and
-  the answer names the batch that is actually active once the record is written. `active_batch` gives the newest
-  record, says when there is none, and says "unreadable" when the gate can't read its own records, so a start check
-  can stop.
+  the answer names the batch that is actually active once the record is written. Each record keeps the owner's signed
+  approval, and every read verifies it with the policy's pinned keys and checks it names this seat's rule change with
+  the record's own version and sha256: a record planted in the gate's folder, or one changed after it was written,
+  makes the read fail rather than becoming the active batch. `active_batch` gives the newest record, says when there
+  is none, and says "unreadable" when the gate can't read or verify its own records, so a start check can stop.
 
 - **An authorization pass over the gate** (after a report on failures in MCP servers like this one, and the team's
   attack plan). Every tool the gate offers now has an entry saying who it is for (owner-only, or this seat's own

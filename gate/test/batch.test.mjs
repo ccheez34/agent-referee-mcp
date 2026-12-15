@@ -3,7 +3,7 @@
 // tool says which batch is active. A lower version, or the same version with other bytes, is refused and spends nothing.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gate, approval } from "./helpers.mjs";
+import { gate, approval, forger } from "./helpers.mjs";
 import { createHash } from "node:crypto";
 import { canonBatch, compareBatch } from "../src/tools.mjs";
 
@@ -177,4 +177,46 @@ test("a busy batch lock is a plain refusal that spends nothing", async () => {
   assert.equal(await usesOf(g, a), 0);
   await g.state.remove(lock);
   assert.equal((await activate(g, "0.4", H1)).allowed, true);
+});
+
+// ---------- 6.0's AB-2: a record must carry the owner's signed approval ----------
+const recordName = (member, version) => `batch-${createHash("sha256").update(member, "utf8").digest("hex").slice(0, 12)}-${version}`;
+
+test("a record planted in the gate's folder never becomes the anchor: active_batch says unreadable and a real batch is refused, not ruled older (6.0's AB-2)", async () => {
+  const real = batchApproval("8", H1);
+  const g = await gate({ records: [real] });
+  const planted = { member: "3.0", version: "999", target: "rules-batch:999", sha256: H2, approval_nonce: "f".repeat(32), approval_key: "x", activated_at: "2026-12-14T00:00:00.000Z", policy_version: "test-1" };
+  assert.equal(await g.state.createOnce(recordName("3.0", "999"), planted), true);
+  const b = await g.call("active_batch", {});
+  assert.equal(b.state, "unreadable");
+  assert.equal(b.active, null);
+  const r = await activate(g, "8", H1);
+  assert.equal(r.allowed, false);
+  assert.match(r.summary, /can't read its own records/);
+  assert.doesNotMatch(r.summary, /older than/);
+  assert.equal(await usesOf(g, real), 0);
+});
+
+test("a record whose signed approval is for another version or other bytes, or signed by a key outside the policy, is refused the same way", async () => {
+  const g = await gate({ records: [batchApproval("0.4", H1)] });
+  assert.equal((await activate(g, "0.4", H1)).allowed, true);
+  const good = await g.state.read(recordName("3.0", "0.4"));
+  assert.ok(good.approval?.signature, "the record keeps the signed approval");
+  // the same signed approval, claimed for a higher version
+  await g.state.createOnce(recordName("3.0", "5"), { ...good, version: "5", target: "rules-batch:5" });
+  assert.equal((await g.call("active_batch", {})).state, "unreadable");
+  await g.state.remove(recordName("3.0", "5"));
+  // other bytes under the real version's approval
+  await g.state.createOnce(recordName("3.0", "0.4.1"), { ...good, version: "0.4.1", sha256: H2 });
+  assert.equal((await g.call("active_batch", {})).state, "unreadable");
+  await g.state.remove(recordName("3.0", "0.4.1"));
+  // an approval signed by a key the policy doesn't list
+  const forged = approval({ action: "rule_change", target: "rules-batch:6", target_sha256: H2 }, forger);
+  await g.state.createOnce(recordName("3.0", "6"), { member: "3.0", version: "6", target: "rules-batch:6", sha256: H2, approval_nonce: forged.payload.nonce, approval: forged });
+  assert.equal((await g.call("active_batch", {})).state, "unreadable");
+  await g.state.remove(recordName("3.0", "6"));
+  // with the planted ones gone, the real record reads again
+  const back = await g.call("active_batch", {});
+  assert.equal(back.state, "readable");
+  assert.equal(back.active.version, "0.4");
 });
