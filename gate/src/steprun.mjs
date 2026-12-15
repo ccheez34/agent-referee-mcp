@@ -1,4 +1,4 @@
-// run_step's two risky parts (0.8.4, after 6.0's RS1 and RS2): reading a session's file without being raced into
+// run_step's two risky parts (0.8.4): reading a session's file without being raced into
 // reading another, and running the step so that nothing it starts outlives it holding the key.
 import { open, readdir, readFile, writeFile, readlink } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -29,7 +29,7 @@ export function fileNameProblem(name, { windows = process.platform === "win32" }
 // case are refused here, on the safe side; the reader's check of true paths decides the rest.
 const foldAscii = (p) => p.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
-// Reads a session's file for a step (6.0's RS1 and RS6). The file must sit directly in the step's folder (no
+// Reads a session's file for a step. The file must sit directly in the step's folder (no
 // subfolders), and it is reached from a handle on that folder, never by its name again:
 // - Linux: the folder is opened once (O_DIRECTORY, O_NOFOLLOW, so a folder swapped for a link is refused), its true
 //   path read back from the handle, and the file opened through the handle (/proc/self/fd/<n>/<name>, as openat does)
@@ -177,7 +177,7 @@ async function readInsideWindows(dir, name, scratchDir) {
 // Windows: the program runs inside a job object that kills every process in it when the job's last handle closes
 // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, no breakaway allowed), created by a small launcher in Windows PowerShell 5.1
 // that starts the program suspended, puts it in the job, then lets it run; the launcher waits for the program and
-// exits with its code, which closes the job, so nothing the step started, detached or not, outlives it (6.0's RS2).
+// exits with its code, which closes the job, so nothing the step started, detached or not, outlives it.
 // Elsewhere: the program leads its own process group, which is killed when it exits or times out; on Linux, any
 // process of this user still holding the key in its environment is killed too. A process that leaves the group and
 // scrubs its environment can survive on Linux and macOS: the README says so, and a step's program must never run code
@@ -287,7 +287,7 @@ async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envN
 }
 
 // Linux only: kill the processes that carry this run's own mark in their environment (a detached child the group kill
-// missed), never a process just because it holds the key: the owner's own shell may hold it too (6.0's RS7). The mark
+// missed), never a process just because it holds the key: the owner's own shell may hold it too. The mark
 // is a random value only this run's processes inherit. Reads /proc/<pid>/environ, which only the same user can read.
 async function killMarked(mark, exceptPid) {
   if (process.platform !== "linux" || !mark) return 0;

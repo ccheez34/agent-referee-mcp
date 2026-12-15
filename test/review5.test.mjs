@@ -1,5 +1,5 @@
 // review-5 in the MCP: the route, the paid-only and panel guards before anything is sent, and the receipt check
-// (the client's review-5 checks) on a vector from the server's own code (5.0's review5-vectors.json, f1e49a462ce2).
+// (the client's review-5 checks) on a vector from the server's own code (review5-vectors.json).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync } from "node:fs";

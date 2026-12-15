@@ -1,4 +1,4 @@
-// 0.8.4 (6.0's WK1): the policy loader refuses keys anyone could sign for: the 8 small-order points, non-canonical
+// 0.8.4: the policy loader refuses keys anyone could sign for: the 8 small-order points, non-canonical
 // encodings and encodings off the curve. The small-order points are found here by arithmetic ([L]Q for random curve
 // points Q), not copied from a list, and L itself is checked against real keys.
 import { test } from "node:test";

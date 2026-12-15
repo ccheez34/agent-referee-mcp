@@ -171,7 +171,7 @@ test("planted: keeping a log aside never replaces a file already holding the nam
   assert.equal(names.length, 0);
 });
 
-// 0.8.1, 6.0's 0837 (GL3 and suggestions 1 and 3).
+// 0.8.1: the chain's first line, and the planted cases after it.
 test("planted (GL3): a chained log whose first line lost its prev is chained onto, not moved aside; line 1 is named", async () => {
   const g = await gateWithLines(3);
   const lines = (await readFile(logPath(g), "utf8")).trimEnd().split("\n");

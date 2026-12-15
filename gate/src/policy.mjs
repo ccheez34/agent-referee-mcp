@@ -9,7 +9,7 @@ const KEY = /^[A-Za-z0-9+/]{43}=$/; // a base64 Ed25519 public key (32 bytes)
 const canonicalKey = (k) => KEY.test(k) && Buffer.from(k, "base64").length === 32 && Buffer.from(k, "base64").toString("base64") === k;
 const SUBJECT_OF = { L0: "sha256", L1: "commit", L2: "sha256" };
 
-// 0.8.4 (6.0's WK1): a key on the policy must be a point of the prime-order group, in its one canonical encoding.
+// 0.8.4: a key on the policy must be a point of the prime-order group, in its one canonical encoding.
 // A small-order point (one of the 8 whose 8th multiple is the identity) lets anyone make a signature that verifies
 // (R the identity, S zero), and nobody holds its private key; a non-canonical or off-curve encoding is refused too.
 // Plain BigInt Edwards arithmetic (curve25519, a = -1), kept in this one file so the loader stays self-contained.
@@ -49,7 +49,7 @@ export function edAdd([x1, y1], [x2, y2]) {
   const t = (ED_D * x1 * x2 % ED_P) * y1 * y2 % ED_P;
   return [edMod((x1 * y2 + y1 * x2) * edInv(1n + t)), edMod((y1 * y2 + x1 * x2) * edInv(1n - t))];
 }
-// 0.8.4 (6.0's WK2): a real key with a small-order point added is outside the prime-order subgroup. Only its holder can
+// 0.8.4: a real key with a small-order point added is outside the prime-order subgroup. Only its holder can
 // sign, but its signatures verify under some libraries' rules and not others', so it is refused too: [L]A must be the
 // identity. Extended coordinates (X, Y, Z, T), so the multiplication needs no inversion per step.
 const ED_L = 2n ** 252n + 27742317777372353535851937790883648493n;

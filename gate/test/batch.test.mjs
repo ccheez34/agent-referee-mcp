@@ -139,7 +139,7 @@ test("versions: whole numbers in one spelling, compared as numbers", () => {
   assert.equal(canonBatch("7"), "7");
 });
 
-test("two activations of one version with different bytes at once: one wins, the other is refused and spends nothing (6.0's 1738)", async () => {
+test("two activations of one version with different bytes at once: one wins, the other is refused and spends nothing", async () => {
   const a1 = batchApproval("7", H1);
   const a2 = batchApproval("7", H2);
   const g = await gate({ records: [a1, a2] });
@@ -177,10 +177,10 @@ test("a busy batch lock is a plain refusal that spends nothing", async () => {
   assert.equal((await activate(g, "4", H1)).allowed, true);
 });
 
-// ---------- 6.0's AB-2: a record must carry the owner's signed approval ----------
+// ---------- a record must carry the owner's signed approval ----------
 const recordName = (member, version) => `batch-${createHash("sha256").update(member, "utf8").digest("hex").slice(0, 12)}-${version}`;
 
-test("a record planted in the gate's folder never becomes the anchor: active_batch says unreadable and a real batch is refused, not ruled older (6.0's AB-2)", async () => {
+test("a record planted in the gate's folder never becomes the anchor: active_batch says unreadable and a real batch is refused, not ruled older", async () => {
   const real = batchApproval("8", H1);
   const g = await gate({ records: [real] });
   const planted = { member: "3.0", version: "999", target: "rules-batch:999", sha256: H2, approval_nonce: "f".repeat(32), approval_key: "x", activated_at: "2026-12-14T00:00:00.000Z", policy_version: "test-1" };

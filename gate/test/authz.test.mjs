@@ -1,4 +1,4 @@
-// 0.8.4's authorization pass (after the Duet report on failures in MCP servers like this one, and 6.0's 1333 point 4):
+// 0.8.4's authorization pass (after a report on failures in MCP servers like this one, and an attack plan):
 // every tool and every action has a decision about who may use it; run_step's file names can't be read as something
 // else on Windows, and a folder spelled another way can't move the read; a planted key is searched for on every output
 // path; the step's program gets only the minimal environment.

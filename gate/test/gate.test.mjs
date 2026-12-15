@@ -596,7 +596,7 @@ test("on_default_branch: required and absent, false or unknown is refused; trunc
   assert.throws(() => loadPolicy(text, sha256OfText(text)), /L1 requirements only/);
 });
 
-// ---------------- the command form, for hooks (2.0's 1126, point 6) ----------------
+// ---------------- the command form, for hooks ----------------
 
 test("check command: exit 0 only when allowed (spending one use), 1 when not, 2 when the gate can't run", async () => {
   const { spawnSync } = await import("node:child_process");

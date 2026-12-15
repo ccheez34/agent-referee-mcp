@@ -237,7 +237,7 @@ test("a link, a hard link or a linked folder inside the step's folder runs nothi
   assert.ok(!existsSync(s.marker));
 });
 
-test("a file flipped between a plain file and a link to the key never gets the key read (6.0's RS1)", { skip: !posix && "links need extra rights on Windows" }, async () => {
+test("a file flipped between a plain file and a link to the key never gets the key read", { skip: !posix && "links need extra rights on Windows" }, async () => {
   const s = await setup();
   const secret = join(s.root, "keys", "npm.token");
   const secretSha = sha(Buffer.from(KEY + "\n"));
@@ -286,13 +286,13 @@ await new Promise((r) => setTimeout(r, ${parentSleepsMs}));
   return { r, leaked: existsSync(leak) ? await readFile(leak, "utf8") : null };
 }
 
-test("a detached child the step leaves behind doesn't outlive it with the key (6.0's RS2)", { timeout: 180_000 }, async () => {
+test("a detached child the step leaves behind doesn't outlive it with the key", { timeout: 180_000 }, async () => {
   const { r, leaked } = await leftBehind({ timeout: 30, detachedAfterMs: 1500, parentSleepsMs: 200 });
   assert.equal(r.exit_code, 0, JSON.stringify(r));
   assert.equal(leaked, null, "the left-behind child wrote the key");
 });
 
-test("a step stopped at its time limit takes its children with it (6.0's RS2)", { timeout: 180_000 }, async () => {
+test("a step stopped at its time limit takes its children with it", { timeout: 180_000 }, async () => {
   const { r, leaked } = await leftBehind({ timeout: 1, detachedAfterMs: 3000, parentSleepsMs: 10_000 });
   assert.equal(r.timed_out, true, JSON.stringify(r));
   assert.equal(leaked, null, "a child of the stopped step wrote the key");
@@ -315,7 +315,7 @@ test("Windows: a hard link, or a junction to a folder outside, inside the step's
 });
 
 
-test("a refusal gives back no fingerprint of the file, in the answer or the decision log (6.0's RS8)", async () => {
+test("a refusal gives back no fingerprint of the file, in the answer or the decision log", async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy });
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
@@ -336,7 +336,7 @@ test("a file in a subfolder of the step's folder runs nothing", async () => {
   assert.match(r.summary, /directly in the folder/);
 });
 
-test("Linux: the step's folder swapped for a link to the key's folder never gets the key read (6.0's RS6)", { skip: process.platform !== "linux" && "Linux only", timeout: 120_000 }, async () => {
+test("Linux: the step's folder swapped for a link to the key's folder never gets the key read", { skip: process.platform !== "linux" && "Linux only", timeout: 120_000 }, async () => {
   const s = await setup();
   const keysDir = join(s.root, "keys");
   const keySha = sha(Buffer.from(KEY + "\n"));
@@ -369,7 +369,7 @@ test("Linux: the step's folder swapped for a link to the key's folder never gets
   assert.ok(!existsSync(s.marker));
 });
 
-test("Linux: a process the step never started keeps running, even with the key in its environment (6.0's RS7)", { skip: process.platform !== "linux" && "Linux only", timeout: 60_000 }, async () => {
+test("Linux: a process the step never started keeps running, even with the key in its environment", { skip: process.platform !== "linux" && "Linux only", timeout: 60_000 }, async () => {
   const s = await setup();
   const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { env: { ...process.env, NODE_AUTH_TOKEN: KEY }, stdio: "ignore" });
   try {
@@ -384,7 +384,7 @@ test("Linux: a process the step never started keeps running, even with the key i
   }
 });
 
-test("Windows: the step's folder swapped for a junction to the key's folder never gets the key read (6.0's RS6)", { skip: process.platform !== "win32" && "Windows only", timeout: 600_000 }, async () => {
+test("Windows: the step's folder swapped for a junction to the key's folder never gets the key read", { skip: process.platform !== "win32" && "Windows only", timeout: 600_000 }, async () => {
   const s = await setup();
   const keysDir = join(s.root, "keys");
   const keySha = sha(Buffer.from(KEY + "\n"));

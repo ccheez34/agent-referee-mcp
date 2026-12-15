@@ -182,7 +182,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         continue;
       }
       if (dryRun) {
-        // 0.8.3 (2.0's 0632, 6.0's note of Dec 2): an allowed dry run is logged too, as refused ones are.
+        // 0.8.3: an allowed dry run is logged too, as refused ones are.
         await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used });
         return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
       }
@@ -337,7 +337,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       await state.log({ tool: "run_step", ...base, allowed: false, why, ...more }).catch(() => {});
       return { ...base, allowed: false, ran: false, summary: `Not run: ${summary}` };
     };
-    // The target reaches the program only as one whole argument: never a flag, never empty, never a ".." step (6.0's RS5).
+    // The target reaches the program only as one whole argument: never a flag, never empty, never a ".." step.
     const rest = args.target.slice(s.target_prefix.length);
     if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || !rest || rest.startsWith("-") || /(^|[/:@])\.+($|[/:@])/.test(rest))
       return refuse("target", `the target must start with "${s.target_prefix}", go on with letters, digits and @ . _ : / + - (not a "-" first, no part made only of dots) and not be empty after it.`);
@@ -348,7 +348,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     if (usesFile) {
       if (!s.file_dir) return refuse("config", "this step uses {file} but the owner named no folder for its files (file_dir).");
       if (!args.file) return refuse("file", "this step takes a file; give its full path.");
-      // One handle, three looks at the same file, then the gate's own copy from those bytes (6.0's RS1): the program
+      // One handle, three looks at the same file, then the gate's own copy from those bytes: the program
       // runs on bytes that were inside the folder when read, whatever happens to the path afterwards.
       runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
       await mkdir(runDir, { recursive: true });
@@ -371,7 +371,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step }, shaOnRefusal: false });
     if (!d.allowed) {
       await cleanup();
-      // No fingerprint back on a refusal, in the answer or in the decision log a session can read (6.0's RS8): the owner
+      // No fingerprint back on a refusal, in the answer or in the decision log a session can read: the owner
       // takes the file's sha256 himself when he approves it.
       return { ...base, ...d, ran: false, summary: d.summary.replace(/^Not allowed/, "Not run") };
     }
@@ -398,10 +398,10 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       await mkdir(runDir, { recursive: true });
     }
     const started = Date.now();
-    // The step and everything it starts end together (6.0's RS2): a job object on Windows, a process group elsewhere.
+    // The step and everything it starts end together: a job object on Windows, a process group elsewhere.
     const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, mark });
     await cleanup();
-    // The output stays on the owner's side unless the step says to show it (6.0's RS4): hiding the key's exact text is
+    // The output stays on the owner's side unless the step says to show it: hiding the key's exact text is
     // only a filter, and a program's output can carry the key in another form.
     // Each stream hidden on its own, then joined, stderr after stdout (hideKey says why).
     const out1 = hide(result.stdout ?? result.out ?? "");
