@@ -36,8 +36,9 @@
   names are written to its file, never the values. A test checks the program's whole environment on every system.
 - **The gate won't start with its state folder, or a step's key file, where sessions can reach them:** inside a
   team folder (one holding a `messages` folder and `SEALED-FILES.txt`, at any depth above) or under a Downloads
-  folder. The message names no path. If your gate's folders sit in either place, move them to a folder of their own
-  before installing this version.
+  folder. The message names no path. Both the path as written and where it really leads are judged, so a link or
+  junction elsewhere that leads into either place, or Windows' short name for Downloads, is refused too. If your gate's
+  folders sit in either place, move them to a folder of their own before installing this version.
 - **File names Windows reads as something else are refused before the reader starts:** a `:` (a stream of a file, or
   a drive's own folder), a trailing dot or space (Windows drops them, so two spellings reach one file), device names
   such as CON, NUL, COM1 and LPT1 with or without an extension, and `< > " | ? *`. The first look at the folder folds

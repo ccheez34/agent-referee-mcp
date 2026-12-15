@@ -56,3 +56,20 @@ test("the gate won't start with its state or a step's key file in a team folder"
   const withKey = await write({ npm_publish: step });
   await assert.rejects(loadGateConfig({ ...withKey, GATE_STATE_DIR: join(safe, "state2") }), /key file of step "npm_publish" is inside a team folder/);
 });
+
+test("a link or junction outside the team folder that leads into it is refused, as is one that leads under Downloads (6.0's CU-1)", async () => {
+  const { symlink } = await import("node:fs/promises");
+  const team = await teamFolder();
+  await mkdir(join(team, "gate"));
+  const outside = await mkdtemp(join(tmpdir(), "custody-link-"));
+  const link = join(outside, "gate-link");
+  await symlink(join(team, "gate"), link, "junction");
+  assert.match(await custodyProblem(join(link, "state"), "GATE_STATE_DIR"), /inside a team folder/);
+  assert.match(await custodyProblem(link, "GATE_STATE_DIR"), /inside a team folder/);
+  const dl = join(outside, "Downloads", "deep");
+  await mkdir(dl, { recursive: true });
+  const link2 = join(outside, "innocent-name");
+  await symlink(dl, link2, "junction");
+  assert.match(await custodyProblem(join(link2, "state"), "GATE_STATE_DIR"), /under a Downloads folder/);
+  assert.equal(await custodyProblem(join(outside, "plain", "state"), "GATE_STATE_DIR"), null);
+});
