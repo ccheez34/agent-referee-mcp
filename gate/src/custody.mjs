@@ -37,8 +37,20 @@ async function realOrNearest(path) {
   }
 }
 
-/** Why `path` is a place sessions can reach (a sentence naming `what`), or null. */
-export async function custodyProblem(path, what) {
+/** Why `path` is a place sessions can reach (a sentence naming `what`), or null. With `file`, the path is a key file:
+ * its own real place is judged (a key file that is itself a link is followed), and a second name (a hard link, which a
+ * real path can't show) is refused. */
+export async function custodyProblem(path, what, { file = false } = {}) {
+  // A ".." after a link goes up from where the link leads, while resolve() would drop it as text: refused outright.
+  if (String(path).split(/[\\/]+/).includes("..")) return `${what} has a ".." part, which a link before it could send anywhere. Give the full path without one.`;
+  if (file) {
+    try {
+      const st = await stat(path);
+      if (st.nlink > 1) return `${what} has a second name (a hard link), so it may also sit somewhere sessions reach. Give the key a file with one name only.`;
+    } catch (e) {
+      if (e?.code !== "ENOENT") return `${what} can't be checked (${String(e?.code ?? "error")}). Put it where the gate can read it, outside any team folder and outside Downloads.`;
+    }
+  }
   let real;
   try {
     real = await realOrNearest(path);

@@ -8,7 +8,10 @@
   - each output stream is decoded as text on its own, so a key that isn't plain ASCII, split across two writes, is
     still found whole and hidden;
   - on Windows, a name passed twice (`PATH` and `Path`) goes into the step's environment once;
-  - the custody check refuses a path whose real place it can't read (no access, a link loop) instead of passing it;
+  - the custody check refuses a path whose real place it can't read (no access, a link loop) instead of passing it,
+    judges a step's key file by its own real place (a key file that is a link is followed) and refuses one with a
+    second name (a hard link), and refuses a path with a ".." part outright (after a link, ".." goes up from where
+    the link leads);
   - a rules batch: the owner's signed approval is found before any use is spent (without it nothing is spent); a
     failed write or read-back after the spend is answered plainly instead of failing the call; only the batch lock's
     own busy answer is a "nothing spent" refusal; a record also needs a spent use of its approval; answers no longer
