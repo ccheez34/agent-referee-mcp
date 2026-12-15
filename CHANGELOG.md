@@ -2,6 +2,13 @@
 
 ## 0.8.4 (not yet released)
 
+- **The gate records which rules batch is active, per seat** (`active_batch`, a new read-only tool). The owner
+  activates a batch of rule changes for a seat by approving a `rule_change` for `rules-batch:<version>` with the sha256
+  of the batch's manifest; when an allowed `check_action` spends that approval, the gate writes a record once (the
+  version, the sha256, the approval, its key, when, the policy version). A lower version, or the same version with
+  other bytes, is refused before any approval is looked at, so it spends nothing. `active_batch` gives the newest record,
+  says when there is none, and says "unreadable" when the gate can't read its own records, so a start check can stop.
+
 - **An authorization pass over the gate** (after a report on failures in MCP servers like this one, and the team's
   attack plan). Every tool the gate offers now has an entry saying who it is for (owner-only, or this seat's own
   bookkeeping): the gate won't start with a tool that has none, and a test fails if an entry names no tool. Every

@@ -30,7 +30,29 @@ export const GATE_TOOL_ACCESS = Object.freeze({
   canary: "seat",
   decision_log: "seat",
   budget: "seat",
+  active_batch: "seat",
 });
+
+// Rules batches (0.8.4): the owner activates a batch of rule changes for a seat by approving a rule_change for
+// "rules-batch:<version>" with the sha256 of the batch's manifest; the gate records it when the approval is spent, and a
+// read-only tool says which batch is active. A batch never goes back to a lower version, and a version never changes its
+// bytes. Versions are numbers with dots, an optional "v" first; trailing ".0" parts don't make a new version.
+export const BATCH_PREFIX = "rules-batch:";
+const BATCH_VERSION = /^v?(\d{1,6}(?:\.\d{1,6}){0,3})$/;
+export function canonBatch(v) {
+  const parts = v.split(".").map(Number);
+  while (parts.length > 1 && parts.at(-1) === 0) parts.pop();
+  return parts.join(".");
+}
+export function compareBatch(a, b) {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
 
 export function createGateTools({ policy, state, member, approvalsSource, now = () => Date.now(), fetchImpl = fetch, mutexTimeoutMs = 5000 }) {
   if (!member || !/^[A-Za-z0-9._-]{1,40}$/.test(member)) throw new Error("GATE_MEMBER must name this session's member (letters, digits, . _ -), set by the owner.");
@@ -72,6 +94,29 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     if (canaryProblem) {
       await state.log({ tool, ...extra, ...base, allowed: false, why: "canary" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: `Not allowed: ${canaryProblem}` };
+    }
+    // A rules batch (0.8.4) is checked before any approval is looked at, so a refused one spends nothing.
+    let batch = null;
+    if (req.action === "rule_change" && req.target.startsWith(BATCH_PREFIX)) {
+      const refuseBatch = async (why, summary) => {
+        await state.log({ tool, ...extra, ...base, allowed: false, why }).catch(() => {});
+        return { ...base, allowed: false, owner_only: true, summary: `Not allowed: ${summary}` };
+      };
+      const m = BATCH_VERSION.exec(req.target.slice(BATCH_PREFIX.length));
+      if (!m) return refuseBatch("batch version", `a rules batch's target is "${BATCH_PREFIX}" and its version in numbers, like ${BATCH_PREFIX}0.4 or ${BATCH_PREFIX}v0.4.`);
+      if (!req.target_sha256) return refuseBatch("batch sha256", "a rules batch needs the sha256 of its manifest (target_sha256), so the gate records which bytes are active.");
+      batch = canonBatch(m[1]);
+      let active;
+      try {
+        active = await activeBatchOf(member);
+      } catch (e) {
+        return refuseBatch("state unreadable", `the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't tell which rules batch is active. Tell the owner.`);
+      }
+      if (active) {
+        const c = compareBatch(batch, active.version);
+        if (c < 0) return refuseBatch("batch lower", `rules batch ${batch} is older than the active batch ${active.version} for ${member}; a batch never goes back.`);
+        if (c === 0 && active.sha256 !== req.target_sha256) return refuseBatch("batch changed", `rules batch ${batch} is already active for ${member} with other bytes (${active.sha256.slice(0, 12)}); changed rules need a new version.`);
+      }
     }
     let records;
     try {
@@ -124,8 +169,14 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       }
       for (let k = 1; k <= a.max_uses; k++) {
         if (await state.createOnce(`use-${a.nonce}-${k}`, { member, at: new Date(now()).toISOString(), action: req.action, target: req.target, target_sha256: req.target_sha256 })) {
-          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k });
-          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. Do the step now.` };
+          let activated = null;
+          if (batch !== null) {
+            activated = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version };
+            // false when this version is already recorded: the same bytes, as checked above
+            await state.createOnce(`${batchPrefix(member)}${batch}`, activated);
+          }
+          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(activated ? { active_batch: batch } : {}) });
+          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(activated ? { active_batch: activated } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${activated ? `Rules batch ${batch} is now active for ${member}.` : "Do the step now."}` };
         }
       }
       reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
@@ -142,6 +193,31 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       reasons: reasons.slice(0, 20),
       summary: `Not allowed: "${req.action}" is owner-only and no approval from the owner fits this exact target${reasons.length ? ` (${reasons[0]})` : ""}. Ask the owner; only an approval signed with the owner's key opens it.`,
     };
+  }
+
+  // ---------- active_batch (0.8.4): which rules batch the owner activated for this seat ----------
+  // Records are per seat (an approval names one member), named by a hash of the member so no name can collide.
+  const batchPrefix = (m) => `batch-${sha256(m).slice(0, 12)}-`;
+  async function activeBatchOf(m) {
+    let best = null;
+    for (const n of await state.list(batchPrefix(m))) {
+      const r = await state.read(n);
+      if (!r || r.member !== m || typeof r.version !== "string" || !BATCH_VERSION.test(r.version)) continue;
+      if (!best || compareBatch(r.version, best.version) > 0) best = r;
+    }
+    return best;
+  }
+  const noArgsSchema = { type: "object", properties: {}, additionalProperties: false };
+  async function activeBatch(args) {
+    check(args, noArgsSchema);
+    let rec;
+    try {
+      rec = await activeBatchOf(member);
+    } catch (e) {
+      return { member, state: "unreadable", active: null, summary: `The gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't say which rules batch is active. Stop, and tell the owner.` };
+    }
+    if (!rec) return { member, state: "readable", active: null, summary: `No rules batch has been activated for ${member} at this gate.` };
+    return { member, state: "readable", active: rec, summary: `Rules batch ${rec.version} (sha256 ${rec.sha256.slice(0, 12)}) is active for ${member}, since ${rec.activated_at}, on the owner's approval ${String(rec.approval_nonce).slice(0, 8)}.` };
   }
 
   // ---------- run_step (0.8.4): a step whose key the gate holds ----------
@@ -675,6 +751,14 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       inputSchema: logSchema,
       annotations: { title: "Decision log", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: decisionLog,
+    },
+    {
+      name: "active_batch",
+      title: "Which rules batch is active for this seat",
+      description: `Says which batch of rule changes the owner has activated for this seat: its version, the sha256 of its manifest, when, and on which approval. A batch is activated by an allowed check_action for rule_change on "${BATCH_PREFIX}<version>" with the manifest's sha256; a lower version, or the same version with other bytes, is refused. Says "unreadable" if the gate can't read its own records: then stop. Read only.`,
+      inputSchema: noArgsSchema,
+      annotations: { title: "Active rules batch", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      handler: activeBatch,
     },
     {
       name: "budget",
