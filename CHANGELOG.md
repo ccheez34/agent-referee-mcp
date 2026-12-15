@@ -16,6 +16,16 @@
     failed write or read-back after the spend is answered plainly instead of failing the call; only the batch lock's
     own busy answer is a "nothing spent" refusal; a record also needs a spent use of its approval; answers no longer
     carry the signed approval document, and the key they name is the one that verified it.
+- **After a second look at those fixes:**
+  - the custody check refuses a link (or junction) on the path that leads nowhere yet, as the folder itself, on its
+    path or as a key file, instead of walking past it as a part that doesn't exist; refuses a path where nothing exists,
+    not even its drive; refuses instead of passing when a team folder's marks can't be read (no access, a loop); and on
+    Windows reads "Downloads." and "Downloads " as Downloads, as Windows does;
+  - the gate won't start with a tool whose access entry is neither owner-only nor this seat's;
+  - a rules batch's record counts as spent only when a use record of its approval names this seat, `rule_change`,
+    and the record's own target and sha256; when the record can't be written or read back after the spend, the
+    answer leaves `active_batch` out (with `record_problem`), so it can't be read as "none active"; and the batch
+    lock's busy answer is told apart by its code and the lock's name, never by its words.
 
 - **The gate records which rules batch is active, per seat** (`active_batch`, a new read-only tool). The owner
   activates a batch of rule changes for a seat by approving a `rule_change` for `rules-batch:<version>` with the sha256

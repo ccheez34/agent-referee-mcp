@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { GATE_TOOL_ACCESS } from "../src/tools.mjs";
+import { GATE_TOOL_ACCESS, toolAccessProblem } from "../src/tools.mjs";
 import { readInsideFolder, fileNameProblem, StepFileError } from "../src/steprun.mjs";
 import { gate, approval, policyObject } from "./helpers.mjs";
 
@@ -240,4 +240,14 @@ setTimeout(() => { process.stdout.write(Buffer.concat([key.subarray(cut), Buffer
   assert.ok(!JSON.stringify(r).includes(keyText), r.output);
   assert.ok(!r.output.includes("\ufffd"), "no broken character");
   assert.match(r.output, /k \[key hidden\]/);
+});
+
+// ---------- after the re-check of Dec 15 ----------
+
+test("the start refuses a tool with no access entry, or an entry that is neither owner_only nor seat", () => {
+  assert.match(toolAccessProblem(["check_action", "new_tool"]), /no access entry \(new_tool\), so it won't start/);
+  assert.match(toolAccessProblem(["a", "b"], { a: "seat", b: "open" }), /entry for b is neither "owner_only" nor "seat"/);
+  assert.match(toolAccessProblem(["a"], { a: "Owner_Only" }), /neither/, "the kinds are exact");
+  assert.equal(toolAccessProblem(["a", "b"], { a: "seat", b: "owner_only" }), null);
+  assert.equal(toolAccessProblem(Object.keys(GATE_TOOL_ACCESS)), null, "the gate's own map passes");
 });
