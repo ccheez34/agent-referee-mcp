@@ -8,8 +8,11 @@ import { createJudgeTool } from "./judge-tool.mjs";
 import { proofRequest, checkProof, checksLine, PROOF_FORMAT, NEVER_AN_APPROVAL } from "./proof.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
 
-/** The advice tier's signed payload format (the service's advice-3, team allowance only for now). */
-export const ADVICE_FORMAT = "agent-referee-advice-v1";
+/** The advice tier's signed payload formats this version accepts (the service's advice-3, team allowance only for now).
+ * v2 is the same payload from a service whose prompt fences the work with a random boundary token; both are taken so
+ * the tool keeps working across that deploy. ADVICE_FORMAT is the first, kept for callers of 0.8.4's early builds. */
+export const ADVICE_FORMATS = Object.freeze(["agent-referee-advice-v1", "agent-referee-advice-v2"]);
+export const ADVICE_FORMAT = ADVICE_FORMATS[0];
 
 /** Prices in micro-USDC as at this release, for the tool's text and the multi-part tiers. A paid single-output review
  * pays the service's live price instead (GET /reviewers, read just before paying), which is also its cap and what the
@@ -641,7 +644,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (signed === undefined) signed = await verifySignature(receipt, pinned).catch(() => false);
     if (!signed) problems.push("The receipt's signature doesn't check out against the service's key.");
     if (p.type !== "advice") problems.push('The receipt\'s type isn\'t "advice".');
-    if (p.format_version !== ADVICE_FORMAT) problems.push(`The receipt's format is ${JSON.stringify(p.format_version ?? null)}, not ${ADVICE_FORMAT}.`);
+    if (!ADVICE_FORMATS.includes(p.format_version)) problems.push(`The receipt's format is ${JSON.stringify(p.format_version ?? null)}, not one this version knows (${ADVICE_FORMATS.join(", ")}).`);
     if (p.tier !== "advice-3") problems.push(`The receipt's tier is ${JSON.stringify(p.tier ?? null)}, not advice-3.`);
     if (!Array.isArray(p.advice)) problems.push("The receipt holds no list of advice.");
     if (task !== undefined && p.task_sha256 !== (await sha256Hex(task))) problems.push("The receipt is about another task (its task_sha256 differs from this task's).");
