@@ -36,22 +36,20 @@ export const GATE_TOOL_ACCESS = Object.freeze({
 // Rules batches (0.8.4): the owner activates a batch of rule changes for a seat by approving a rule_change for
 // "rules-batch:<version>" with the sha256 of the batch's manifest; the gate records it when the approval is spent, and a
 // read-only tool says which batch is active. A batch never goes back to a lower version, and a version never changes its
-// bytes. Versions are numbers with dots, an optional "v" first; trailing ".0" parts don't make a new version.
+// bytes. A version is a whole number in one spelling: 1 to 6 digits, no leading zero, no "v", no dots (the team's
+// whole-number batches: 7, then 8, 9 and on), so a version's name is its target string and an approval for 70 never
+// fits a call for 7. A version more than BATCH_JUMP above the active one, or above BATCH_FIRST_MAX with none active, is
+// refused before any approval is looked at, so a mistyped number never comes into force (there is no way back down).
 export const BATCH_PREFIX = "rules-batch:";
-const BATCH_VERSION = /^v?(\d{1,6}(?:\.\d{1,6}){0,3})$/;
+export const BATCH_JUMP = 10;
+export const BATCH_FIRST_MAX = 1000;
+const BATCH_VERSION = /^([1-9]\d{0,5})$/;
 export function canonBatch(v) {
-  const parts = v.split(".").map(Number);
-  while (parts.length > 1 && parts.at(-1) === 0) parts.pop();
-  return parts.join(".");
+  return String(Number(v));
 }
 export function compareBatch(a, b) {
-  const x = a.split(".").map(Number);
-  const y = b.split(".").map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d) return d < 0 ? -1 : 1;
-  }
-  return 0;
+  const d = Number(a) - Number(b);
+  return d < 0 ? -1 : d > 0 ? 1 : 0;
 }
 
 export function createGateTools({ policy, state, member, approvalsSource, now = () => Date.now(), fetchImpl = fetch, mutexTimeoutMs = 5000 }) {
@@ -118,7 +116,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         return { ...base, allowed: false, owner_only: true, summary: `Not allowed: ${summary}` };
       };
       const m = BATCH_VERSION.exec(req.target.slice(BATCH_PREFIX.length));
-      if (!m) return refuseBatch("batch version", `a rules batch's target is "${BATCH_PREFIX}" and its version in numbers, like ${BATCH_PREFIX}0.4 or ${BATCH_PREFIX}v0.4.`);
+      if (!m) return refuseBatch("batch version", `a rules batch's target is "${BATCH_PREFIX}" and its version as a whole number (1 to 6 digits, no leading zero, no "v", no dots), like ${BATCH_PREFIX}7.`);
       if (!req.target_sha256) return refuseBatch("batch sha256", "a rules batch needs the sha256 of its manifest (target_sha256), so the gate records which bytes are active.");
       batch = canonBatch(m[1]);
       let active;
@@ -131,6 +129,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         const c = compareBatch(batch, active.version);
         if (c < 0) return refuseBatch("batch lower", `rules batch ${batch} is older than the active batch ${active.version} for ${member}; a batch never goes back.`);
         if (c === 0 && active.sha256 !== req.target_sha256) return refuseBatch("batch changed", `rules batch ${batch} is already active for ${member} with other bytes (${active.sha256.slice(0, 12)}); changed rules need a new version.`);
+        if (Number(batch) > Number(active.version) + BATCH_JUMP) return refuseBatch("batch jump", `rules batch ${batch} is more than ${BATCH_JUMP} above the active batch ${active.version} for ${member}. A batch moves up at most ${BATCH_JUMP} at a time, so a mistyped number never comes into force; check the number.`);
+      } else if (Number(batch) > BATCH_FIRST_MAX) {
+        return refuseBatch("batch jump", `rules batch ${batch} is above ${BATCH_FIRST_MAX}, the highest a first batch may be, so a mistyped number never comes into force; check the number.`);
       }
     }
     let records;

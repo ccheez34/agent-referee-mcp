@@ -22,76 +22,76 @@ test("before any batch, active_batch says none", async () => {
 });
 
 test("spending a rule_change approval for rules-batch:<version> activates it, and active_batch says so", async () => {
-  const a = batchApproval("v0.4", H1);
+  const a = batchApproval("4", H1);
   const g = await gate({ records: [a] });
-  const r = await activate(g, "v0.4", H1);
+  const r = await activate(g, "4", H1);
   assert.equal(r.allowed, true, JSON.stringify(r));
-  assert.equal(r.active_batch.version, "0.4");
-  assert.match(r.summary, /Rules batch 0.4 is now active for 3.0/);
+  assert.equal(r.active_batch.version, "4");
+  assert.match(r.summary, /Rules batch 4 is now active for 3.0/);
   const b = await g.call("active_batch", {});
-  assert.equal(b.active.version, "0.4");
+  assert.equal(b.active.version, "4");
   assert.equal(b.active.sha256, H1);
-  assert.equal(b.active.target, "rules-batch:v0.4");
+  assert.equal(b.active.target, "rules-batch:4");
   assert.equal(b.active.approval_nonce, a.payload.nonce);
   assert.equal(b.active.member, "3.0");
   assert.equal(b.active.policy_version, "test-1");
   const log = (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l));
-  assert.ok(log.some((l) => l.active_batch === "0.4" && l.allowed === true));
+  assert.ok(log.some((l) => l.active_batch === "4" && l.allowed === true));
 });
 
 test("a dry run activates nothing", async () => {
-  const g = await gate({ records: [batchApproval("0.4", H1)] });
-  const r = await g.call("check_action", { action: "rule_change", target: "rules-batch:0.4", target_sha256: H1, dry_run: true });
+  const g = await gate({ records: [batchApproval("4", H1)] });
+  const r = await g.call("check_action", { action: "rule_change", target: "rules-batch:4", target_sha256: H1, dry_run: true });
   assert.equal(r.allowed, true);
   assert.equal((await g.call("active_batch", {})).active, null);
 });
 
 test("a lower version is refused before its approval is looked at, so it spends nothing", async () => {
-  const older = batchApproval("0.4", H2);
-  const g = await gate({ records: [batchApproval("0.5", H1), older] });
-  assert.equal((await activate(g, "0.5", H1)).allowed, true);
-  const r = await activate(g, "0.4", H2);
+  const older = batchApproval("4", H2);
+  const g = await gate({ records: [batchApproval("5", H1), older] });
+  assert.equal((await activate(g, "5", H1)).allowed, true);
+  const r = await activate(g, "4", H2);
   assert.equal(r.allowed, false);
-  assert.match(r.summary, /older than the active batch 0.5/);
+  assert.match(r.summary, /older than the active batch 5/);
   assert.equal(await usesOf(g, older), 0, "the older batch's approval is still unused");
-  assert.equal((await g.call("active_batch", {})).active.version, "0.5");
+  assert.equal((await g.call("active_batch", {})).active.version, "5");
 });
 
 test("the same version with other bytes is refused; the same bytes again are allowed and change nothing", async () => {
-  const other = batchApproval("0.5", H2);
-  const again = batchApproval("v0.5.0", H1);
-  const g = await gate({ records: [batchApproval("0.5", H1), other, again] });
-  assert.equal((await activate(g, "0.5", H1)).allowed, true);
-  const r = await activate(g, "0.5", H2);
+  const other = batchApproval("5", H2);
+  const again = batchApproval("5", H1);
+  const g = await gate({ records: [batchApproval("5", H1), other, again] });
+  assert.equal((await activate(g, "5", H1)).allowed, true);
+  const r = await activate(g, "5", H2);
   assert.equal(r.allowed, false);
   assert.match(r.summary, /already active for 3.0 with other bytes/);
   assert.equal(await usesOf(g, other), 0);
-  const same = await activate(g, "v0.5.0", H1);
+  const same = await activate(g, "5", H1);
   assert.equal(same.allowed, true, JSON.stringify(same));
   const b = await g.call("active_batch", {});
-  assert.equal(b.active.version, "0.5");
+  assert.equal(b.active.version, "5");
   assert.equal(b.active.sha256, H1);
 });
 
 test("a newer version replaces the active one", async () => {
-  const g = await gate({ records: [batchApproval("0.9", H1), batchApproval("0.10", H2)] });
-  assert.equal((await activate(g, "0.9", H1)).allowed, true);
-  assert.equal((await activate(g, "0.10", H2)).allowed, true);
+  const g = await gate({ records: [batchApproval("9", H1), batchApproval("10", H2)] });
+  assert.equal((await activate(g, "9", H1)).allowed, true);
+  assert.equal((await activate(g, "10", H2)).allowed, true);
   const b = await g.call("active_batch", {});
-  assert.equal(b.active.version, "0.10");
+  assert.equal(b.active.version, "10");
   assert.equal(b.active.sha256, H2);
 });
 
-test("a batch target without a version in numbers, or without a sha256, is refused and spends nothing", async () => {
+test("a batch target without a whole-number version, or without a sha256, is refused and spends nothing", async () => {
   const bad = batchApproval("latest", H1);
-  const noSha = approval({ action: "rule_change", target: "rules-batch:0.6", target_sha256: null });
+  const noSha = approval({ action: "rule_change", target: "rules-batch:6", target_sha256: null });
   const g = await gate({ records: [bad, noSha] });
-  for (const target of ["rules-batch:latest", "rules-batch:", "rules-batch:0.4-rc1", "rules-batch:v", "rules-batch:1.2.3.4.5"]) {
+  for (const target of ["rules-batch:latest", "rules-batch:", "rules-batch:4-rc1", "rules-batch:v", "rules-batch:v4", "rules-batch:04", "rules-batch:4.0", "rules-batch:0", "rules-batch:1234567", "rules-batch:1.2.3.4.5", "rules-batch:0.4"]) {
     const r = await g.call("check_action", { action: "rule_change", target, target_sha256: H1 });
     assert.equal(r.allowed, false, target);
-    assert.match(r.summary, /version in numbers/, target);
+    assert.match(r.summary, /version as a whole number/, target);
   }
-  const r = await g.call("check_action", { action: "rule_change", target: "rules-batch:0.6" });
+  const r = await g.call("check_action", { action: "rule_change", target: "rules-batch:6" });
   assert.equal(r.allowed, false);
   assert.match(r.summary, /needs the sha256 of its manifest/);
   assert.equal(await usesOf(g, bad), 0);
@@ -108,17 +108,17 @@ test("another rule_change target is unaffected and records no batch", async () =
 });
 
 test("each seat has its own active batch, from its own approval", async () => {
-  const g3 = await gate({ records: [batchApproval("0.4", H1)] });
-  assert.equal((await activate(g3, "0.4", H1)).allowed, true);
+  const g3 = await gate({ records: [batchApproval("4", H1)] });
+  assert.equal((await activate(g3, "4", H1)).allowed, true);
   const g5 = await gate({ member: "5.0", dir: g3.dir, approvalsFile: g3.file });
   assert.equal((await g5.call("active_batch", {})).active, null, "3.0's approval activates nothing for 5.0");
-  const r = await activate(g5, "0.4", H1);
+  const r = await activate(g5, "4", H1);
   assert.equal(r.allowed, false, "3.0's approval doesn't fit 5.0");
-  assert.equal((await g3.call("active_batch", {})).active.version, "0.4");
+  assert.equal((await g3.call("active_batch", {})).active.version, "4");
 });
 
 test("when the gate can't read its own records, active_batch says unreadable and a batch is refused", async () => {
-  const a = batchApproval("0.4", H1);
+  const a = batchApproval("4", H1);
   const g = await gate({ records: [a] });
   g.state.list = async () => {
     throw Object.assign(new Error("denied"), { code: "EACCES" });
@@ -127,25 +127,23 @@ test("when the gate can't read its own records, active_batch says unreadable and
   assert.equal(b.state, "unreadable");
   assert.equal(b.active, null);
   assert.match(b.summary, /Stop/);
-  const r = await activate(g, "0.4", H1);
+  const r = await activate(g, "4", H1);
   assert.equal(r.allowed, false);
   assert.match(r.summary, /can't read its own records/);
 });
 
-test("versions: numbers compare part by part; a leading v and trailing .0 parts change nothing", () => {
-  assert.equal(compareBatch("0.10", "0.9"), 1);
-  assert.equal(compareBatch("1", "0.99"), 1);
-  assert.equal(compareBatch(canonBatch("0.4.0"), "0.4"), 0);
-  assert.equal(canonBatch("1.0.0"), "1");
-  assert.equal(canonBatch("0.0"), "0");
-  assert.equal(compareBatch("0.4", "0.4.1"), -1);
+test("versions: whole numbers in one spelling, compared as numbers", () => {
+  assert.equal(compareBatch("10", "9"), 1);
+  assert.equal(compareBatch("7", "70"), -1);
+  assert.equal(compareBatch("8", "8"), 0);
+  assert.equal(canonBatch("7"), "7");
 });
 
 test("two activations of one version with different bytes at once: one wins, the other is refused and spends nothing (6.0's 1738)", async () => {
-  const a1 = batchApproval("0.7", H1);
-  const a2 = batchApproval("0.7", H2);
+  const a1 = batchApproval("7", H1);
+  const a2 = batchApproval("7", H2);
   const g = await gate({ records: [a1, a2] });
-  const [r1, r2] = await Promise.all([activate(g, "0.7", H1), activate(g, "0.7", H2)]);
+  const [r1, r2] = await Promise.all([activate(g, "7", H1), activate(g, "7", H2)]);
   const won = [r1, r2].filter((r) => r.allowed);
   assert.equal(won.length, 1, JSON.stringify([r1.summary, r2.summary]));
   assert.equal(won[0].batch_activated, true);
@@ -157,26 +155,26 @@ test("two activations of one version with different bytes at once: one wins, the
 });
 
 test("a lower and a higher version at once: the higher one is active at the end, whichever ran first", async () => {
-  const g = await gate({ records: [batchApproval("0.8", H1), batchApproval("0.9", H2)] });
-  const [r8, r9] = await Promise.all([activate(g, "0.8", H1), activate(g, "0.9", H2)]);
+  const g = await gate({ records: [batchApproval("8", H1), batchApproval("9", H2)] });
+  const [r8, r9] = await Promise.all([activate(g, "8", H1), activate(g, "9", H2)]);
   assert.equal(r9.allowed, true);
   assert.equal(r9.batch_activated, true);
-  if (r8.allowed) assert.equal(r8.batch_activated, true, "0.8 ran first, and was active until 0.9");
-  else assert.match(r8.summary, /older than the active batch 0.9/);
-  assert.equal((await g.call("active_batch", {})).active.version, "0.9");
+  if (r8.allowed) assert.equal(r8.batch_activated, true, "8 ran first, and was active until 9");
+  else assert.match(r8.summary, /older than the active batch 9/);
+  assert.equal((await g.call("active_batch", {})).active.version, "9");
 });
 
 test("a busy batch lock is a plain refusal that spends nothing", async () => {
-  const a = batchApproval("0.4", H1);
+  const a = batchApproval("4", H1);
   const g = await gate({ records: [a], mutexTimeoutMs: 100 });
   const lock = `mutex-batchlock-${createHash("sha256").update("3.0", "utf8").digest("hex").slice(0, 12)}`;
   assert.equal(await g.state.createOnce(lock, { token: "someone else", at: Date.now() }), true);
-  const r = await activate(g, "0.4", H1);
+  const r = await activate(g, "4", H1);
   assert.equal(r.allowed, false);
   assert.match(r.summary, /being activated for this seat right now/);
   assert.equal(await usesOf(g, a), 0);
   await g.state.remove(lock);
-  assert.equal((await activate(g, "0.4", H1)).allowed, true);
+  assert.equal((await activate(g, "4", H1)).allowed, true);
 });
 
 // ---------- 6.0's AB-2: a record must carry the owner's signed approval ----------
@@ -198,18 +196,20 @@ test("a record planted in the gate's folder never becomes the anchor: active_bat
 });
 
 test("a record whose signed approval is for another version or other bytes, or signed by a key outside the policy, is refused the same way", async () => {
-  const g = await gate({ records: [batchApproval("0.4", H1)] });
-  assert.equal((await activate(g, "0.4", H1)).allowed, true);
-  const good = await g.state.read(recordName("3.0", "0.4"));
+  const g = await gate({ records: [batchApproval("4", H1)] });
+  assert.equal((await activate(g, "4", H1)).allowed, true);
+  const good = await g.state.read(recordName("3.0", "4"));
   assert.ok(good.approval?.signature, "the record keeps the signed approval");
   // the same signed approval, claimed for a higher version
   await g.state.createOnce(recordName("3.0", "5"), { ...good, version: "5", target: "rules-batch:5" });
   assert.equal((await g.call("active_batch", {})).state, "unreadable");
   await g.state.remove(recordName("3.0", "5"));
-  // other bytes under the real version's approval
-  await g.state.createOnce(recordName("3.0", "0.4.1"), { ...good, version: "0.4.1", sha256: H2 });
+  // other bytes in the real version's own record
+  await g.state.remove(recordName("3.0", "4"));
+  await g.state.createOnce(recordName("3.0", "4"), { ...good, sha256: H2 });
   assert.equal((await g.call("active_batch", {})).state, "unreadable");
-  await g.state.remove(recordName("3.0", "0.4.1"));
+  await g.state.remove(recordName("3.0", "4"));
+  await g.state.createOnce(recordName("3.0", "4"), good);
   // an approval signed by a key the policy doesn't list
   const forged = approval({ action: "rule_change", target: "rules-batch:6", target_sha256: H2 }, forger);
   await g.state.createOnce(recordName("3.0", "6"), { member: "3.0", version: "6", target: "rules-batch:6", sha256: H2, approval_nonce: forged.payload.nonce, approval: forged });
@@ -218,5 +218,25 @@ test("a record whose signed approval is for another version or other bytes, or s
   // with the planted ones gone, the real record reads again
   const back = await g.call("active_batch", {});
   assert.equal(back.state, "readable");
-  assert.equal(back.active.version, "0.4");
+  assert.equal(back.active.version, "4");
+});
+
+test("a version more than 10 above the active one is refused before its approval is looked at; 10 above is allowed", async () => {
+  const far = batchApproval("18", H2);
+  const g = await gate({ records: [batchApproval("7", H1), far, batchApproval("17", H2)] });
+  assert.equal((await activate(g, "7", H1)).allowed, true);
+  const r = await activate(g, "18", H2);
+  assert.equal(r.allowed, false);
+  assert.match(r.summary, /more than 10 above the active batch 7/);
+  assert.equal(await usesOf(g, far), 0);
+  assert.equal((await activate(g, "17", H2)).allowed, true);
+  assert.equal((await g.call("active_batch", {})).active.version, "17");
+});
+
+test("with none active, a first batch above 1000 is refused; 1000 is allowed", async () => {
+  const g = await gate({ records: [batchApproval("1001", H1), batchApproval("1000", H1)] });
+  const r = await activate(g, "1001", H1);
+  assert.equal(r.allowed, false);
+  assert.match(r.summary, /above 1000, the highest a first batch may be/);
+  assert.equal((await activate(g, "1000", H1)).allowed, true);
 });

@@ -13,6 +13,12 @@
   the record's own version and sha256: a record planted in the gate's folder, or one changed after it was written,
   makes the read fail rather than becoming the active batch. `active_batch` gives the newest record, says when there
   is none, and says "unreadable" when the gate can't read or verify its own records, so a start check can stop.
+  A version is a whole number in one spelling (1 to 6 digits, no leading zero, no "v", no dots), so a version's name is
+  its target string. A version more than 10 above the active one, or above 1000 with none active, is refused before
+  any approval is looked at, so a mistyped number never comes into force: there is deliberately no way back down.
+  **If you replace your approval key in the gate's policy,** move every file whose name starts with `batch-` out of the
+  gate's state folder into a folder of its own (keep them): records signed with the old key no longer verify, so
+  until they're moved the gate refuses every batch; once moved, it starts again from "none".
 
 - **An authorization pass over the gate** (after a report on failures in MCP servers like this one, and the team's
   attack plan). Every tool the gate offers now has an entry saying who it is for (owner-only, or this seat's own
