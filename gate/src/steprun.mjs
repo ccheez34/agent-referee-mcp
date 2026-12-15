@@ -7,20 +7,20 @@ import { spawn } from "node:child_process";
 
 export class StepFileError extends Error {}
 
-// A file name the gate won't read for a step, whatever folder it names (0.8.4's authorization pass, after the Duet
-// report on MCP server failures: path checks fooled by another spelling of the same name). Windows reads some names as
+// A file name the gate won't read for a step, whatever folder it names (0.8.4's authorization pass: path checks fooled
+// by another spelling of the same name are a known way past servers like this one). Windows reads some names as
 // something else: ":" opens a stream of a file or a path on a drive's own folder; it drops a trailing dot or space, so
 // two spellings reach one file; and CON, NUL, COM1 and the like are devices in any folder, with or without an
 // extension (and with a superscript digit, as COM followed by a superscript 1). These are refused before the reader starts, with a plain reason; the reader's own check
-// of the file's true folder stays the wall behind it. A control character is refused everywhere.
+// of the file's true folder stays the wall behind it. A control character (C0, DEL or C1) is refused everywhere.
 const WIN_DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|clock\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\..*)?$/i;
 export function fileNameProblem(name, { windows = process.platform === "win32" } = {}) {
   if (!name || name === "." || name === "..") return "the file has no usable name.";
-  if (/[\u0000-\u001f\u007f]/.test(name)) return "the file's name holds a control character.";
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return "the file's name holds a control character.";
   if (!windows) return null;
   if (/[<>:"|?*]/.test(name)) return 'the file\'s name holds a character Windows reads as a stream, a drive or a pattern (< > : " | ? *).';
   if (/[. ]$/.test(name)) return "the file's name ends in a dot or a space, which Windows drops, so another spelling would reach the same file.";
-  if (WIN_DEVICE.test(name)) return "the file's name is a Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9).";
+  if (WIN_DEVICE.test(name)) return "the file's name is a Windows device name (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9, either with a superscript 1, 2 or 3, CONIN$, CONOUT$ or CLOCK$), with or without an extension.";
   return null;
 }
 
@@ -40,6 +40,9 @@ const foldAscii = (p) => p.replace(/[A-Z]/g, (c) => c.toLowerCase());
 // The bytes are read from the handle, so the gate's copy is what was inside the folder when it was opened.
 export async function readInsideFolder(file, dir, { scratchDir, windows = process.platform === "win32", readWindows = readInsideWindows } = {}) {
   const P = windows ? win32 : posix;
+  // A full path only: a relative or drive-relative name ("C:step.tgz") would be resolved against the gate's own folder
+  // before its name is checked.
+  if (!P.isAbsolute(file) || (windows && /^[A-Za-z]:(?![\\/])/.test(file))) throw new StepFileError("the file must be given as a full path, from the drive or the root.");
   const want = P.resolve(dir);
   const given = P.resolve(file);
   const norm = (p) => (windows ? foldAscii(p) : p);
@@ -220,8 +223,9 @@ public static class ArGateJob {
     var sorted = (string[])names.Clone();
     Array.Sort(sorted, StringComparer.OrdinalIgnoreCase);
     var sb = new StringBuilder();
+    var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
     foreach (var n in sorted) {
-      if (string.IsNullOrEmpty(n) || n.IndexOf('=') >= 0) continue;
+      if (string.IsNullOrEmpty(n) || n.IndexOf('=') >= 0 || !seen.Add(n)) continue;
       var v = Environment.GetEnvironmentVariable(n);
       if (v == null) continue;
       sb.Append(n); sb.Append('='); sb.Append(v); sb.Append('\0');
@@ -306,7 +310,7 @@ export const RUN_MARK = "AR_STEP_RUN";
 
 // Hides the key in one stream's text (0.8.4's authorization pass). Each stream is hidden on its own: merged as the
 // chunks arrive, a key written in two pieces to one stream, with the other stream's text arriving between them, never
-// appears whole, and a filter on the merged text missed it (the planted-key test found this). A piece of the key at
+// appears whole, and a filter on the merged text missed it (a test with a planted key found this). A piece of the key at
 // either edge of a stream, where the stream was cut short at its start or stopped in the middle of the key, is hidden
 // too (four characters or more). This is still only a filter: a program that prints the key in another form shows it,
 // so a step's output stays in the gate's folder unless the owner sets show_output.
@@ -369,9 +373,13 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
       } catch {}
     }, timeoutMs + (windows ? 120_000 : 0));
     const take = (which) => (b) => {
-      buf[which] += b.toString("utf8");
+      buf[which] += String(b);
       if (buf[which].length > 400_000) buf[which] = buf[which].slice(-200_000);
     };
+    // Decoded as text per stream, so a character split across two chunks stays whole and a key that isn't plain ASCII
+    // is still found whole.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", take("stdout"));
     child.stderr.on("data", take("stderr"));
     child.on("error", (e) => finish({ code: null, error: String(e?.message ?? e) }));

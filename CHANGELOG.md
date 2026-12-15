@@ -2,6 +2,18 @@
 
 ## 0.8.4 (not yet released)
 
+- **After two paid reviews of this release (five reviewers each):**
+  - a C1 control character (U+0080 to U+009F) in a step's file name is refused, as C0 ones and DEL are;
+  - run_step's file must be a full path: a relative or drive-relative one is refused before any reader;
+  - each output stream is decoded as text on its own, so a key that isn't plain ASCII, split across two writes, is
+    still found whole and hidden;
+  - on Windows, a name passed twice (`PATH` and `Path`) goes into the step's environment once;
+  - the custody check refuses a path whose real place it can't read (no access, a link loop) instead of passing it;
+  - a rules batch: the owner's signed approval is found before any use is spent (without it nothing is spent); a
+    failed write or read-back after the spend is answered plainly instead of failing the call; only the batch lock's
+    own busy answer is a "nothing spent" refusal; a record also needs a spent use of its approval; answers no longer
+    carry the signed approval document, and the key they name is the one that verified it.
+
 - **The gate records which rules batch is active, per seat** (`active_batch`, a new read-only tool). The owner
   activates a batch of rule changes for a seat by approving a `rule_change` for `rules-batch:<version>` with the sha256
   of the batch's manifest; when an allowed `check_action` spends that approval, the gate writes a record once (the

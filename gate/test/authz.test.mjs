@@ -28,13 +28,13 @@ const pinned = (over) => {
   return loadPolicy(text, sha256OfText(text));
 };
 
-async function stepSetup({ body = "console.log('published');", stepOver = {}, policyOver = {} } = {}) {
+async function stepSetup({ body = "console.log('published');", stepOver = {}, policyOver = {}, keyText = KEY } = {}) {
   const root = await mkdtemp(join(tmpdir(), "authz-"));
   const outbox = join(root, "outbox");
   const keys = join(root, "keys");
   await mkdir(outbox);
   await mkdir(keys);
-  await writeFile(join(keys, "npm.token"), KEY + "\n");
+  await writeFile(join(keys, "npm.token"), keyText + "\n");
   const prog = join(root, "step.mjs");
   await writeFile(prog, body);
   const steps = {
@@ -210,4 +210,34 @@ test("hideKey: whole keys, and a piece of one at either edge of a stream, are hi
   assert.equal(hideKey("npm", KEY), "npm", "three characters are left alone");
   assert.equal(hideKey("no key here", KEY), "no key here");
   assert.equal(hideKey("text", ""), "text");
+});
+
+// ---------- after the review-5s of Dec 15 ----------
+
+test("C1 control characters are refused everywhere, and a relative or drive-relative path is refused before any reader", async () => {
+  for (const windows of [true, false]) assert.ok(fileNameProblem("a\u0085b", { windows }), String(windows));
+  let asked = 0;
+  const readWindows = async () => {
+    asked++;
+    return { bytes: Buffer.from(""), name: "x" };
+  };
+  for (const f of ["pkg.tgz", ".\\pkg.tgz", "C:pkg.tgz", "outbox\\pkg.tgz"]) await assert.rejects(readInsideFolder(f, "C:\\gate\\outbox", { windows: true, readWindows }), /full path/, f);
+  await assert.rejects(readInsideFolder("outbox/pkg.tgz", "/gate/outbox", { windows: false }), /full path/);
+  assert.equal(asked, 0);
+});
+
+test("a key that isn't plain ASCII, written with one character split across two writes, is still hidden", async () => {
+  const keyText = "npm_\u043a\u043b\u044e\u0447_" + "z".repeat(24);
+  const body = `const key = Buffer.from(process.env.NODE_AUTH_TOKEN ?? "", "utf8");
+const cut = 5; // inside the first two-byte letter (bytes 4 and 5)
+process.stdout.write(Buffer.concat([Buffer.from("k "), key.subarray(0, cut)]));
+setTimeout(() => { process.stdout.write(Buffer.concat([key.subarray(cut), Buffer.from("\\n")])); }, 60);
+`;
+  const s = await stepSetup({ body, keyText, stepOver: { show_output: true } });
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  assert.equal(r.ran, true, JSON.stringify(r));
+  assert.ok(!JSON.stringify(r).includes(keyText), r.output);
+  assert.ok(!r.output.includes("\ufffd"), "no broken character");
+  assert.match(r.output, /k \[key hidden\]/);
 });
