@@ -8,6 +8,9 @@ import { createJudgeTool } from "./judge-tool.mjs";
 import { proofRequest, checkProof, checksLine, PROOF_FORMAT, NEVER_AN_APPROVAL } from "./proof.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
 
+/** The advice tier's signed payload format (the service's advice-3, team allowance only for now). */
+export const ADVICE_FORMAT = "agent-referee-advice-v1";
+
 /** Prices in micro-USDC as at this release, for the tool's text and the multi-part tiers. A paid single-output review
  * pays the service's live price instead (GET /reviewers, read just before paying), which is also its cap and what the
  * daily limit counts, so what's shown, capped and recorded is what's charged. */
@@ -86,14 +89,15 @@ export async function makeLongFetch({ waitMs = REVIEW_WAIT_MS, load = () => impo
 /** A fetch that adds the team allowance's headers, only on requests under `${serviceUrl}/team/`. The token is never
  * logged, returned or sent anywhere else, and team requests refuse redirects, so a 3xx can't carry it to another host
  * (fetch only strips its own auth headers on a redirect). Without a token here, the network is expected to add it.
- * Review calls (`/team/review`, `/team/review-…`) go through the fetch `getLongFetch()` resolves to, when it's given
- * (0.8.3: they wait up to REVIEW_WAIT_MS); every other request, team or not, through `baseFetch`. */
+ * Review calls (`/team/review`, `/team/review-…`) and advice calls (`/team/advice-…`, 0.8.4) go through the fetch
+ * `getLongFetch()` resolves to, when it's given (0.8.3: they wait up to REVIEW_WAIT_MS); every other request, team or
+ * not, through `baseFetch`. */
 export function makeTeamFetch(team, serviceUrl, baseFetch = globalThis.fetch.bind(globalThis), getLongFetch = null) {
   const root = String(serviceUrl).replace(/\/+$/, "");
   const prefix = root + "/team/";
   const isReview = (href) => {
     const rest = href.slice(prefix.length).split(/[?#]/)[0];
-    return rest === "review" || rest.startsWith("review-");
+    return rest === "review" || rest.startsWith("review-") || rest.startsWith("advice-");
   };
   let long = null; // created once, on the first review call
   return async (input, init = {}) => {
@@ -610,6 +614,132 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
   }
 
+  // ---------- advice (0.8.4): three advisors' suggestions on the caller's own output, team allowance only ----------
+  // POST /team/advice-3 (the service's advice tier): each advisor gives up to five suggestions, each checked by the
+  // service (an exact quote from the output, caps on every field); advice scores nothing and is no verdict. The answer
+  // shown is the advice inside the signed receipt, and the receipt is checked here (signature, type, format, tier, the
+  // task's and output's SHA-256, team funding) before anything is returned. It runs as a job, like sealed_review.
+  const adviceSchema = {
+    type: "object",
+    required: ["task", "output"],
+    properties: {
+      task: reviewSchema.properties.task,
+      output: { type: "string", minLength: 1, maxLength: 12000, description: "The exact work to get advice on (up to 12,000 characters). The receipt is tied to this exact text, and every suggestion quotes it." },
+      title: reviewSchema.properties.title,
+      preset: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: "Optional: the kind of work, as the service's presets name it (code-review, handoff, fact-check, data-organization, writing)." },
+      panel: reviewSchema.properties.panel,
+      pool: reviewSchema.properties.pool,
+      wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "How long this call waits for the advice (default 45). Advice takes longer than a review; if it isn't done by then, this call returns status \"running\" and a job_id for review_result, and nothing more is charged." },
+    },
+    additionalProperties: false,
+  };
+
+  /** Checks an advice receipt offline: the pinned signature, its kind, and (when given) the exact task and output. */
+  async function checkAdvice(receipt, { task, output } = {}, signed) {
+    const p = receipt?.payload ?? {};
+    const problems = [];
+    if (signed === undefined) signed = await verifySignature(receipt, pinned).catch(() => false);
+    if (!signed) problems.push("The receipt's signature doesn't check out against the service's key.");
+    if (p.type !== "advice") problems.push('The receipt\'s type isn\'t "advice".');
+    if (p.format_version !== ADVICE_FORMAT) problems.push(`The receipt's format is ${JSON.stringify(p.format_version ?? null)}, not ${ADVICE_FORMAT}.`);
+    if (p.tier !== "advice-3") problems.push(`The receipt's tier is ${JSON.stringify(p.tier ?? null)}, not advice-3.`);
+    if (!Array.isArray(p.advice)) problems.push("The receipt holds no list of advice.");
+    if (task !== undefined && p.task_sha256 !== (await sha256Hex(task))) problems.push("The receipt is about another task (its task_sha256 differs from this task's).");
+    if (output !== undefined && p.output_sha256 !== (await sha256Hex(output))) problems.push("The receipt is about another output (its output_sha256 differs from this output's).");
+    return { ok: problems.length === 0, signature_valid: signed, problems };
+  }
+  const adviceCounts = (advice) => {
+    const list = Array.isArray(advice) ? advice : [];
+    const suggestions = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.length : 0), 0);
+    const mustFix = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.filter((x) => x?.priority === "must_fix").length : 0), 0);
+    const dropped = list.reduce((n, a) => n + (Number.isInteger(a?.dropped) ? a.dropped : 0), 0);
+    return { advisors: list.length, suggestions, must_fix: mustFix, dropped };
+  };
+
+  async function runAdvice(args, progress, beforeSend) {
+    const ref = teamClient(args.pool);
+    const member = teamMemberFor(args.pool);
+    if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp. Nothing was used.");
+    const body = { task: args.task, output: args.output, ...(args.title !== undefined ? { title: args.title } : {}), ...(args.panel !== undefined ? { panel: args.panel } : {}), ...(args.preset !== undefined ? { preset: args.preset } : {}) };
+    await beforeSend();
+    let r;
+    try {
+      progress(`Sending to three advisors (team allowance, member ${member}${args.pool === "restart" ? ", its restart pool" : ""})…`);
+      r = await ref._call("POST", "/team/advice-3", body);
+    } catch (e) {
+      const calls = Array.isArray(e?.body?.calls) ? e.body.calls : null;
+      throw new ToolError(explainTeam(e, { review: true }), calls ? { calls } : undefined);
+    }
+    const p = r?.receipt?.payload;
+    if (!p || typeof p !== "object") throw new ToolError("The service answered, but its advice couldn't be read, so there's no receipt to show. It may have been counted against the team allowance: check with team_allowance.");
+    const check = await checkAdvice(r.receipt, { task: args.task, output: args.output });
+    if (p.funding !== "team" || (p.payer ?? null) !== null) {
+      check.problems.push('A team-allowance receipt should say "funding": "team" and name no payer.');
+      check.ok = false;
+    }
+    const id = String(p.advice_id ?? r.advice_id ?? "");
+    const counts = adviceCounts(p.advice);
+    let receiptFile = null;
+    let saveProblem = null;
+    try {
+      receiptFile = await receipts.save("advice", id, { summary: `advice-3: ${counts.suggestions} suggestion(s)${args.title ? ` — ${args.title}` : ""}`, advice_id: id, tier: "advice-3", title: args.title ?? null, advice: p.advice, receipt: r.receipt, check, team: r.team ?? null });
+    } catch (e) {
+      saveProblem = `Couldn't save the receipt to disk (${String(e?.message ?? e).slice(0, 200)}). Save the receipt from this response yourself: the service keeps no copy.`;
+    }
+    const calls = Array.isArray(r.calls) ? r.calls : null;
+    let callsFile = null;
+    if (calls) callsFile = await receipts.save("calls", id, { summary: `advisor calls of advice ${id}`, advice_id: id, tier: "advice-3", calls }).catch(() => null);
+    return {
+      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this advice. "}${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s), ${counts.must_fix} marked must_fix${counts.dropped ? `; the service dropped ${counts.dropped} that failed its checks` : ""}. Team allowance (member ${member}).`,
+      advice_id: id,
+      tier: "advice-3",
+      counts,
+      advice: p.advice,
+      check,
+      receipt: r.receipt,
+      receipt_file: receiptFile,
+      ...(calls ? { calls, calls_file: callsFile } : {}),
+      ...(saveProblem ? { save_problem: saveProblem } : {}),
+      team: { ...(r.team ?? {}), note: 'Paid from the team allowance: no wallet was charged, and the receipt says funding: team with no payer.' },
+      what_it_proves: "These models gave this advice about this exact task and output; every suggestion's quote was found in the output by the service. Advice scores nothing and is no verdict: weigh each suggestion yourself.",
+      how_to_share: "Give the receipt with the exact task and output; anyone can check it for free with verify_receipt (task and output). The receipt holds SHA-256 fingerprints of the task and output, not the text.",
+    };
+  }
+
+  async function adviceTool(args, { progress }) {
+    checkArgs(args, adviceSchema);
+    const job = { id: newJobId(), status: "running", tier: "advice-3", started_at: new Date().toISOString() };
+    let live = true;
+    const say = (m) => {
+      if (live) progress(m);
+    };
+    job.settled = runAdvice(args, say, async () => {
+      await savePending(job, args, {}, true);
+      job.sent = true;
+    }).then(
+      async (result) => {
+        job.status = "done";
+        job.result = result;
+        job.pendingProblem = await savePending(job, args, { advice_id: result.advice_id, receipt_file: result.receipt_file ?? null });
+      },
+      async (e) => {
+        job.status = "failed";
+        job.error = e;
+        if (job.sent) job.pendingProblem = await savePending(job, args, { error: String(e?.message ?? e).slice(0, 500) });
+      },
+    );
+    jobs.set(job.id, job);
+    for (const [jid, j] of jobs) {
+      if (jobs.size <= MAX_JOBS) break;
+      if (j.status !== "running") jobs.delete(jid);
+    }
+    try {
+      return await awaitJob(job, args.wait_seconds ?? DEFAULT_WAIT_S);
+    } finally {
+      live = false;
+    }
+  }
+
   const resultSchema = {
     type: "object",
     required: ["job_id"],
@@ -1001,6 +1131,28 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       ? "Signed by Agent Referee's pinned key (checked offline)."
       : "The signature does NOT check out against Agent Referee's pinned key: this receipt may be forged or altered. Don't rely on it.";
 
+    if (p.type === "advice") {
+      const c = await checkAdvice(receipt, { task: args.task, output: args.output }, signed);
+      const notChecked = [];
+      if (args.task === undefined) notChecked.push("task (pass task to confirm the advice was about the task you set)");
+      if (args.output === undefined) notChecked.push("output (pass output to confirm the advice is about the exact work you have)");
+      const counts = adviceCounts(p.advice);
+      return {
+        summary: `${c.ok ? "Valid" : "NOT valid"} advice receipt (${p.tier}): ${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s).${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
+        kind: "advice",
+        ok: c.ok,
+        signature_valid: signed,
+        tier: p.tier,
+        advice_id: p.advice_id,
+        advisors: p.advisors?.models,
+        counts,
+        problems: c.problems,
+        not_checked: notChecked,
+        signature: keyNote,
+        what_it_proves: "These models gave this advice about this exact task and output. Advice scores nothing and is no verdict.",
+      };
+    }
+
     if (p.type === "review") {
       const res = await verifyReviewOutcome(receipt, { task: args.task, output: args.output, pieces: args.pieces });
       const problems = [...(signed ? [] : ["The receipt's signature doesn't check out against the service's key."]), ...res.problems];
@@ -1168,6 +1320,15 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       : []),
     ...(team
       ? [
+          {
+            name: "advice",
+            title: "Get advice on your own output (team allowance)",
+            description:
+              "Team allowance only: three advisors read the task and your output and each give up to five concrete suggestions (a title, where, an exact quote from the output, why, the suggestion, how to check it, must_fix or consider, and their confidence). Advice scores nothing and is no verdict. Waits like sealed_review: past wait_seconds you get a job_id for review_result, and nothing more is charged. The signed receipt holds the task's and output's SHA-256; verify_receipt checks it offline.",
+            inputSchema: adviceSchema,
+            annotations: { title: "Advice", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+            handler: adviceTool,
+          },
           {
             name: "team_allowance",
             title: "Check the team allowance",
