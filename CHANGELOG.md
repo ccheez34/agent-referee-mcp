@@ -91,7 +91,8 @@
   signed receipt (format `agent-referee-advice-v1`), checked first: the pinned signature, type, format, tier, the
   task's and output's SHA-256 and team funding. It runs as a job like `sealed_review` (past `wait_seconds`, a `job_id`
   for `review_result`), waits as long as a review, and saves its receipt. `verify_receipt` now checks advice receipts
-  too.
+  too. Both advice formats are taken, `agent-referee-advice-v1` and `-v2` (the same payload from a service whose
+  prompt fences the work with a random boundary token), so the tool keeps working across that deploy.
 
 ## 0.8.3 (2026-12-08)
 

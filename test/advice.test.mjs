@@ -91,7 +91,8 @@ test("advice: a forged signature, another output's hash, another type or format,
     [{ over: { output_sha256: sha("other output") } }, /about another output/],
     [{ over: { task_sha256: sha("other task") } }, /about another task/],
     [{ over: { type: "review" } }, /type isn't "advice"/],
-    [{ over: { format_version: "agent-referee-advice-v0" } }, /not agent-referee-advice-v1/],
+    [{ over: { format_version: "agent-referee-advice-v0" } }, /not one this version knows/],
+    [{ over: { format_version: "agent-referee-advice-v3" } }, /not one this version knows/],
     [{ over: { tier: "review-3" } }, /not advice-3/],
     [{ over: { payer: "0xabc", funding: "wallet" } }, /funding": "team"/],
   ];
@@ -140,4 +141,12 @@ test("verify_receipt accepts type advice: valid with its task and output, not va
   const forged = await t.call("verify_receipt", { receipt: answerFor({ task, output }, { key: forger }).receipt, task, output });
   assert.equal(forged.ok, false);
   assert.equal(forged.signature_valid, false);
+});
+
+test("advice: a receipt in format agent-referee-advice-v2 (the service after its boundary-token deploy) is accepted too", async () => {
+  const t = await tools({ answer: (body) => answerFor(body, { over: { format_version: "agent-referee-advice-v2" } }) });
+  const r = await t.call("advice", { task, output });
+  assert.equal(r.check.ok, true, JSON.stringify(r.check.problems));
+  const v = await t.call("verify_receipt", { receipt: r.receipt, task, output });
+  assert.equal(v.ok, true, JSON.stringify(v.problems));
 });
