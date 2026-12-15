@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { ToolError } from "../../src/protocol.mjs";
+import { lockFileName } from "../src/state.mjs";
 import {
   gate, approval, revocation, owner, referee, forger, keypair, signDoc, NOW, iso, hex, REPO, SHA, DIFF_SHA256,
   policyObject, pinnedPolicy, checksReceipt, stampReceipt, reviewReceipt,
@@ -491,7 +492,8 @@ test("F10: a once-only record is never empty, and a crashed budget holder doesn'
   assert.equal(await g.state.createOnce("lock-x", { holder: "3.0" }), true);
   assert.deepEqual(await g.state.read("lock-x"), { holder: "3.0" });
   const day = new Date(NOW).toISOString().slice(0, 10);
-  const stale = g.state.path(`mutex-spend-3.0-${day}`);
+  // A crashed holder's lock: an empty record (no process to ask about) refreshed a minute ago.
+  const stale = g.state.path(lockFileName(`spend-3.0-${day}`));
   await writeFile(stale, "");
   const old = new Date(Date.now() - 60_000);
   await utimes(stale, old, old);
@@ -928,9 +930,9 @@ test("canary: two reports of one run at once: one is accepted, the other refused
 test("canary: a busy mutex, a corrupt record or a failing write is refused as a ToolError the session can act on, never the raw error", async () => {
   const g = await canaryGate({ mutexTimeoutMs: 100 });
   // Another gate process holds this seat's start mutex.
-  assert.equal(await g.state.createOnce("mutex-canary-start-3.0", { token: "other", at: Date.now() }), true);
+  assert.equal(await g.state.createOnce(lockFileName("canary-start-3.0"), { token: "other", pid: process.pid, at: Date.now() }), true);
   await assert.rejects(g.call("canary", { step: "start" }), (e) => e instanceof ToolError && /in progress.*try again/i.test(e.message));
-  await g.state.remove("mutex-canary-start-3.0");
+  await g.state.remove(lockFileName("canary-start-3.0"));
   const s = await g.call("canary", { step: "start" });
   // A corrupt run record: its text never reaches the session.
   const { writeFile: write } = await import("node:fs/promises");

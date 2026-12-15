@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { gate, approval, forger } from "./helpers.mjs";
 import { createHash } from "node:crypto";
 import { canonBatch, compareBatch } from "../src/tools.mjs";
+import { lockFileName } from "../src/state.mjs";
 
 const H1 = "1".repeat(64);
 const H2 = "2".repeat(64);
@@ -167,8 +168,9 @@ test("a lower and a higher version at once: the higher one is active at the end,
 test("a busy batch lock is a plain refusal that spends nothing", async () => {
   const a = batchApproval("4", H1);
   const g = await gate({ records: [a], mutexTimeoutMs: 100 });
-  const lock = `mutex-batchlock-${createHash("sha256").update("3.0", "utf8").digest("hex").slice(0, 12)}`;
-  assert.equal(await g.state.createOnce(lock, { token: "someone else", at: Date.now() }), true);
+  // Another holder of this seat's batch lock, alive (this process) and refreshed just now.
+  const lock = lockFileName(`batchlock-${createHash("sha256").update("3.0", "utf8").digest("hex").slice(0, 12)}`);
+  assert.equal(await g.state.createOnce(lock, { token: "someone else", pid: process.pid, at: Date.now() }), true);
   const r = await activate(g, "4", H1);
   assert.equal(r.allowed, false);
   assert.match(r.summary, /being activated for this seat right now/);
@@ -325,7 +327,7 @@ test("an error that only reads like the batch lock's busy answer is passed on, n
 
 test("the gate's busy answer carries its code and the lock's name", async () => {
   const g = await gate({});
-  assert.equal(await g.state.createOnce("mutex-some-lock", { token: "someone else", at: Date.now() }), true);
+  assert.equal(await g.state.createOnce(lockFileName("some-lock"), { token: "someone else", pid: process.pid, at: Date.now() }), true);
   await assert.rejects(g.state.withMutex("some-lock", async () => 1, { timeoutMs: 50 }), (e) => e.code === "EGATEBUSY" && e.lock === "some-lock" && /some-lock record is busy/.test(e.message));
 });
 

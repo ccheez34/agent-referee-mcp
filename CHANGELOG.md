@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **The gate's state lock can't be held by two callers at once** (the limit 0.8.4 named). The lock is now a series of
+  generations, `lk-<name>-<12 digits>` in the gate's state folder, each created once, so one caller wins each
+  generation. Letting go writes `<generation>-done` and breaking a stale holder writes `<generation>-broken`: each acts
+  on a name only that generation has, so neither can remove a lock another caller took in between. The holder refreshes
+  its file's time while it works, so a holder that runs long keeps its lock; a lock counts as stale only when that time
+  is older than the stale time and its holder's process is gone, or older than ten stale times (a frozen holder, or a
+  process id another program has reused). Older generations' files are removed after each release; a number freed that
+  way can come back only below a newer generation, and whoever creates it steps back. Tests pause a caller at each
+  moment the old lock could be taken twice (a release between its check and its remove, two callers breaking one
+  crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's code with two callers inside at
+  once.
+- **Install it on every gate entry at once** (a full restart of the app does that): a 0.8.4 gate keeps its lock in
+  `mutex-<name>`, which this version neither uses nor waits on, so the two versions wouldn't keep each other out. A
+  leftover `mutex-<name>` file can be removed by the owner, or left.
+- **Docs:** a step's key is safe only from sessions that can't read its file, and some agents' default sandboxes limit
+  writes, not reads: check what yours lets commands read (gate README, run_step's limit).
+
 ## 0.8.4 (2026-12-15)
 
 From 0.8.3. Needs agent-referee-client 0.13.1 or later.

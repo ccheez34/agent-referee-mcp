@@ -2,12 +2,27 @@
 // Every record that must happen once is a file linked into place from a temporary file (the link fails if the name
 // exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds (DESIGN §3B, §3D):
 // a session that can delete files here can undo its own used-nonce records.
-import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, open } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, open, utimes } from "node:fs/promises";
 import { constants as FS } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 
 const SAFE = /^[A-Za-z0-9._-]{1,200}$/;
+/** A lock generation's number in its file name: 12 digits, so names sort and never run short. */
+const genName = (g) => String(g).padStart(12, "0");
+const GEN_PART = /^(\d{12})(-done|-broken)?$/;
+/** A lock's file for one generation (`lk-<name>-<12 digits>`), as withMutex names it. */
+export const lockFileName = (name, gen = 1) => `lk-${name}-${genName(gen)}`;
+/** Whether a process with this id is running on this computer (one owned by another user counts as running). */
+function processAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+}
 /** The decision log's chain rule is the timelines' (timeline.mjs): each line's prev is the sha256 of the line before. */
 export const GENESIS = "0".repeat(64);
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
@@ -168,30 +183,100 @@ export class GateState {
     await rename(tmp, this.path(name));
   }
 
-  /** Runs fn while holding a short-lived mutex file (for read-modify-write such as budgets). */
+  /**
+   * Runs fn while holding the lock `name` (for read-modify-write such as budgets). The lock is a series of generations,
+   * `lk-<name>-<generation>` (12 digits), each created once (the link fails if the name exists), so one caller wins
+   * each generation. Letting go writes `<generation>-done`, and breaking a stale holder writes `<generation>-broken`:
+   * each acts on a name only that generation has, so neither can take another holder's lock. (Up to 0.8.4 the lock was
+   * one file, and both were "read it, compare, remove it" on that shared name, so a remove could hit a lock taken in
+   * between.) The holder refreshes its file's modified time while fn runs. A lock is stale when that time is more than
+   * staleMs old and its holder's process is gone, or more than ten times staleMs old (a frozen holder, or its process
+   * id reused). After letting go, the files of older generations are removed. A number can come back after that
+   * clean-up, but only below a newer generation, so whoever creates one checks for a newer generation and steps back.
+   */
   async withMutex(name, fn, { timeoutMs = 5000, staleMs = 30_000 } = {}) {
-    const lock = `mutex-${name}`;
+    const base = `lk-${name}-`;
+    this.path(`${base}${genName(1)}-broken`); // the longest name it writes must be a safe one, before anything is written
     const token = randomBytes(8).toString("hex");
     const started = Date.now();
-    for (;;) {
-      if (await this.createOnce(lock, { token, at: Date.now() })) break;
-      // A crashed holder: judged by the file's own modified time; broken only if it's still the same holder.
-      const seen = await this.read(lock).catch(() => null);
-      const age = await stat(this.path(lock)).then((s) => Date.now() - s.mtimeMs).catch(() => 0);
-      if (age > staleMs) {
-        const again = await this.read(lock).catch(() => null);
-        if (JSON.stringify(again) === JSON.stringify(seen)) await this.remove(lock);
-      }
+    let mine = 0;
+    for (let first = true; ; first = false) {
       // The busy answer carries a code and the lock's name, so a caller can tell its own lock's answer from any other
       // error without reading the message.
-      if (Date.now() - started > timeoutMs) throw Object.assign(new Error(`The gate's ${name} record is busy; try again.`), { code: "EGATEBUSY", lock: name });
+      if (!first && Date.now() - started > timeoutMs) throw Object.assign(new Error(`The gate's ${name} record is busy; try again.`), { code: "EGATEBUSY", lock: name });
+      const top = await this.lockTop(base);
+      if (top.free) {
+        const next = top.gen + 1;
+        if (await this.createOnce(base + genName(next), { token, pid: process.pid, at: Date.now() })) {
+          if ((await this.lockTop(base)).gen === next) {
+            mine = next;
+            break;
+          }
+          // A number reused after the clean-up, below a newer generation: never this caller's lock.
+          await this.createOnce(`${base}${genName(next)}-done`, { token, at: Date.now(), stepped_back: true }).catch(() => {});
+        }
+        continue; // another caller took it, or it stepped back: look again
+      }
+      // The newest generation is held. Its file can be missing only if a newer generation's clean-up removed it (then
+      // marking it broken changes nothing) or if it was removed by hand: either way it holds nothing, so it counts as
+      // stale. Any other error reading it counts as fresh, so the caller waits.
+      const held = base + genName(top.gen);
+      const age = await stat(this.path(held)).then((st) => Date.now() - st.mtimeMs, (e) => (e?.code === "ENOENT" ? Infinity : 0));
+      if (age > staleMs) {
+        const rec = Number.isFinite(age) ? await this.read(held).catch(() => null) : null;
+        if (age > staleMs * 10 || !processAlive(rec?.pid)) {
+          await this.createOnce(`${held}-broken`, { by: token, at: Date.now(), age_ms: Number.isFinite(age) ? Math.round(age) : null });
+          continue;
+        }
+      }
       await new Promise((r) => setTimeout(r, 25));
     }
+    const file = this.path(base + genName(mine));
+    const refresh = setInterval(() => {
+      const t = new Date();
+      utimes(file, t, t).catch(() => {});
+    }, Math.max(5, Math.floor(staleMs / 4)));
+    refresh.unref?.();
     try {
       return await fn();
     } finally {
-      const mine = await this.read(lock).catch(() => null);
-      if (mine?.token === token) await this.remove(lock);
+      clearInterval(refresh);
+      await this.createOnce(`${base}${genName(mine)}-done`, { token, at: Date.now() }).catch(() => {});
+      await this.sweepLock(base, mine).catch(() => {});
+    }
+  }
+
+  /** A lock's files: its own reading of the folder, apart from list(), the records' reader. */
+  async lockFiles(base) {
+    let names;
+    try {
+      names = await readdir(this.dir);
+    } catch (e) {
+      if (e?.code === "ENOENT") return [];
+      throw e;
+    }
+    return names.filter((n) => n.startsWith(base));
+  }
+
+  /** A lock's newest generation: { gen, free }, free when there is none yet, or it was let go or broken. */
+  async lockTop(base) {
+    let gen = 0;
+    const marked = new Set();
+    for (const n of await this.lockFiles(base)) {
+      const m = GEN_PART.exec(n.slice(base.length));
+      if (!m) continue;
+      const g = Number(m[1]);
+      if (g > gen) gen = g;
+      if (m[2]) marked.add(g);
+    }
+    return { gen, free: gen === 0 || marked.has(gen) };
+  }
+
+  /** Removes the files of a lock's generations older than `keep`. */
+  async sweepLock(base, keep) {
+    for (const n of await this.lockFiles(base)) {
+      const m = GEN_PART.exec(n.slice(base.length));
+      if (m && Number(m[1]) < keep) await this.remove(n).catch(() => {});
     }
   }
 
