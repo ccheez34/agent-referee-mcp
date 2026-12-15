@@ -83,15 +83,18 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   // The owner-only decision itself, shared by check_action and run_step: an allowed answer (not a dry run) has spent one
   // use of the approval. A rules batch (0.8.4) is decided under this seat's own batch lock (a file in the gate's state,
   // so it holds across processes): the checks against the active batch, the spend and the record happen as one step, so
-  // two activations at once can't both pass the checks (6.0's 1738: two commits racing).
+  // two activations at once can't both pass the checks.
   async function decide(req, opts = {}) {
     if (req.action !== "rule_change" || typeof req.target !== "string" || !req.target.startsWith(BATCH_PREFIX)) return decideNow(req, opts);
+    const lockName = `batchlock-${sha256(member).slice(0, 12)}`;
     try {
-      // A holder's lock is judged stale only after five minutes (6.0's AB-3): a decision that waits on a slow approvals
-      // page keeps it, and a crashed holder blocks batches for five minutes at most.
-      return await state.withMutex(`batchlock-${sha256(member).slice(0, 12)}`, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs, staleMs: 300_000 });
+      // A holder's lock is judged stale only after five minutes: a decision that waits on a slow approvals page keeps
+      // it, and a crashed holder blocks batches for five minutes at most.
+      return await state.withMutex(lockName, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs, staleMs: 300_000 });
     } catch (e) {
-      if (!/is busy/.test(String(e?.message))) throw e;
+      // Only this lock's own busy answer is a plain "nothing spent" refusal; any other error, from inside the decision
+      // too, is passed on as it is.
+      if (!String(e?.message).includes(`${lockName} record is busy`)) throw e;
       const base = { action: req.action, target: req.target, member, policy_version: policy.version };
       await state.log({ tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...base, allowed: false, why: "batch busy" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: "Not allowed: another rules batch is being activated for this seat right now. Nothing was spent; try again in a moment." };
@@ -183,32 +186,52 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used });
         return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
       }
+      // A rules batch's record keeps the owner's signed approval itself, so a record planted in the state folder can't
+      // become the anchor (every read verifies it with the policy's pinned keys). It is found before any use is spent:
+      // without it, nothing is spent.
+      let signedDoc = null;
+      if (batch !== null) {
+        for (const r of records) {
+          if (!r?.payload || r.payload.nonce !== a.nonce) continue;
+          const v = await sortRecords([r], policy.approval_keys);
+          if (v.approvals.length === 1 && v.approvals[0].canonical === a.canonical) {
+            signedDoc = { payload: r.payload, signature: r.signature, algorithm: r.algorithm, public_key: r.public_key };
+            break;
+          }
+        }
+        if (!signedDoc) {
+          await state.log({ tool, ...extra, ...base, allowed: false, why: "batch signature missing" }).catch(() => {});
+          return { ...base, allowed: false, owner_only: true, summary: "Not allowed: the gate couldn't find the owner's signed approval to keep with the batch's record, so nothing was spent. Tell the owner." };
+        }
+      }
       for (let k = 1; k <= a.max_uses; k++) {
         if (await state.createOnce(`use-${a.nonce}-${k}`, { member, at: new Date(now()).toISOString(), action: req.action, target: req.target, target_sha256: req.target_sha256 })) {
           let active = null;
           let isMine = false;
+          let recordProblem = null;
           if (batch !== null) {
-            // The record keeps the owner's signed approval itself (6.0's AB-2), so a record planted in the state folder
-            // can't become the anchor: every read verifies it with the policy's pinned keys.
-            let signedDoc = null;
-            for (const r of records) {
-              if (!r?.payload || r.payload.nonce !== a.nonce) continue;
-              const v = await sortRecords([r], policy.approval_keys);
-              if (v.approvals.length === 1 && v.approvals[0].canonical === a.canonical) {
-                signedDoc = { payload: r.payload, signature: r.signature, algorithm: r.algorithm, public_key: r.public_key };
-                break;
-              }
+            try {
+              const record = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version, approval: signedDoc };
+              // Written once (an atomic link), and under the batch lock above; false when this version is already recorded.
+              await state.createOnce(`${batchPrefix(member)}${batch}`, record);
+              // The answer names the batch that is actually active after the write, read back, never the one asked for.
+              active = await activeBatchOf(member);
+              isMine = !!active && active.version === batch && active.sha256 === req.target_sha256;
+            } catch (e) {
+              // The use is already spent: the answer says so plainly instead of failing the call.
+              recordProblem = String(e?.code ?? e?.message ?? e).slice(0, 80);
             }
-            const record = { member, version: batch, target: req.target, sha256: req.target_sha256, approval_nonce: a.nonce, approval_key: a.key_fp, activated_at: new Date(now()).toISOString(), policy_version: policy.version, approval: signedDoc };
-            // Written once (an atomic link), and under the batch lock above; false when this version is already recorded.
-            await state.createOnce(`${batchPrefix(member)}${batch}`, record);
-            // The answer names the batch that is actually active after the write, read back, never the one asked for.
-            active = await activeBatchOf(member);
-            isMine = !!active && active.version === batch && active.sha256 === req.target_sha256;
           }
-          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { active_batch: active?.version ?? null, batch_activated: isMine } : {}) });
-          const batchLine = batch === null ? "Do the step now." : isMine ? `Rules batch ${batch} is now active for ${member}.` : `The approval's use is spent, but rules batch ${batch} is not the active one for ${member}${active ? `: batch ${active.version} (${active.sha256.slice(0, 12)}) is` : ""}. Tell the owner.`;
-          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { active_batch: active, batch_activated: isMine } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}` };
+          await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, approval_nonce: a.nonce, approval_key: a.key_fp, use: k, ...(batch !== null ? { active_batch: active?.version ?? null, batch_activated: isMine, ...(recordProblem ? { record_problem: recordProblem } : {}) } : {}) }).catch(() => {});
+          const batchLine =
+            batch === null
+              ? "Do the step now."
+              : recordProblem
+                ? `The approval's use is spent, but the batch's record couldn't be written or read back (${recordProblem}), so rules batch ${batch} isn't shown as active. Tell the owner.`
+                : isMine
+                  ? `Rules batch ${batch} is now active for ${member}.`
+                  : `The approval's use is spent, but rules batch ${batch} is not the active one for ${member}${active ? `: batch ${active.version} (${active.sha256.slice(0, 12)}) is` : ""}. Tell the owner.`;
+          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { active_batch: shownBatch(active), batch_activated: isMine, ...(recordProblem ? { record_problem: recordProblem } : {}) } : {}), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}` };
         }
       }
       reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
@@ -228,11 +251,13 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   }
 
   // ---------- active_batch (0.8.4): which rules batch the owner activated for this seat ----------
-  // Records are per seat (an approval names one member), named by a hash of the member so no name can collide.
+  // Records are per seat (an approval names one member), named by a hash of the member. Two members whose hashes
+  // shared 12 hex digits could only make the read fail (each record's member is checked inside), never mix seats.
   const batchPrefix = (m) => `batch-${sha256(m).slice(0, 12)}-`;
-  // Every record is checked against the owner's signed approval it carries (6.0's AB-2): signed by one of the policy's
-  // approval keys, a rule_change for this seat, and its target and sha256 the record's own. A record that fails is not
-  // skipped: the read throws, so active_batch says unreadable and a batch is refused, and the owner looks at the folder.
+  // Every record is checked against the owner's signed approval it carries: signed by one of the policy's approval
+  // keys, a rule_change for this seat, its target and sha256 the record's own, and a use of that approval spent here.
+  // A record that fails is not skipped: the read throws, so active_batch says unreadable and a batch is refused, and
+  // the owner looks at the folder. The key shown is the one that verified the signature, never the record's own field.
   async function verifiedBatch(r, m, name) {
     const bad = (why) => Object.assign(new Error(`batch record ${name} ${why}`), { code: "EBADBATCH" });
     if (!r || typeof r !== "object") throw bad("can't be read");
@@ -245,8 +270,15 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       throw bad("carries an approval for something other than this seat's rules batch");
     if (p.target !== r.target || p.target_sha256 !== r.sha256 || p.nonce !== r.approval_nonce || canonBatch(want[1]) !== r.version || r.member !== m)
       throw bad("doesn't match the approval it carries");
-    return r;
+    if (!(await state.list(`use-${p.nonce}-`)).length) throw bad("has no spent use of the approval it carries");
+    return { ...r, approval_key: p.key_fp };
   }
+  // What an answer shows of a record: everything but the signed approval document itself.
+  const shownBatch = (r) => {
+    if (!r) return null;
+    const { approval, ...shown } = r;
+    return shown;
+  };
   async function activeBatchOf(m) {
     let best = null;
     for (const n of await state.list(batchPrefix(m))) {
@@ -265,7 +297,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       return { member, state: "unreadable", active: null, summary: `The gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't say which rules batch is active. Stop, and tell the owner.` };
     }
     if (!rec) return { member, state: "readable", active: null, summary: `No rules batch has been activated for ${member} at this gate.` };
-    return { member, state: "readable", active: rec, summary: `Rules batch ${rec.version} (sha256 ${rec.sha256.slice(0, 12)}) is active for ${member}, since ${rec.activated_at}, on the owner's approval ${String(rec.approval_nonce).slice(0, 8)}.` };
+    return { member, state: "readable", active: shownBatch(rec), summary: `Rules batch ${rec.version} (sha256 ${rec.sha256.slice(0, 12)}) is active for ${member}, since ${rec.activated_at}, on the owner's approval ${String(rec.approval_nonce).slice(0, 8)}.` };
   }
 
   // ---------- run_step (0.8.4): a step whose key the gate holds ----------

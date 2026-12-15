@@ -1,9 +1,11 @@
-// Where the gate keeps what sessions must not reach (0.8.4, after the custody attack on it): its state folder and the
+// Where the gate keeps what sessions must not reach (0.8.4): its state folder and the
 // steps' key files. A folder inside a team's shared folder (one that holds both a messages folder and SEALED-FILES.txt)
 // or under a Downloads folder is one that sessions can reach, so the gate refuses to start with it. The answer names
 // no path, so a home folder's name never lands in a log. Both spellings are judged: the path as written, and where it
-// really leads (6.0's CU-1: a link or junction outside the team folder that points into it, or Windows' short name for
-// Downloads, passed a check of the written path alone).
+// really leads (a link or junction outside the team folder that points into it, or Windows' short name for Downloads,
+// would pass a check of the written path alone). fs/promises' realpath has the semantics of fs.realpath.native, so the
+// system resolves links, junctions and short names. Only a part that doesn't exist yet is walked past; any other error
+// (no access, a loop) refuses, so the check never passes on a path it couldn't read.
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -25,7 +27,8 @@ async function realOrNearest(path) {
     try {
       const real = await realpath(cur);
       return rest.length ? join(real, ...rest.reverse()) : real;
-    } catch {
+    } catch (e) {
+      if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
       const up = dirname(cur);
       if (up === cur) return resolve(path);
       rest.push(basename(cur));
@@ -36,7 +39,13 @@ async function realOrNearest(path) {
 
 /** Why `path` is a place sessions can reach (a sentence naming `what`), or null. */
 export async function custodyProblem(path, what) {
-  for (const full of new Set([resolve(path), await realOrNearest(path)])) {
+  let real;
+  try {
+    real = await realOrNearest(path);
+  } catch (e) {
+    return `${what} can't be checked: where it really leads couldn't be read (${String(e?.code ?? "error")}). Put it in a folder of its own that the gate can read, outside any team folder and outside Downloads.`;
+  }
+  for (const full of new Set([resolve(path), real])) {
     const problem = await judge(full, what);
     if (problem) return problem;
   }

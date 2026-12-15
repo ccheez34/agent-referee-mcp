@@ -240,3 +240,50 @@ test("with none active, a first batch above 1000 is refused; 1000 is allowed", a
   assert.match(r.summary, /above 1000, the highest a first batch may be/);
   assert.equal((await activate(g, "1000", H1)).allowed, true);
 });
+
+// ---------- after the review-5s of Dec 15 ----------
+
+test("a planted record carrying a genuine but unspent approval is refused: a record needs the spend's use record", async () => {
+  const unspent = batchApproval("9", H2);
+  const g = await gate({ records: [unspent] });
+  const p = unspent.payload;
+  await g.state.createOnce(recordName("3.0", "9"), { member: "3.0", version: "9", target: p.target, sha256: p.target_sha256, approval_nonce: p.nonce, approval: unspent });
+  const b = await g.call("active_batch", {});
+  assert.equal(b.state, "unreadable");
+  assert.match(b.summary, /can't read its own records/);
+});
+
+test("answers never carry the signed approval document, and the key shown is the one that verified it", async () => {
+  const a = batchApproval("4", H1);
+  const g = await gate({ records: [a] });
+  const r = await activate(g, "4", H1);
+  assert.equal(r.allowed, true);
+  assert.equal(r.active_batch.approval, undefined);
+  const b = await g.call("active_batch", {});
+  assert.equal(b.active.approval, undefined);
+  assert.equal(b.active.approval_key, r.approval_key);
+});
+
+test("when the record can't be written or read back after the spend, the answer says so instead of failing the call", async () => {
+  const a = batchApproval("4", H1);
+  const g = await gate({ records: [a] });
+  const list = g.state.list.bind(g.state);
+  let batchLists = 0;
+  g.state.list = async (prefix) => {
+    if (prefix.startsWith("batch-") && ++batchLists === 2) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return list(prefix);
+  };
+  const r = await activate(g, "4", H1);
+  assert.equal(r.allowed, true, "the use was spent");
+  assert.equal(r.batch_activated, false);
+  assert.equal(r.record_problem, "EACCES");
+  assert.match(r.summary, /couldn't be written or read back \(EACCES\)/);
+});
+
+test("only the batch lock's own busy answer is a plain refusal; another busy error is passed on", async () => {
+  const g = await gate({ records: [batchApproval("4", H1)] });
+  g.state.withMutex = async () => {
+    throw new Error("The gate's canary record is busy; try again.");
+  };
+  await assert.rejects(activate(g, "4", H1), /canary record is busy/);
+});

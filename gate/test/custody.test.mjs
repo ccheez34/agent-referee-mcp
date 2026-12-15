@@ -73,3 +73,11 @@ test("a link or junction outside the team folder that leads into it is refused, 
   assert.match(await custodyProblem(join(link2, "state"), "GATE_STATE_DIR"), /under a Downloads folder/);
   assert.equal(await custodyProblem(join(outside, "plain", "state"), "GATE_STATE_DIR"), null);
 });
+
+test("a path whose real place can't be read (a link loop) is refused, never passed", { skip: process.platform === "win32" && "links need a privilege on Windows runners" }, async () => {
+  const { symlink } = await import("node:fs/promises");
+  const root = await mkdtemp(join(tmpdir(), "custody-loop-"));
+  await symlink(join(root, "b"), join(root, "a"));
+  await symlink(join(root, "a"), join(root, "b"));
+  assert.match(await custodyProblem(join(root, "a", "state"), "GATE_STATE_DIR"), /can't be checked/);
+});
