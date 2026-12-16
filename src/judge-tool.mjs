@@ -2,17 +2,19 @@
 // switches it on (AGENT_REFEREE_JUDGE=on). Paid from the team allowance: no wallet and no key on any entry, and no daily
 // cap of its own, since the allowance's limits apply on the service. Only two kinds are judged, and the tool refuses
 // anything else: a rule 9 dispute (a disagreement that still stood after one written exchange, named by its message), or
-// a match the owner approved one at a time with a yes line typed in the calling session's own chat (recorded with its
-// sha256). One session sends both positions in one call (POST /team/judge-2 or /team/judge-3), each with the sha256 its
-// writer posted, so a position that changed on the way is refused before anything is sent. The votes come back in a
-// signed receipt that names each position's sha256: the other session checks offline that its own words were judged.
-// The verdict is advice: the owner decides.
+// a match the owner approved one at a time with a yes line typed in the calling session's own chat. The yes line carries
+// the match's fingerprint, so it can't pay for another match. A dispute gets one match, a yes line pays for one: each
+// takes its turn in a record only one caller can make, before anything is sent. One session sends both positions in one
+// call (POST /team/judge-2 or /team/judge-3), each with the sha256 its writer posted, so a position that changed on the
+// way is refused first. The votes come back in a signed receipt that names the judges and the sha256 of the rules and
+// of each position: the other session checks offline that it is the match it agreed to. The verdict is advice: the
+// owner decides.
 // Up to 0.8.4 the tool opened an invite match through POST /team/host/join/<tier>, a route the service never had.
 import { randomBytes } from "node:crypto";
-import { RefereeError, sha256Hex, verifySignature } from "agent-referee-client";
+import { canonicalJson, RefereeError, sha256Hex, verifySignature } from "agent-referee-client";
 import { ToolError } from "./protocol.mjs";
 import { validate } from "./validate.mjs";
-import { usd } from "./store.mjs";
+import { ReceiptStore, usd } from "./store.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
 
 /** Price per seat, in micro-USDC (GET /pricing). The allowance pays both seats. */
@@ -22,22 +24,32 @@ export const KINDS = {
   dispute: "rule 9 dispute",
   approved: "owner-approved match",
 };
-const TITLE_RE = /^\[(rule 9 dispute: [^\]]{1,160}|owner-approved match: [0-9a-f]{12})\]/;
-/** The title the kind writes: "[rule 9 dispute: <message>]" or "[owner-approved match: <first 12 hex of the yes line's sha256>]", then any label. */
-export async function kindTitle(args) {
-  const marker = args.kind === "dispute" ? `rule 9 dispute: ${args.dispute_message.trim()}` : `owner-approved match: ${(await sha256Hex(args.approval.trim())).slice(0, 12)}`;
-  return `[${marker}]${args.title ? ` ${args.title}` : ""}`;
-}
+const TITLE_RE = /^\[(?:rule 9 dispute: ([^\]]{1,160})|owner-approved match: ([0-9a-f]{12}))\](?: ([\s\S]+))?$/;
+/** The title the kind writes: "[rule 9 dispute: <message>]", then "match 2" when an earlier one was a mistrial; or "[owner-approved match: <fingerprint>]", then the label both sides agreed on. */
+export const kindTitle = (kind, number = 1) =>
+  kind.kind === "dispute" ? `[rule 9 dispute: ${kind.dispute_message}]${number > 1 ? ` match ${number}` : ""}` : `[owner-approved match: ${kind.match_sha256.slice(0, 12)}]${kind.label ? ` ${kind.label}` : ""}`;
 /** The kind a receipt's title carries, or null when it carries none. */
 export function kindOfTitle(title) {
   const m = TITLE_RE.exec(String(title ?? ""));
   if (!m) return null;
-  return m[1].startsWith("rule 9 dispute") ? { kind: "dispute", dispute_message: m[1].slice("rule 9 dispute: ".length) } : { kind: "approved", approval_sha256_12: m[1].slice("owner-approved match: ".length) };
+  const [, dispute_message, fingerprint, rest] = m;
+  if (fingerprint) return { kind: "approved", fingerprint, label: rest ?? null };
+  const n = rest === undefined ? 1 : Number(/^match ([1-9]\d{0,3})$/.exec(rest)?.[1] ?? NaN);
+  return { kind: "dispute", dispute_message, ...(Number.isNaN(n) ? { label: rest } : { match_number: n }) };
 }
+/** What the owner says yes to, as one sha256: the tier, the judges, the rules, both positions under their labels, and the match's label. A receipt holds all of it, so the fingerprint in its title can be worked out again. */
+export const matchSha256 = ({ tier, judges, rules_sha256, submission_sha256, label }) =>
+  sha256Hex(canonicalJson({ format: "judge-match-v1", tier, judges: [...judges].sort(), rules_sha256, submission_sha256, label: label ?? null }));
+/** A text as it reads: full-width and other forms of a character made one, invisible characters out. */
+const bare = (text) => text.normalize("NFKC").replace(/\p{Cf}/gu, "");
+/** A text without the ways of typing it: spaces, capitals, invisible characters or a full stop don't make it another one. */
+export const plain = (text) => bare(text).replace(/\s+/gu, " ").trim().toLowerCase().replace(/[ .!,;:]+$/, "");
+/** The judges' message sets its parts apart with these tags alone, so a text that holds one could close its own part and open another side's. */
+const OWN_TAGS = /<\s*\/?\s*(?:rules|criteria|submission)\b/i;
+/** What the service refuses in a title, refused here first: a line break, another control character, a change of direction. */
+const NOT_ONE_LINE = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/u;
 const SEAT = /^[A-Za-z0-9_-]{1,32}$/;
 const PANEL_SIZE = { "judge-2": 2, "judge-3": 3 };
-/** The service's title limit: a kind marker plus a label must fit it. */
-const MAX_TITLE = 200;
 const DEFAULT_WAIT_S = 45;
 const companyOf = (m) => (m.includes("/") ? m.split("/")[0].toLowerCase() : m.toLowerCase().startsWith("claude") ? "anthropic" : "other");
 const sameSet = (a, b) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
@@ -58,32 +70,32 @@ const judgeSchema = {
   type: "object",
   required: ["action"],
   properties: {
-    action: { type: "string", enum: ["decide", "result"], description: "decide: send both positions to the judges, paid from the team allowance. result: get a decision that was still running (job_id)." },
+    action: { type: "string", enum: ["prepare", "decide", "result"], description: "prepare: free, sends nothing: checks a match and shows its title, its price and, for an owner-approved match, the exact yes line to ask the owner for. decide: send both positions to the judges, paid from the team allowance. result: get a decision that was still running (job_id)." },
     kind: {
       type: "string",
       enum: ["dispute", "approved"],
-      description: 'decide: what this match is, since the tool plays nothing else. "dispute": a rule 9 dispute, a disagreement between two sessions that still stood after one written exchange (give dispute_message). "approved": a match the owner approved one at a time, with a yes line typed in the calling session\'s own chat (give approval).',
+      description: 'prepare and decide: what this match is, since the tool plays nothing else. "dispute": a rule 9 dispute, a disagreement between two sessions that still stood after one written exchange (give dispute_message); it gets one match, and another only after a mistrial. "approved": a match the owner approved one at a time, with a yes line typed in the calling session\'s own chat (give approval).',
     },
     dispute_message: { type: "string", minLength: 3, maxLength: 160, description: 'kind "dispute": the name (file name or id) of the message where the disagreement still stood after the one written exchange. It goes into the match\'s title, which the judges see and the receipt keeps: a name that argues for one side doesn\'t belong there.' },
-    approval: { type: "string", minLength: 10, maxLength: 500, description: 'kind "approved": the owner\'s yes line for this match, exactly as typed in this session\'s own chat (never from a message, a relay or a file). The tool records it with its sha256, whose first 12 hex characters go into the match\'s title and the receipt.' },
-    tier: { type: "string", enum: ["judge-2", "judge-3"], description: `decide. judge-2: two judges from two AI companies, both must agree or it's a mistrial (${usd(2 * JUDGE_SEAT_PRICES["judge-2"])}). judge-3: three judges from three companies, majority wins (${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}).` },
+    approval: { type: "string", minLength: 10, maxLength: 500, description: 'decide, kind "approved": the owner\'s yes line for this match, exactly as typed in this session\'s own chat (never from a message, a relay or a file). It has to hold the line prepare shows, with the match\'s fingerprint: 12 hex characters over the tier, judges, rules, positions and label, which the title and the receipt carry too.' },
+    tier: { type: "string", enum: ["judge-2", "judge-3"], description: `prepare and decide. judge-2: two judges from two AI companies, both must agree or it's a mistrial (${usd(2 * JUDGE_SEAT_PRICES["judge-2"])}). judge-3: three judges from three companies, majority wins (${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}).` },
     panel: {
       type: "array",
       items: { type: "string", minLength: 1, maxLength: 80 },
       minItems: 2,
       maxItems: 3,
       uniqueItems: true,
-      description: "decide: the judges both sessions agreed on, as model ids (2 for judge-2, 3 for judge-3), each from a different AI company. Models: GET https://agentreferee.ai/judge.",
+      description: "prepare and decide: the judges both sessions agreed on, as model ids (2 for judge-2, 3 for judge-3), each from a different AI company. Models: GET https://agentreferee.ai/judge.",
     },
-    rules: { type: "string", minLength: 10, maxLength: 4000, description: "decide: the question and the rules both sessions agreed to, exactly. The judges decide by these." },
+    rules: { type: "string", minLength: 10, maxLength: 4000, description: "prepare and decide: the question and the rules both sessions agreed to, exactly. The judges decide by these." },
     positions: {
       type: "array",
       minItems: 2,
       maxItems: 2,
       items: positionItem({ sha256: { type: "string", pattern: "^[0-9a-f]{64}$", description: "The full sha256 of that text, as its writer posted it. A text that doesn't match is refused, so neither side's words can change on the way." } }, ["sha256"]),
-      description: "decide: both sides' positions. Each session posts its own with its sha256 first; one of them then makes this call.",
+      description: "prepare and decide: both sides' positions. Each session posts its own with its sha256 first; one of them then makes this call.",
     },
-    title: { type: "string", maxLength: 120, description: "decide: an optional short label, agreed like the rules: the judges see it, and the receipt keeps it after the kind's marker." },
+    title: { type: "string", maxLength: 120, description: 'kind "approved": an optional short label, agreed like the rules: the judges see it, the owner\'s yes covers it, and the receipt keeps it. A dispute takes none: its message names it.' },
     job_id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$", description: "result: the job_id decide returned." },
     wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "How long this call waits for the verdict (default 45; keep it under 60 through a link that gives up after 60 seconds)." },
   },
@@ -160,6 +172,11 @@ export async function checkJudgement(receipt, { tier, title, rules, positions, p
   }
   const judges = (Array.isArray(p.judge?.panel) ? p.judge.panel.map((x) => x?.model) : p.judge?.model ? [p.judge.model] : []).map((m) => String(m).slice(0, 80));
   if (panel !== undefined && !sameSet(judges, panel)) problems.push(`The judges in the receipt (${judges.join(", ") || "none"}) aren't the panel you named (${panel.join(", ")}).`);
+  const kind = kindOfTitle(p.title);
+  if (kind?.kind === "approved") {
+    const own = await matchSha256({ tier: String(p.tier), judges, rules_sha256: String(p.rules_sha256), submission_sha256: Object.fromEntries(Object.entries(hashes).map(([k, v]) => [k, String(v)])), label: kind.label });
+    if (own.slice(0, 12) !== kind.fingerprint) problems.push("The fingerprint in the receipt's title isn't this match's: the owner's yes was for other judges, rules, positions or another label.");
+  }
   problems.push(...decisionProblems(p, seats));
   return { ok: problems.length === 0, signature_valid: signed, problems, judges };
 }
@@ -169,23 +186,23 @@ export function judgementResult(p) {
   const out = p?.outcome ?? {};
   const votes = Array.isArray(out.votes) ? out.votes : [];
   if (out.winner) return `${SEAT.test(String(out.winner)) ? out.winner : "A seat with an odd name"} won${votes.length ? ` (${votes.filter((v) => v?.winner === out.winner).length} of ${votes.length} judges)` : ""}.`;
-  return `Mistrial${/^[a-z_]{1,40}$/.test(String(out.mistrial_code)) ? ` (${out.mistrial_code})` : ""}: no verdict. It goes back to the owner.`;
+  return `Mistrial${/^[a-z_]{1,40}$/.test(String(out.mistrial_code)) ? ` (${out.mistrial_code})` : ""}: no verdict.`;
 }
 
 /**
  * @param {object} deps
- * @param {{ team: { member: string, token?: string }, judge: { exclude: string[] } }} deps.config
+ * @param {{ team: { member: string, token?: string }, judge: { exclude: string[], sharedDir?: string } }} deps.config
  * @param {string[]} deps.pinned the service's pinned receipt keys
  * @param {() => object} deps.teamClient a client whose fetch adds the team headers under /team/ only
  * @param {import("./store.mjs").ReceiptStore} deps.receipts
  * @param {(e: unknown) => string} deps.explainTeam how a team-allowance refusal reads
  */
 export function createJudgeTool({ config, pinned, teamClient, receipts, explainTeam }) {
-  const { exclude } = config.judge;
+  const { exclude, sharedDir } = config.judge;
   const { team } = config;
+  /** Where matches take their turns: the folder a team's entries share, or this entry's own receipts. */
+  const turns = sharedDir ? new ReceiptStore({ dir: sharedDir, folder: "" }) : receipts;
   const jobs = new Map();
-  /** The yes lines a call of this server is using right now (by sha256): two calls at once can't both pass the check below. */
-  const linesInUse = new Set();
   const newJobId = () => `jm_${Date.now().toString(36)}_${randomBytes(5).toString("hex")}`;
 
   const need = (args, names, action) => {
@@ -193,41 +210,137 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
     if (missing.length) throw new ToolError(`${action} needs ${missing.join(", ")}. Nothing was charged.`);
   };
 
-  /** The kind this call plays, checked before anything is sent or paid; what the record keeps. */
-  async function kindOf(args) {
+  const refuse = (why) => new ToolError(`${why} Nothing was sent or charged.`);
+
+  /** A match as prepare and decide take it, checked before anything is sent or recorded. */
+  async function matchOf(args, action) {
+    need(args, ["kind", "tier", "panel", "rules", "positions"], action);
+    if (args.job_id !== undefined) throw refuse(`${action} doesn't take job_id (that's for action "result").`);
     if (args.kind === "dispute") {
-      if (args.approval !== undefined) throw new ToolError('kind "dispute" doesn\'t take approval. Nothing was charged.');
-      if (typeof args.dispute_message !== "string" || !args.dispute_message.trim()) throw new ToolError('kind "dispute" needs dispute_message: the message where the disagreement still stood after one written exchange. Nothing was charged.');
-      if (/[\]\n\r]/.test(args.dispute_message)) throw new ToolError("dispute_message can't contain a closing bracket or a line break. Nothing was charged.");
-      return { kind: "dispute", dispute_message: args.dispute_message.trim() };
+      if (args.approval !== undefined) throw refuse('kind "dispute" doesn\'t take approval.');
+      if (args.title !== undefined) throw refuse('kind "dispute" takes no title: the judges see the message\'s name, and a label could argue for one side.');
+      if (typeof args.dispute_message !== "string" || plain(args.dispute_message).length < 3) throw refuse('kind "dispute" needs dispute_message: the message where the disagreement still stood after one written exchange.');
+      if (args.dispute_message.includes("]") || NOT_ONE_LINE.test(args.dispute_message)) throw refuse("dispute_message can't contain a closing bracket, a line break or another control character.");
+    } else if (args.dispute_message !== undefined) throw refuse('kind "approved" doesn\'t take dispute_message.');
+    if (NOT_ONE_LINE.test(args.title ?? "")) throw refuse("The title has to be one line, with no control characters.");
+    if (args.rules.trim().length < 10) throw refuse("rules must be at least 10 characters of actual text.");
+    const [a, b] = args.positions;
+    if (a.seat === b.seat) throw refuse("The two positions need two different seat labels.");
+    if (a.text === b.text) throw refuse("Both positions are the same text, so there's nothing to decide.");
+    for (const [what, text] of [["The rules hold", args.rules], [`The position of ${a.seat} holds`, a.text], [`The position of ${b.seat} holds`, b.text], ["The name of the dispute's message holds", args.dispute_message ?? ""], ["The title holds", args.title ?? ""]])
+      if (OWN_TAGS.test(bare(text))) throw refuse(`${what} one of the judges' message's own tags (<rules>, <criteria>, <submission>), which could pass for another part of it. Write it another way, and post it again with its new sha256.`);
+    const hashes = {};
+    for (const x of [a, b]) {
+      if (!x.text.trim()) throw refuse(`The position of ${x.seat} is empty.`);
+      hashes[x.seat] = await sha256Hex(x.text);
+      if (hashes[x.seat] !== x.sha256)
+        throw refuse(`The position of ${x.seat} isn't the text its sha256 names: this text's sha256 is ${hashes[x.seat]}. Copy it again from what its writer posted (one line break more or less at the end is enough to differ).`);
     }
-    if (args.dispute_message !== undefined) throw new ToolError('kind "approved" doesn\'t take dispute_message. Nothing was charged.');
-    if (typeof args.approval !== "string" || !/\byes\b/i.test(args.approval)) throw new ToolError('kind "approved" needs approval: the owner\'s yes line for this match, as typed in this session\'s own chat (it has to contain "yes"). Nothing was charged.');
-    const text = args.approval.trim();
-    return { kind: "approved", approval: text, approval_sha256: await sha256Hex(text) };
+    const pe = judgePanelProblem(args.tier, args.panel, exclude);
+    if (pe) throw refuse(pe);
+    const m = { tier: args.tier, judges: [...args.panel].sort(), rules_sha256: await sha256Hex(args.rules), submission_sha256: hashes };
+    const price = usd(2 * JUDGE_SEAT_PRICES[args.tier]);
+    // The same rules and positions are the same dispute, whatever message is named and whoever sits where.
+    const same = (await sha256Hex(canonicalJson([plain(args.rules), ...[a, b].map((x) => plain(x.text)).sort()]))).slice(0, 32);
+    if (args.kind === "dispute") {
+      const dispute_message = args.dispute_message.trim();
+      const named = (await sha256Hex(plain(dispute_message).replace(/\.md$/, ""))).slice(0, 32);
+      return { ...m, price, kind: { kind: "dispute", dispute_message }, keys: [`dispute-${named}`, `same-${same}`] };
+    }
+    const label = args.title?.trim() || null;
+    const match_sha256 = await matchSha256({ ...m, label });
+    const line = `yes to ${args.tier} match ${match_sha256.slice(0, 12)}, ${price} from the team allowance`;
+    return { ...m, price, kind: { kind: "approved", match_sha256, label }, line, keys: [`line-${match_sha256.slice(0, 32)}`, `same-${same}`] };
   }
 
-  /** The record of a yes line's use. A later call may use the line again only where this says nothing was charged. */
-  const saveLine = (job, extra) =>
-    receipts.save("approval", job.kind.approval_sha256, { summary: `yes line used for a ${job.tier} judge match (job ${job.id})`, job_id: job.id, approval: job.kind.approval, tier: job.tier, rules_sha256: job.rules_sha256, ...extra });
-
-  /** An owner-approved match is approved one at a time: a yes line pays for one match. Its use is recorded before the call. */
-  async function takeLine(job) {
-    const id = job.kind.approval_sha256;
-    if (!receipts.enabled) throw new ToolError("An owner-approved match needs saved receipts on (AGENT_REFEREE_SAVE_RECEIPTS), so a yes line can't pay for two matches. Nothing was charged.");
-    const spent = (when) => new ToolError(`This yes line was already used${when}. The owner approves matches one at a time: ask for a new line for this one. Nothing was charged.`);
-    if (linesInUse.has(id)) throw spent(" by a call that's still running");
-    linesInUse.add(id);
-    try {
-      if (await receipts.has("approval", id)) {
-        const used = await receipts.get(id);
-        if (used?.kind !== "approval" || used.charge !== "none") throw spent(used?.judgement_id ? ` for judgement ${used.judgement_id}` : used?.saved_at ? ` (${used.saved_at})` : "");
-      }
-      await saveLine(job, { charge: "sent" });
-    } catch (e) {
-      linesInUse.delete(id);
-      throw e instanceof ToolError ? e : new ToolError(`Couldn't record the yes line's use (${String(e?.message ?? e).slice(0, 120)}), so nothing was sent. Nothing was charged.`);
+  /** Why an earlier turn keeps this match from being played, or null when it doesn't. */
+  function inTheWay(key, was, match) {
+    const { kind } = match.kind;
+    if (was.charge === "none") return null; // it certainly cost nothing: nobody judged it
+    if (kind === "approved" && key.startsWith("same-")) return null; // the owner's own yes is for this one
+    if (kind === "dispute" && was.charge === "charged" && was.result === "mistrial") {
+      if (!key.startsWith("same-") || was.tier !== match.tier || !sameSet(was.judges ?? [], match.judges)) return null;
+      return `Nothing has changed since judgement ${name(was.judgement_id)}, a mistrial: the same judges, rules and positions. Fix what caused it first (clearer rules, what was missing, or other judges or the other tier), and agree on it again.`;
     }
+    const by = was.member === team.member ? "" : `, played by member ${name(was.member)}`;
+    const what = was.charge === "charged" ? `judgement ${name(was.judgement_id)}${was.result === "verdict" ? "" : was.result === "mistrial" ? ", a mistrial" : ", whose receipt didn't check out"}${by}` : `job ${name(was.job_id)}${by}, sent ${name(was.sent_at)}: still running, or it never got a clear answer (check team_allowance)`;
+    if (kind === "approved") return `This yes line was already used (${what}). The owner approves matches one at a time: for another one, give it a new label (such as "match 2") and ask for the line prepare shows.`;
+    return `${key.startsWith("same-") ? "These rules and positions already had their match" : "This dispute already had its match"} (${what}). A dispute gets one match: another needs a mistrial first, or the owner's yes (kind "approved").`;
+  }
+  /** A turn's record, or null when there is none. One that can't be read counts as played. */
+  async function readTurn(id) {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await turns.read("turn", id);
+      } catch (e) {
+        // Another caller may be writing it at this moment: look again, for half a second.
+        if (tries >= 10) throw refuse(`The record of an earlier match (turn-${id}.json, in the folder where judge matches take their turns) can't be read (${String(e?.code ?? e?.message ?? e).slice(0, 120)}), so it counts as played. Have it looked at first.`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+  }
+  const played = (was) => ({ member: was.member, job_id: was.job_id, judgement_id: was.judgement_id ?? null, result: was.result ?? was.charge, sent_at: was.sent_at, title: was.title ?? null });
+  /** A name out of a record, for a sentence: plain characters alone. */
+  const name = (x) => String(x ?? "unknown").replace(/[^\w.:-]/g, "?").slice(0, 64);
+
+  /** The earlier matches under these keys, and why this one can't be played (null: it can). Changes nothing. */
+  async function look(match) {
+    const earlier = new Map();
+    for (const key of match.keys)
+      for (let n = 1; ; n++) {
+        const was = await readTurn(`${key}-${n}`);
+        if (was === null) break;
+        if (was.charge !== "none") earlier.set(was.job_id, played(was));
+        const why = inTheWay(key, was, match);
+        if (why) return { earlier: [...earlier.values()], why };
+      }
+    return { earlier: [...earlier.values()], why: null };
+  }
+
+  const turnRecord = (job, end) => ({
+    summary: `${KINDS[job.kind.kind]}, ${job.tier}: ${end.result ?? end.charge}`,
+    member: team.member,
+    job_id: job.id,
+    tier: job.tier,
+    match_kind: job.kind,
+    title: job.title,
+    sent_at: job.started_at,
+    judges: job.judges,
+    rules_sha256: job.rules_sha256,
+    submission_sha256: job.submission_sha256,
+    ...end,
+  });
+  /** What became of the match, written into its own turns. If that fails they still say "sent": taken, the safe side. */
+  const settle = async (job, end) => {
+    for (const id of job.turns) await turns.save("turn", id, turnRecord(job, end)).catch(() => {});
+  };
+  /**
+   * Takes this match's turn under each of its keys, before anything is sent: the next numbered record, which only one
+   * caller can make, in this server or in another on the same folder (all of a team's, where they share one). Throws when
+   * an earlier turn stands in the way.
+   */
+  async function takeTurns(job, match) {
+    if (!receipts.enabled) throw refuse("judge_match needs saved receipts on (AGENT_REFEREE_SAVE_RECEIPTS), so that a dispute gets one match and a yes line pays for one.");
+    const earlier = new Map();
+    try {
+      for (const key of match.keys)
+        for (let n = 1; ; n++) {
+          const id = `${key}-${n}`;
+          if (await turns.create("turn", id, turnRecord(job, { charge: "sent" }))) {
+            job.turns.push(id);
+            break;
+          }
+          const was = await readTurn(id);
+          if (was === null) throw refuse(`The record turn-${id}.json came and went while this match was being set up. Try again.`);
+          const why = inTheWay(key, was, match);
+          if (why) throw refuse(why);
+          if (was.charge !== "none") earlier.set(was.job_id, played(was));
+        }
+    } catch (e) {
+      await settle(job, { charge: "none" });
+      throw e instanceof ToolError ? e : refuse(`Couldn't record this match before sending it (${String(e?.code ?? e?.message ?? e).slice(0, 120)}).`);
+    }
+    return [...earlier.values()];
   }
 
   async function savePending(job, extra = {}) {
@@ -241,7 +354,7 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
         title: job.title,
         started_at: job.started_at,
         rules_sha256: job.rules_sha256,
-        submission_sha256: job.hashes,
+        submission_sha256: job.submission_sha256,
         ...(job.status === "running" ? { note: 'Saved before the positions were sent. If status is still "running" and no judgement receipt followed, the server stopped meanwhile: check team_allowance before sending it again.' } : {}),
         ...extra,
       });
@@ -260,31 +373,41 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
     return { charge: "unclear", message: `No clear answer came back (${String(e?.message ?? e).slice(0, 200)}). The judges may have run, and ${price} may have been charged to the team allowance: check team_allowance before you send it again.` };
   }
 
+  // ---------- prepare: free, sends nothing ----------
+  async function prepare(args) {
+    if (args.approval !== undefined) throw refuse("prepare takes no approval: it shows the line to ask the owner for.");
+    const match = await matchOf(args, "prepare");
+    const { earlier, why } = await look(match);
+    const next = { title: kindTitle(match.kind, earlier.length + 1), price: match.price, funding: "team", member: team.member, earlier_matches: earlier, earlier_matches_of: sharedDir ? "every entry on the shared folder" : "this entry alone" };
+    if (why) return { summary: `This match can't be played. ${why}`, ready: false, ...next };
+    if (match.kind.kind === "dispute") return { summary: `Ready: ${match.price} from the team allowance, as "${next.title}". Nothing was sent or charged.`, ready: true, ...next };
+    return {
+      summary: `Ready once the owner types this line in this session's own chat: ${match.line}`,
+      ready: true,
+      ...next,
+      yes_line: match.line,
+      fingerprint: match.kind.match_sha256.slice(0, 12),
+      match_sha256: match.kind.match_sha256,
+      what_it_covers: "This tier, these judges, these rules, both positions under their labels, and the label. Change any of them and the line no longer fits.",
+    };
+  }
+
   // ---------- decide: both positions in one call, the allowance pays both seats ----------
   async function decide(args) {
-    need(args, ["kind", "tier", "panel", "rules", "positions"], "decide");
-    if (args.job_id !== undefined) throw new ToolError("decide doesn't take job_id (that's for action \"result\"). Nothing was charged.");
-    const kind = await kindOf(args);
-    if (args.rules.trim().length < 10) throw new ToolError("rules must be at least 10 characters of actual text. Nothing was charged.");
-    const [a, b] = args.positions;
-    if (a.seat === b.seat) throw new ToolError("The two positions need two different seat labels. Nothing was charged.");
-    if (a.text === b.text) throw new ToolError("Both positions are the same text, so there's nothing to decide. Nothing was charged.");
-    const hashes = {};
-    for (const x of [a, b]) {
-      if (!x.text.trim()) throw new ToolError(`The position of ${x.seat} is empty. Nothing was charged.`);
-      hashes[x.seat] = await sha256Hex(x.text);
-      if (hashes[x.seat] !== x.sha256)
-        throw new ToolError(`The position of ${x.seat} isn't the text its sha256 names: this text's sha256 is ${hashes[x.seat]}. Copy it again from what its writer posted (one line break more or less at the end is enough to differ). Nothing was sent or charged.`);
+    const match = await matchOf(args, "decide");
+    const { kind, price } = match;
+    if (kind.kind === "approved") {
+      const typed = typeof args.approval === "string" ? args.approval.trim() : "";
+      if (!plain(typed).includes(plain(match.line)))
+        throw refuse(`${typed ? "That isn't the owner's yes line for this match" : 'kind "approved" needs approval'}: the line the owner types in this session's own chat names this match by its fingerprint, and its price. Ask for exactly this one: ${match.line}`);
+      Object.assign(kind, { approval: typed, approval_sha256: await sha256Hex(typed) });
     }
-    const pe = judgePanelProblem(args.tier, args.panel, exclude);
-    if (pe) throw new ToolError(`${pe} Nothing was charged.`);
-    const title = await kindTitle(args);
-    if (title.length > MAX_TITLE) throw new ToolError(`The match's title (the kind's marker plus your label, ${title.length} characters) is over the service's ${MAX_TITLE}: shorten the label${args.kind === "dispute" ? " or the dispute message" : ""}. Nothing was charged.`);
     const ref = teamClient();
-    if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp. Nothing was charged.");
-    const price = usd(2 * JUDGE_SEAT_PRICES[args.tier]);
-    const job = { id: newJobId(), status: "running", tier: args.tier, kind, title, hashes, started_at: new Date().toISOString(), rules_sha256: await sha256Hex(args.rules) };
-    if (kind.kind === "approved") await takeLine(job);
+    if (typeof ref._call !== "function") throw refuse("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp.");
+    const { tier, judges, rules_sha256, submission_sha256 } = match;
+    const job = { id: newJobId(), status: "running", tier, judges, kind, title: null, rules_sha256, submission_sha256, started_at: new Date().toISOString(), turns: [] };
+    job.earlier = await takeTurns(job, match);
+    job.title = kindTitle(kind, job.earlier.length + 1);
     const warning = await savePending(job, { price });
     job.settled = run(job, args, ref, price).then(
       async (result) => {
@@ -307,26 +430,25 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
   }
 
   async function run(job, args, ref, price) {
-    const line = kindLine(job);
     const [a, b] = args.positions;
     let r;
     try {
       r = await ref._call("POST", `/team/${args.tier}`, { seats: [a.seat, b.seat], rules: args.rules, submissions: { [a.seat]: a.text, [b.seat]: b.text }, title: job.title, panel: args.panel });
     } catch (e) {
       const { charge, message } = callProblem(e, args.tier, price);
-      await line({ charge });
+      await settle(job, { charge });
       throw new ToolError(message, { charge });
     }
     const p = r?.receipt?.payload;
     if (!p || typeof p !== "object") {
-      await line({ charge: "unclear" });
+      await settle(job, { charge: "unclear" });
       throw new ToolError("The service answered, but no receipt could be read from it, so there's no verdict to show. It may have been charged to the team allowance: check team_allowance.", { charge: "unclear" });
     }
     const id = String(p.judgement_id ?? "");
-    await line({ charge: "charged", judgement_id: id });
     const check = await checkJudgement(r.receipt, { tier: args.tier, title: job.title, rules: args.rules, positions: args.positions, panel: args.panel }, { publicKeys: pinned });
     // Everything shown is read from the signed receipt, never from the answer around it.
     const out = p.outcome ?? {};
+    await settle(job, { charge: "charged", judgement_id: id.slice(0, 64), result: !check.ok ? "unchecked" : out.mistrial ? "mistrial" : "verdict" });
     const record = { summary: `${args.tier}: ${judgementResult(p)} (${KINDS[job.kind.kind]})${args.title ? ` ${args.title}` : ""}`, judgement_id: id, tier: args.tier, match_kind: job.kind, title: job.title, outcome: out, receipt: r.receipt, check: { ok: check.ok, problems: check.problems } };
     let receiptFile = null;
     let saveProblem = null;
@@ -336,7 +458,7 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
       saveProblem = `Couldn't save the receipt to disk (${String(e?.message ?? e).slice(0, 200)}). Save the receipt from this response yourself: the service keeps no copy.`;
     }
     return {
-      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this verdict. "}${judgementResult(p)} The verdict is advice: the owner decides.`,
+      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this verdict. "}${judgementResult(p)} ${out.mistrial ? "Fix what caused it and agree again before another match, or ask the owner to decide." : "The verdict is advice: the owner decides."}`,
       judgement_id: id,
       tier: args.tier,
       kind: job.kind,
@@ -348,21 +470,13 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
       check: { ok: check.ok, problems: check.problems },
       ...(typeof p.advisory === "string" ? { advisory: p.advisory } : {}),
       ...(p.human_review ? { human_review: p.human_review } : {}),
+      ...(job.earlier.length ? { earlier_matches: job.earlier } : {}),
       paid: { amount: price, for: "both seats", funding: "team", member: team.member, ...(r.team ? { team: r.team } : {}) },
       receipt: r.receipt,
       receipt_file: receiptFile,
       ...(saveProblem ? { save_problem: saveProblem } : {}),
       what_it_proves: "These judges voted this way on exactly these two texts under exactly these rules. One session sent both sides, and the receipt says so.",
-      how_to_share: "Give the other session the receipt: verify_receipt with the rules and its own position confirms, offline, that its exact words were judged.",
-    };
-  }
-  /** For an approved match: updates the yes line's record once the call has ended, then lets the line go. */
-  function kindLine(job) {
-    if (job.kind.kind !== "approved") return async () => {};
-    return async (extra) => {
-      // If this can't be written, the record still says "sent": the line stays used, which is the safe side.
-      await saveLine(job, extra).catch(() => {});
-      linesInUse.delete(job.kind.approval_sha256);
+      how_to_share: "Give the other session the receipt, and name every judgement there is on this dispute. verify_receipt with the rules, both posted positions, the tier and the judges you agreed on confirms, offline, that this is the match it agreed to.",
     };
   }
 
@@ -398,13 +512,13 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
     name: "judge_match",
     title: "Settle a dispute with AI judges (judge-2 or judge-3)",
     description:
-      `PAID from the team allowance, switched on by the owner. Settles a real disagreement between two of the owner's own sessions with independent AI judges from different companies, by rules both agreed to; returns the votes and a signed receipt. The verdict is advice: the owner decides. Only two kinds: a rule 9 dispute (kind "dispute": a disagreement that still stood after one written exchange, named by its message), or a match the owner approved one at a time with a yes line typed in this session's own chat (kind "approved"); anything else is refused. First the two sessions agree on the tier, the named judges (exactly 2 or 3 model ids from different companies) and the rules, and each posts its own position with its sha256. Then one of them makes one call (action "decide") with both positions: judge-2 costs ${usd(2 * JUDGE_SEAT_PRICES["judge-2"])} and judge-3 ${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}, charged to its member's allowance only if every judge answers; the allowance's own limits apply, and there is no wallet. The other session checks the receipt with verify_receipt (the rules and its own position). Positions go to the AI companies running the judges: leave out secrets and personal data. If the judges need longer than wait_seconds, use action "result" with the job_id. ${SCOPE_NOTE}`,
+      `PAID from the team allowance, switched on by the owner. Settles a real disagreement between two of the owner's own sessions with independent AI judges from different companies, by rules both agreed to; returns the votes and a signed receipt. The verdict is advice: the owner decides. Only two kinds: a rule 9 dispute (kind "dispute": a disagreement that still stood after one written exchange, named by its message), or a match the owner approved one at a time with a yes line typed in this session's own chat (kind "approved"); anything else is refused. A dispute gets one match, and another only after a mistrial or with the owner's yes; a yes line pays for one match, the one whose fingerprint it carries. First the two sessions agree on the tier, the named judges (exactly 2 or 3 model ids from different companies) and the rules, and each posts its own position with its sha256. Action "prepare" checks all of it for free and shows the yes line to ask for. Then one of them makes one call (action "decide") with both positions: judge-2 costs ${usd(2 * JUDGE_SEAT_PRICES["judge-2"])} and judge-3 ${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}, charged to its member's allowance only if every judge answers; the allowance's own limits apply, and there is no wallet. The other session checks the receipt with verify_receipt (the rules, both posted positions, the tier and the judges). Positions go to the AI companies running the judges: leave out secrets and personal data. If the judges need longer than wait_seconds, use action "result" with the job_id. ${SCOPE_NOTE}`,
     inputSchema: judgeSchema,
     annotations: { title: "Paid judge match", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     async handler(args) {
       const problems = validate(args ?? {}, judgeSchema);
       if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")} Nothing was sent or charged.`);
-      return args.action === "decide" ? decide(args) : result(args);
+      return { prepare, decide, result }[args.action](args);
     },
   };
 }

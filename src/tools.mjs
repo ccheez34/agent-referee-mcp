@@ -1112,7 +1112,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       repo: { type: "string", maxLength: 140, description: 'Proof receipt (L1): the repository you expect, "owner/name".' },
       sha: { type: "string", pattern: "^[0-9a-fA-F]{40}$", description: "Proof receipt (L1): the full commit sha you expect." },
       rules: { type: "string", maxLength: 4000, description: "Team judgement (judge_match): the exact rules you agreed to." },
-      positions: { type: "array", minItems: 1, maxItems: 2, items: positionItem(), description: "Team judgement (judge_match): the positions you hold, your own at least, to confirm the judges read exactly these words." },
+      positions: { type: "array", minItems: 1, maxItems: 2, items: positionItem(), description: "Team judgement (judge_match): both positions as their writers posted them, to confirm the judges read exactly these words. Your own alone leaves the other one unchecked." },
+      tier: { type: "string", enum: ["judge", "judge-2", "judge-3"], description: "Team judgement (judge_match): the tier you agreed to." },
+      judges: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 80 }, description: "Team judgement (judge_match): the judges you agreed to, as model ids, in any order." },
     },
     additionalProperties: false,
   };
@@ -1186,17 +1188,21 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
 
     if (p.type === "team-judgement") {
-      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions }, { signed });
+      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions, tier: args.tier, panel: args.judges }, { signed });
       const held = (args.positions ?? []).map((x) => x.seat);
       const missing = (Array.isArray(p.seats) ? p.seats : []).filter((s) => !held.includes(s));
       const notChecked = [];
       if (args.rules === undefined) notChecked.push("rules (pass the rules you agreed to, to confirm the judges decided by them)");
-      if (missing.length) notChecked.push(`positions of ${missing.map((s) => String(s).slice(0, 40)).join(" and ")} (pass the ones you hold, to confirm the judges read exactly those words)`);
+      if (missing.length) notChecked.push(`positions of ${missing.map((s) => String(s).slice(0, 40)).join(" and ")} (pass both as they were posted, to confirm the judges read exactly those words)`);
+      if (args.tier === undefined) notChecked.push("tier (pass the tier you agreed to)");
+      if (args.judges === undefined) notChecked.push("judges (pass the judges you agreed to)");
+      const unchecked = notChecked.map((x) => x.replace(/ \(.*$/, ""));
       const out = p.outcome ?? {};
       return {
-        summary: `${c.ok ? "Valid" : "NOT valid"} team judgement (${String(p.tier).slice(0, 40)}): ${judgementResult(p)}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.replace(/ \(.*$/, "")).join(" and ")}.` : ""}`,
+        summary: `${c.ok ? "Valid" : "NOT valid"} team judgement (${String(p.tier).slice(0, 40)}): ${judgementResult(p)}${unchecked.length ? ` Not checked: ${unchecked.join("; ")}. It may be another match than the one you agreed to.` : ""}`,
         kind: "judgement",
         ok: c.ok,
+        fully_checked: c.ok && notChecked.length === 0,
         signature_valid: signed,
         tier: p.tier,
         judgement_id: p.judgement_id,
@@ -1211,6 +1217,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         trusts: [
           "Each judge's vote is that AI model's own judgment: auditable, not recomputable. How the votes combine was worked out again from the receipt.",
           "The judges saw the title too (below): read it for words that favour one side.",
+          "The title's word for what this match was, a dispute or one the owner approved, is the sender's: the service doesn't check it.",
+          "A receipt can't show that there was no other match on this dispute: ask the session that sent it for every one.",
           ...[p.note, p.advisory].filter((x) => typeof x === "string" && x.trim()),
         ],
         ...(p.human_review ? { human_review: p.human_review } : {}),
@@ -1333,7 +1341,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       name: "verify_receipt",
       title: "Check an Agent Referee receipt",
       description:
-        "Free and offline: checks an Agent Referee receipt (a sealed review, a match or a team judgement) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work; for a team judgement, the rules and your own position. Flags demo receipts.",
+        "Free and offline: checks an Agent Referee receipt (a sealed review, a match or a team judgement) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work; for a team judgement, the rules, both posted positions, the tier and the judges you agreed to. Flags demo receipts.",
       inputSchema: verifySchema,
       annotations: { title: "Check a receipt", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: verifyReceiptTool,
