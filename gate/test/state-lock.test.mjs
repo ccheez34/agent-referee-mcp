@@ -274,7 +274,7 @@ test("a newest generation whose file is gone (cleaned up meanwhile, or removed b
   assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000004", "lk-x-000000000004-done"]);
 });
 
-test("a planted generation 999999999999 doesn't stick the lock: the next one is read with 13 digits (6.0's SL-2)", async () => {
+test("a planted generation 999999999999 doesn't stick the lock: the next one is read with 13 digits", async () => {
   const dir = await folder();
   const s = new GateState(dir);
   assert.equal(await s.createOnce("lk-x-999999999999-done", { token: "planted", at: Date.now() }), true);
@@ -284,7 +284,7 @@ test("a planted generation 999999999999 doesn't stick the lock: the next one is 
   assert.ok((await readdir(dir)).includes("lk-x-1000000000000-done"));
 });
 
-test("the last generation number ends the lock with a plain error, at once (6.0's SL-2)", async () => {
+test("the last generation number ends the lock with a plain error, at once", async () => {
   const dir = await folder();
   const s = new GateState(dir);
   assert.equal(await s.createOnce("lk-x-999999999999999-done", { token: "planted", at: Date.now() }), true);
@@ -293,7 +293,7 @@ test("the last generation number ends the lock with a plain error, at once (6.0'
   assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
 });
 
-test("a link where a holder's file goes is judged by the link's own time, never its target's (6.0's N2)", { skip: process.platform === "win32" ? "links need a privilege on Windows" : false }, async () => {
+test("a link where a holder's file goes is judged by the link's own time, never its target's", { skip: process.platform === "win32" ? "links need a privilege on Windows" : false }, async () => {
   const dir = await folder();
   const s = new GateState(dir);
   // The target is a live-looking record (this process, fresh), outside the state folder.
@@ -305,7 +305,7 @@ test("a link where a holder's file goes is judged by the link's own time, never 
   assert.ok(Date.now() - started < 900, `took ${Date.now() - started} ms`);
 });
 
-test("a caller that keeps losing its create pauses between looks instead of spinning (6.0's SL-2)", async () => {
+test("a caller that keeps losing its create pauses between looks instead of spinning", async () => {
   const dir = await folder();
   const s = new GateState(dir);
   let looks = 0;

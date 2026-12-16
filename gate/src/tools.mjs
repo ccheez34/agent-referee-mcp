@@ -58,7 +58,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   const skewMs = policy.clock_skew_seconds * 1000;
   // An allowed step's line in the decision log, written after its approval's use is spent: it waits longer for the
   // log's lock (a crashed writer's lock is broken after 30 s), and when the line still can't be written the answer
-  // says so instead of staying silent (6.0's SL-1). null when the line is written.
+  // says so instead of staying silent. null when the line is written.
   const logSpent = (entry) =>
     state.log(entry, { timeoutMs: logWaitMs }).then(
       () => null,
@@ -99,7 +99,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     try {
       // A holder keeps its lock while it works (the lock refreshes its file), so a decision that waits on a slow
       // approvals page keeps it; a crashed holder blocks batches for five minutes, or fifty if another program has
-      // taken its process id (ten stale times; 6.0's N5).
+      // taken its process id (ten stale times).
       return await state.withMutex(lockName, () => decideNow(req, opts), { timeoutMs: mutexTimeoutMs, staleMs: 300_000 });
     } catch (e) {
       // Only this lock's own busy answer (its code and its name, not its words) is a plain "nothing spent" refusal; any

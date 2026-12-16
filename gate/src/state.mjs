@@ -11,7 +11,7 @@ const SAFE = /^[A-Za-z0-9._-]{1,200}$/;
 /** A lock generation's number in its file name: 12 digits, so names sort and never run short. */
 const genName = (g) => String(g).padStart(12, "0");
 // 12 to 15 digits: a generation past 999999999999 (only a planted file gets there) is still read, and the last one,
-// GEN_LAST, ends the lock with a plain error instead of a wait (6.0's SL-2).
+// GEN_LAST, ends the lock with a plain error instead of a wait.
 const GEN_PART = /^(\d{12,15})(-done|-broken)?$/;
 const GEN_LAST = 999_999_999_999_999;
 /** A lock's file for one generation (`lk-<name>-<12 digits>`), as withMutex names it. */
@@ -224,9 +224,9 @@ export class GateState {
       }
       // The newest generation is held. Its file can be missing only if a newer generation's clean-up removed it (then
       // marking it broken changes nothing) or if someone with write access to the gate's state folder (the owner)
-      // removed it: then it counts as stale, and if its holder is still at work a second caller gets in (6.0's N1).
+      // removed it: then it counts as stale, and if its holder is still at work a second caller gets in.
       // Anything there but a plain file (a link, a folder) was never written by withMutex: stale too, its own time
-      // read by lstat, never a target's (6.0's N2). Any other error reading it counts as fresh, so the caller waits.
+      // read by lstat, never a target's. Any other error reading it counts as fresh, so the caller waits.
       const held = base + genName(top.gen);
       const age = await lstat(this.path(held)).then((st) => (st.isFile() ? Date.now() - st.mtimeMs : Infinity), (e) => (e?.code === "ENOENT" ? Infinity : 0));
       if (age > staleMs) {
@@ -341,7 +341,7 @@ export class GateState {
    *   the bad line stays in the log and checkChain names it.
    * If the mutex can't be had (5 s, or the caller's own timeoutMs), log() throws. A refusal's caller goes on
    * without its line (nothing was allowed); a caller whose approval's use is already spent waits longer and says in
-   * its answer when the line couldn't be written (6.0's SL-1).
+   * its answer when the line couldn't be written.
    */
   async log(entry, { timeoutMs } = {}) {
     await this.withMutex("decisions", async () => {

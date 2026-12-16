@@ -142,7 +142,7 @@ test("an allowed dry run is logged (0.8.3), and spends nothing", async () => {
   assert.equal((await g.call("check_action", DEPLOY)).allowed, true);
 });
 
-test("an allowed step whose decision-log line can't be written says so, and its use stays spent (6.0's SL-1)", async () => {
+test("an allowed step whose decision-log line can't be written says so, and its use stays spent", async () => {
   const g = await gate({ records: [approval()], logWaitMs: 150 });
   // Another holder keeps the decision log's lock (alive, refreshing) for the whole call.
   let release;
