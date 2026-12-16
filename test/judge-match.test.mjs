@@ -434,8 +434,11 @@ test("one turn for all the servers on one data folder, and a record that can't b
     for (const action of ["decide", "prepare"]) await assert.rejects(servers[0].call("judge_match", decideArgs({ action })), (e) => /can't be read \((it holds no record|E[A-Z]+)\), so it counts as played.*Nothing was sent or charged/.test(e.message) && !/Ignore/.test(e.message));
   }
   assert.equal(servers.reduce((n, s) => n + s.calls.length, 0), 2);
-  // The owner's yes isn't held up by it: there the texts' earlier turns are only listed.
+  // The same for the texts' own record, under another message's name.
   for (const n of files(dir, "turn-same")) writeFileSync(join(dir, "receipts", n), "");
+  for (const action of ["decide", "prepare"]) await assert.rejects(servers[0].call("judge_match", decideArgs({ action, dispute_message: "another message" })), /turn-same-\w+-1\.json.*can't be read \(it holds no record\), so it counts as played/);
+  assert.equal(servers.reduce((n, s) => n + s.calls.length, 0), 2);
+  // The owner's yes isn't held up by it: there the texts' earlier turns are only listed.
   const again = approvedArgs({ title: "y", approval: yesLine({ label: "y" }) });
   assert.equal((await servers[0].call("judge_match", approvedArgs({ action: "prepare", title: "y" }))).ready, true);
   const r = await servers[0].call("judge_match", again);

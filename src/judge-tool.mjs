@@ -228,7 +228,7 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
     if (args.job_id !== undefined) throw refuse(`${action} doesn't take job_id (that's for action "result").`);
     if (args.kind === "dispute") {
       if (args.approval !== undefined) throw refuse('kind "dispute" doesn\'t take approval.');
-      if (args.title !== undefined) throw refuse('kind "dispute" takes no title: the judges see the message\'s name, and a label could argue for one side.');
+      if (args.title !== undefined) throw refuse('kind "dispute" takes no title: the judges read it, and a label could argue for one side.');
       if (typeof args.dispute_message !== "string" || plain(args.dispute_message).length < 3) throw refuse('kind "dispute" needs dispute_message: the message where the disagreement still stood after one written exchange.');
       if (NOT_ONE_LINE.test(args.dispute_message)) throw refuse("dispute_message has to be one line, with no control characters.");
     } else if (args.dispute_message !== undefined) throw refuse('kind "approved" doesn\'t take dispute_message.');
