@@ -120,15 +120,20 @@ test("run_step: a decision whose line is missing is still named when the run's o
 });
 
 test("run_step: after a first long wait for the log's lock, the run's own line waits only the usual time", async () => {
-  const g = await stepGate("", { logWaitMs: 4000, mutexTimeoutMs: 100 });
+  const g = await stepGate("", { logWaitMs: 300, mutexTimeoutMs: 100 });
+  // The waits asked for, not the clock: on Windows the program's own start can take many seconds.
+  const waits = [];
+  const log = g.state.log;
+  g.state.log = function (entry, opts) {
+    waits.push(opts?.timeoutMs);
+    return log.call(this, entry, opts);
+  };
   const letGo = await holdLog(g);
-  const started = Date.now();
   const r = await g.call("run_step", STEP);
-  const took = Date.now() - started;
   await letGo();
   assert.equal(r.ran, true, JSON.stringify(r));
   assert.equal(r.log_problem, "EGATEBUSY");
-  assert.ok(took >= 4000 && took < 7500, `took ${took} ms: one long wait, not two`);
+  assert.deepEqual(waits, [300, 100], "one long wait, not two");
 });
 
 test("run_step: a run folder that can't be made spends nothing", async () => {
