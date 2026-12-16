@@ -2,12 +2,30 @@
 // Every record that must happen once is a file linked into place from a temporary file (the link fails if the name
 // exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds (DESIGN §3B, §3D):
 // a session that can delete files here can undo its own used-nonce records.
-import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, open } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, lstat, open, utimes } from "node:fs/promises";
 import { constants as FS } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 
 const SAFE = /^[A-Za-z0-9._-]{1,200}$/;
+/** A lock generation's number in its file name: 12 digits, so names sort and never run short. */
+const genName = (g) => String(g).padStart(12, "0");
+// 12 to 15 digits: a generation past 999999999999 (only a planted file gets there) is still read, and the last one,
+// GEN_LAST, ends the lock with a plain error instead of a wait.
+const GEN_PART = /^(\d{12,15})(-done|-broken)?$/;
+const GEN_LAST = 999_999_999_999_999;
+/** A lock's file for one generation (`lk-<name>-<12 digits>`), as withMutex names it. */
+export const lockFileName = (name, gen = 1) => `lk-${name}-${genName(gen)}`;
+/** Whether a process with this id is running on this computer (one owned by another user counts as running). */
+function processAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+}
 /** The decision log's chain rule is the timelines' (timeline.mjs): each line's prev is the sha256 of the line before. */
 export const GENESIS = "0".repeat(64);
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
@@ -26,13 +44,13 @@ export function mayBePreChain(firstLine, lastLine) {
   return !chained(firstLine) && !chained(lastLine);
 }
 
-/** Opens a file for reading only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would
+/** Opens a file (for reading, unless flags say otherwise) only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would
  *  hang the read). It opens without blocking and then checks the open handle itself, so nothing can be swapped in
  *  between the check and the read (the build 3 review). Throws with code ENOENT if it's missing and ENOTFILE if it's
  *  anything else, so callers report it. O_NONBLOCK and O_NOFOLLOW don't exist on Windows, where a pipe can't be made
  *  under a file's name in a folder anyway. */
-export async function openRegular(path) {
-  const fh = await open(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0));
+export async function openRegular(path, flags = FS.O_RDONLY) {
+  const fh = await open(path, flags | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0));
   try {
     if (!(await fh.stat()).isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTFILE" });
     return fh;
@@ -41,6 +59,10 @@ export async function openRegular(path) {
     throw e;
   }
 }
+
+/** An error from opening a log's place, in plain words when something other than a file is there (a link, a pipe, a folder). */
+const placeError = (name, e) =>
+  ["ENOTFILE", "ELOOP", "ENXIO", "EISDIR"].includes(e?.code) ? Object.assign(new Error(`${name} is not a regular file`), { code: "ENOTFILE" }) : e;
 
 /** Appends text to a file that is a regular file or doesn't exist yet: opened without blocking or following a link,
  *  and the open handle checked before writing (the build 4 re-check: appendFile by path could open a pipe swapped in
@@ -115,8 +137,8 @@ export class GateState {
   async createOnce(name, record) {
     const final = this.path(name);
     const tmp = this.path(`tmp-${randomBytes(8).toString("hex")}`);
-    await writeFile(tmp, JSON.stringify(record));
     try {
+      await writeFile(tmp, JSON.stringify(record)); // inside the try: a write cut short (a full disk) leaves no file behind
       await link(tmp, final);
       return true;
     } catch (e) {
@@ -168,30 +190,127 @@ export class GateState {
     await rename(tmp, this.path(name));
   }
 
-  /** Runs fn while holding a short-lived mutex file (for read-modify-write such as budgets). */
+  /**
+   * Runs fn while holding the lock `name` (for read-modify-write such as budgets). The lock is a series of generations,
+   * `lk-<name>-<generation>` (12 digits), each created once (the link fails if the name exists), so one caller wins
+   * each generation. Letting go writes `<generation>-done`, and breaking a stale holder writes `<generation>-broken`:
+   * each acts on a name only that generation has, so neither can take another holder's lock. (Up to 0.8.4 the lock was
+   * one file, and both were "read it, compare, remove it" on that shared name, so a remove could hit a lock taken in
+   * between.) The holder refreshes its file's modified time while fn runs. A lock is stale when that time is more than
+   * staleMs old and its holder's process is gone, or more than ten times staleMs old (a frozen holder, or its process
+   * id reused, or a holder that let go and couldn't write its mark: letGo). After letting go, the files of older
+   * generations are removed, never the newest one's. A number can come back after that clean-up, but only below a newer
+   * generation, so whoever creates one checks for a newer generation and steps back.
+   */
   async withMutex(name, fn, { timeoutMs = 5000, staleMs = 30_000 } = {}) {
-    const lock = `mutex-${name}`;
+    const base = `lk-${name}-`;
+    this.path(`${base}${genName(1)}-broken`); // the longest name it writes must be a safe one, before anything is written
     const token = randomBytes(8).toString("hex");
     const started = Date.now();
-    for (;;) {
-      if (await this.createOnce(lock, { token, at: Date.now() })) break;
-      // A crashed holder: judged by the file's own modified time; broken only if it's still the same holder.
-      const seen = await this.read(lock).catch(() => null);
-      const age = await stat(this.path(lock)).then((s) => Date.now() - s.mtimeMs).catch(() => 0);
-      if (age > staleMs) {
-        const again = await this.read(lock).catch(() => null);
-        if (JSON.stringify(again) === JSON.stringify(seen)) await this.remove(lock);
-      }
+    let mine = 0;
+    for (let first = true; ; first = false) {
       // The busy answer carries a code and the lock's name, so a caller can tell its own lock's answer from any other
       // error without reading the message.
-      if (Date.now() - started > timeoutMs) throw Object.assign(new Error(`The gate's ${name} record is busy; try again.`), { code: "EGATEBUSY", lock: name });
+      if (!first && Date.now() - started > timeoutMs) throw Object.assign(new Error(`The gate's ${name} record is busy; try again.`), { code: "EGATEBUSY", lock: name });
+      const top = await this.lockTop(base);
+      if (top.free) {
+        if (top.gen >= GEN_LAST) throw Object.assign(new Error(`The gate's ${name} lock has no generation number left (a file named ${base}${genName(top.gen)} sits in the gate's state folder): the owner can remove that lock's ${base} files while no gate runs.`), { code: "EGATELOCKSPENT", lock: name });
+        const next = top.gen + 1;
+        if (await this.createOnce(base + genName(next), { token, pid: process.pid, at: Date.now() })) {
+          if ((await this.lockTop(base)).gen === next) {
+            mine = next;
+            break;
+          }
+          // A number reused after the clean-up, below a newer generation: never this caller's lock.
+          await this.createOnce(`${base}${genName(next)}-done`, { token, at: Date.now(), stepped_back: true }).catch(() => {});
+        }
+        await new Promise((r) => setTimeout(r, 25)); // another caller took it, or it stepped back: a pause, then look again
+        continue;
+      }
+      // The newest generation is held. Its file can be missing only if a newer generation's clean-up removed it (then
+      // marking it broken changes nothing) or if someone with write access to the gate's state folder (the owner)
+      // removed it: then it counts as stale, and if its holder is still at work a second caller gets in.
+      // Anything there but a plain file (a link, a folder) was never written by withMutex: stale too, its own time
+      // read by lstat, never a target's. Any other error reading it counts as fresh, so the caller waits.
+      const held = base + genName(top.gen);
+      const age = await lstat(this.path(held)).then((st) => (st.isFile() ? Date.now() - st.mtimeMs : Infinity), (e) => (e?.code === "ENOENT" ? Infinity : 0));
+      if (age > staleMs) {
+        const rec = Number.isFinite(age) ? await this.read(held).catch(() => null) : null;
+        if (age > staleMs * 10 || !processAlive(rec?.pid)) {
+          await this.createOnce(`${held}-broken`, { by: token, at: Date.now(), age_ms: Number.isFinite(age) ? Math.round(age) : null });
+          continue;
+        }
+      }
       await new Promise((r) => setTimeout(r, 25));
     }
+    const held = base + genName(mine);
+    let refreshed = Promise.resolve(); // the refreshes so far, one after another
+    const refresh = setInterval(() => {
+      refreshed = refreshed.then(() => this.touch(held, new Date())).catch(() => {});
+    }, Math.max(5, Math.floor(staleMs / 4)));
+    refresh.unref?.();
     try {
       return await fn();
     } finally {
-      const mine = await this.read(lock).catch(() => null);
-      if (mine?.token === token) await this.remove(lock);
+      clearInterval(refresh);
+      await refreshed; // one still on its way would make the lock look held again after letGo
+      await this.letGo(held, token);
+      await this.sweepLock(base, mine).catch(() => {});
+    }
+  }
+
+  /** Sets a state file's modified time. */
+  async touch(name, time) {
+    await utimes(this.path(name), time, time);
+  }
+
+  /**
+   * Lets go of a held generation (its file's name) by writing its "-done" mark. If that can't be written (a full disk,
+   * a file another program holds for a moment), the holder's file gets the oldest modified time instead, so the next
+   * caller breaks it at once: this process lives on, so the lock would otherwise look held for ten stale times. If
+   * neither works it is tried a few times more. The file itself is never removed: its number would be free again while
+   * another caller, which had just found it missing, marks that number broken, and then two callers could hold the lock.
+   */
+  async letGo(held, token) {
+    const done = (p) => p.then(() => true, () => false);
+    for (let i = 0; i < 5; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      if (await done(this.createOnce(`${held}-done`, { token, at: Date.now() }))) return;
+      if (await done(this.touch(held, new Date(0)))) return;
+    }
+  }
+
+  /** A lock's files: its own reading of the folder, apart from list(), the records' reader. */
+  async lockFiles(base) {
+    let names;
+    try {
+      names = await readdir(this.dir);
+    } catch (e) {
+      if (e?.code === "ENOENT") return [];
+      throw e;
+    }
+    return names.filter((n) => n.startsWith(base));
+  }
+
+  /** A lock's newest generation: { gen, free }, free when there is none yet, or it was let go or broken. */
+  async lockTop(base) {
+    let gen = 0;
+    const marked = new Set();
+    for (const n of await this.lockFiles(base)) {
+      const m = GEN_PART.exec(n.slice(base.length));
+      if (!m) continue;
+      const g = Number(m[1]);
+      if (g > gen) gen = g;
+      if (m[2]) marked.add(g);
+    }
+    return { gen, free: gen === 0 || marked.has(gen) };
+  }
+
+  /** Removes the files of a lock's generations older than `keep`. */
+  async sweepLock(base, keep) {
+    for (const n of await this.lockFiles(base)) {
+      const m = GEN_PART.exec(n.slice(base.length));
+      if (m && Number(m[1]) < keep) await this.remove(n).catch(() => {});
     }
   }
 
@@ -208,8 +327,7 @@ export class GateState {
       fh = await openRegular(this.path(name));
     } catch (e) {
       if (e?.code === "ENOENT") return null;
-      if (e?.code === "ENOTFILE" || e?.code === "ELOOP") throw Object.assign(new Error(`${name} is not a regular file`), { code: "ENOTFILE" });
-      throw e;
+      throw placeError(name, e);
     }
     try {
       const { size } = await fh.stat();
@@ -247,9 +365,12 @@ export class GateState {
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.
-   * If the mutex can't be had (5 s), log() throws and the caller's decision fails with it (fail closed).
+   * If the mutex can't be had (5 s, or the caller's own timeoutMs), log() throws. A caller that has changed something
+   * already (an approval's use spent, a receipt used, a lock taken or released, money reserved) waits longer and says in
+   * its answer when the line couldn't be written. Where nothing has changed, a refusal either goes on without its line
+   * or comes back as that error: nothing was allowed either way.
    */
-  async log(entry) {
+  async log(entry, { timeoutMs } = {}) {
     await this.withMutex("decisions", async () => {
       let ends = await this.ends("decisions.jsonl");
       if (ends) {
@@ -282,7 +403,24 @@ export class GateState {
       if (!ends) await this.recordStart(at, "start");
       const line = JSON.stringify({ at, ...entry, prev: ends ? sha256(ends.last) : GENESIS });
       await appendRegular(this.path("decisions.jsonl"), line + "\n");
-    });
+    }, timeoutMs ? { timeoutMs } : undefined);
+  }
+
+  /**
+   * Throws if the decision log can't take a line, as far as can be known beforehand: something other than a file in its
+   * place, or no access to it. A missing log is fine. Nothing is written. A call that changes the gate's state asks this
+   * first, so it can refuse with nothing changed.
+   */
+  async logReady() {
+    const name = "decisions.jsonl";
+    let fh;
+    try {
+      fh = await openRegular(this.path(name), FS.O_RDWR | FS.O_APPEND);
+    } catch (e) {
+      if (e?.code === "ENOENT") return;
+      throw placeError(name, e);
+    }
+    await fh.close();
   }
 
   /** A chain-start record: genesis-<time>-<random>, never replacing another (createOnce links, it never overwrites). */
@@ -314,8 +452,9 @@ export class GateState {
   }
 
   /** The decision log as text ("" if there's none yet), the logs moved aside from before the chain, how many of
-   *  their lines are chained, the kept-log entries that can't be read, the chain-start records, and whether the live
-   *  log itself could be read. Never throws on a strange entry: it reports it (0.8.1, the team's M3). */
+   *  their lines are chained, the kept-log entries that can't be read, the chain-start records, the uses of approvals
+   *  spent at this gate, and whether the live log itself could be read. Never throws on a strange entry: it reports it
+   *  (0.8.1). */
   async readLog() {
     let text = "", liveProblem = null;
     try {
@@ -349,6 +488,23 @@ export class GateState {
         startsUnreadable++;
       }
     }
-    return { text, unchained, chainedIn, unreadable, starts: startNames.length, startTimes, startsUnreadable, liveProblem };
+    // The uses of approvals spent here (use-<nonce>-<number>, written before the decision's line): decision_log compares
+    // them with the log's lines. A record counts by its name, as it does when a use is spent; what it says is for the
+    // answer only, its time read as a time (Date.parse passes over words in brackets). at: null where it can't be read.
+    const uses = [];
+    let usesUnreadable = 0;
+    for (const name of await this.list("use-")) {
+      const m = /^use-([0-9a-f]+)-(\d+)$/.exec(name);
+      const u = { nonce: m?.[1] ?? null, use: m ? Number(m[2]) : null, at: null };
+      try {
+        const r = JSON.parse(await readRegular(this.path(name)));
+        if (!m) throw new Error("not a use record's name");
+        Object.assign(u, { at: new Date(Date.parse(r.at)).toISOString(), member: String(r.member), action: String(r.action), target: String(r.target) });
+      } catch {
+        usesUnreadable++;
+      }
+      uses.push(u);
+    }
+    return { text, unchained, chainedIn, unreadable, starts: startNames.length, startTimes, startsUnreadable, uses, usesUnreadable, liveProblem };
   }
 }

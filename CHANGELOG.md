@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+- **The gate's state lock can't be held by two callers at once** (the limit 0.8.4 named). The lock is now a series of
+  generations, `lk-<name>-<12 digits>` in the gate's state folder, each created once, so one caller wins each
+  generation. Letting go writes `<generation>-done` and breaking a stale holder writes `<generation>-broken`: each acts
+  on a name only that generation has, so neither can remove a lock another caller took in between. The holder refreshes
+  its file's time while it works, so a holder that runs long keeps its lock; a lock counts as stale only when that time
+  is older than the stale time and its holder's process is gone, or older than ten stale times (a frozen holder, or a
+  process id another program has reused). If letting go can't write its mark (a full disk, a file another program holds
+  for a moment), the holder's file gets the oldest time instead, so the next caller takes the lock at once, not after
+  ten stale times; the file stays, so its number is never free for a second caller. Older generations' files are removed
+  after each release; a number freed that way can come back only below a newer generation, and whoever creates it steps
+  back. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
+  remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's
+  code with two callers inside at once.
+- **A change is never made in silence, and never answered as an error.** A call that changes the gate's state (an
+  approval's use spent by `check_action` or `run_step`, a receipt used by `submit_done`, a lock taken or released, money
+  reserved by `budget`, a canary's start or report) first looks whether the decision log can take its line: with
+  anything but a file in the log's place it is refused, and nothing is changed. Once the change is made, its line waits
+  up to 35 s for the log's lock (a crashed writer's lock is broken after 30 s). If the line still can't be written, the
+  answer says what was done, with `log_problem` and a sentence telling you to tell the owner. Before, it came back as
+  "busy; try again", so a second try reserved the money twice, or found its receipt already used. `run_step` also names
+  a decision line that is missing when its own line was written, and adds no second long wait. A failed canary is
+  recorded whatever the state of the log. `run_step` makes its program's folder before the approval is spent, and an
+  error while `submit_done` records its receipts puts back the ones already recorded. Where nothing has changed, a
+  refusal may still come back as the busy error: nothing is allowed either way.
+- **`decision_log` compares the log with the approvals spent.** Each use of an approval leaves its own record in the
+  gate's state folder and its line in the log, so one without the other is now an alarm:
+  - a use with no line, listed in `unlogged_uses`: the line couldn't be written (the session was told, in `log_problem`,
+    and may not have passed it on), or it was removed. This shows an allowed step's line cut off the end of the log,
+    which the chain alone can't. A use within two minutes of now isn't counted yet, nor one from before the chain where
+    that time's log was kept aside;
+  - a line with no record, or two lines for one use: the record was removed, which opens that approval again until it
+    expires, or the line was written without the gate.
+
+  Someone who can change the gate's folder can still remove both the record and the line: only the recorded anchor
+  shows that.
+- **A planted lock file can't wedge a lock or make callers spin:** generation numbers of 12 to 15 digits are read, so
+  one past 999999999999 still counts; the last possible number ends the lock with a plain error
+  (`EGATELOCKSPENT`) instead of a wait; after a lost create a caller pauses before it looks again; and a link or a
+  folder where a holder's file goes counts as stale by its own time, never its target's.
+- **Install it on every gate entry at once** (a full restart of the app does that): a 0.8.4 gate keeps its lock in
+  `mutex-<name>`, which this version neither uses nor waits on, so the two versions wouldn't keep each other out. A
+  leftover `mutex-<name>` file can be removed by the owner, or left.
+- **Docs:** a step's key is safe only from sessions that can't read its file, and some agents' default sandboxes limit
+  writes, not reads: check what yours lets commands read (gate README, run_step's limit).
+
 ## 0.8.4 (2026-12-15)
 
 From 0.8.3. Needs agent-referee-client 0.13.1 or later.

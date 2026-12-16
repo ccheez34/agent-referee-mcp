@@ -465,6 +465,7 @@ test("N3 (Linux and macOS): a named pipe in the live log's place: decisions fail
   execFileSync("mkfifo", [logPath(g)]);
   const timeout = () => new Promise((_, no) => setTimeout(() => no(new Error("hung")), 3000));
   await assert.rejects(Promise.race([g.call("take_lock", { name: "x", expected_minutes: 5 }), timeout()]), /not a regular file/);
+  assert.equal(await g.state.exists("lock-x"), false, "the refused call took no lock");
   const r = await Promise.race([g.call("decision_log", {}), timeout()]);
   assert.ok(r.alarms.some((a) => /^The live log can't be read \(ENOTFILE\)/.test(a)));
 });
@@ -511,6 +512,7 @@ test("a symbolic link in the live log's place isn't followed: decisions fail clo
   await unlink(logPath(g));
   await symlink(elsewhere, logPath(g));
   await assert.rejects(g.call("take_lock", { name: "x", expected_minutes: 5 }), /not a regular file/);
+  assert.equal(await g.state.exists("lock-x"), false, "the refused call took no lock");
   const r = await g.call("decision_log", {});
   assert.ok(r.alarms.some((a) => /^The live log can't be read/.test(a)), JSON.stringify(r.alarms));
   assert.equal((await readFile(elsewhere, "utf8")).trimEnd().split("\n").length, 1, "nothing was written through the link");

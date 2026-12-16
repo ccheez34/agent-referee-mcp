@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, policyObject, NOW, iso, owner } from "./helpers.mjs";
+import { gate, approval, policyObject, holdLog, NOW, iso, owner } from "./helpers.mjs";
 
 const KEY = "npm_TESTKEY_" + "x".repeat(24);
 process.env.GATE_TEST_SETTING = "a setting of the gate's own"; // must not reach the step's program
@@ -160,6 +160,33 @@ test("an unreadable key runs nothing and says so", async () => {
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
   assert.equal(r.ran, false);
   assert.match(r.summary, /key file/);
+  assert.ok(!existsSync(s.marker));
+});
+
+test("a run whose decision-log line can't be written says so, and the approval's use stays spent", async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
+  const letGo = await holdLog(g);
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  await letGo();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  assert.equal(r.log_problem, "EGATEBUSY");
+  assert.match(r.summary, /Its line in the decision log couldn't be written \(EGATEBUSY\): tell the owner\./);
+  const again = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  assert.equal(again.ran, false);
+  assert.match(again.summary, /used up/);
+});
+
+test("an unreadable key whose decision-log line can't be written says both", async () => {
+  const s = await setup({ stepOver: { key_file: "/no/such/key" } });
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
+  const letGo = await holdLog(g);
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  await letGo();
+  assert.equal(r.ran, false);
+  assert.match(r.summary, /key file/);
+  assert.equal(r.log_problem, "EGATEBUSY");
+  assert.match(r.summary, /Its line in the decision log couldn't be written \(EGATEBUSY\): tell the owner\./);
   assert.ok(!existsSync(s.marker));
 });
 
