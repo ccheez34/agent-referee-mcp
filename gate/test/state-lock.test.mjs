@@ -186,12 +186,12 @@ test("a holder whose process is alive but has stopped refreshing keeps its lock 
   assert.ok(waited < 3000, `took ${waited} ms`);
 });
 
-test("old generations are cleaned up after a release; the newest stays", async () => {
+test("old generations are cleaned up after a release; the newest and the eight before it stay", async () => {
   const dir = await folder();
   const s = new GateState(dir);
-  for (let i = 0; i < 3; i++) await s.withMutex("spend-3.0-2026-12-15", async () => {});
+  for (let i = 0; i < 12; i++) await s.withMutex("spend-3.0-2026-12-15", async () => {});
   const names = (await readdir(dir)).filter((n) => n.startsWith("lk-")).sort();
-  assert.deepEqual(names, ["lk-spend-3.0-2026-12-15-000000000003", "lk-spend-3.0-2026-12-15-000000000003-done"]);
+  assert.deepEqual(names, Array.from({ length: 9 }, (_, i) => `lk-spend-3.0-2026-12-15-${String(i + 4).padStart(12, "0")}`).flatMap((n) => [n, `${n}-done`]));
 });
 
 test("a 0.8.4 lock file (mutex-<name>) is neither used nor waited on", async () => {
@@ -234,7 +234,28 @@ test("a lock is read the same whatever order the folder lists its files in", asy
   }
 });
 
-test("a caller whose look at the folder is two generations old can't take a number the clean-up freed", async () => {
+test("a caller whose look at the folder is two generations old finds its number taken", async () => {
+  const dir = await folder();
+  const [C, H] = [new GateState(dir), new GateState(dir)];
+  await H.withMutex("x", async () => {}); // generation 1, let go
+  const pause = pauseOnce(C, ["createOnce"], (m, a) => /^lk-x-\d{12}$/.test(a[0]));
+  const made = [];
+  const create = C.createOnce.bind(C);
+  C.createOnce = async (name, record) => {
+    const ok = await create(name, record);
+    if (/^lk-x-\d{12}$/.test(name)) made.push([name, ok]);
+    return ok;
+  };
+  const cp = C.withMutex("x", async () => "ran", { timeoutMs: 5000 });
+  await pause.reached;
+  await H.withMutex("x", async () => {}); // generation 2
+  await H.withMutex("x", async () => {}); // generation 3
+  pause.go();
+  assert.equal(await cp, "ran");
+  assert.deepEqual(made, [["lk-x-000000000002", false], ["lk-x-000000000004", true]]);
+});
+
+test("a caller whose look at the folder is many generations old can't take a number the clean-up freed", async () => {
   const dir = await folder();
   const [C, H, D] = [new GateState(dir), new GateState(dir), new GateState(dir)];
   const t = inside();
@@ -250,9 +271,9 @@ test("a caller whose look at the folder is two generations old can't take a numb
     t.exit();
   }, { timeoutMs: 5000 });
   await pause.reached;
-  await H.withMutex("x", async () => {}); // generation 2
-  await H.withMutex("x", async () => {}); // generation 3, whose clean-up removes 1 and 2
-  pause.go(); // C now creates generation 2 again, below 3
+  for (let i = 2; i <= 12; i++) await H.withMutex("x", async () => {}); // generations 2 to 12; the clean-up removes 1 to 3
+  assert.ok(!(await readdir(dir)).includes("lk-x-000000000002"));
+  pause.go(); // C now creates generation 2 again, below 12
   await cIn.p;
   const dp = D.withMutex("x", async () => {
     t.enter();
@@ -270,8 +291,48 @@ test("a newest generation whose file is gone (cleaned up meanwhile, or removed b
   // The folder's listing keeps naming generation 3's file, which isn't there.
   c.lockFiles = async (base) => [...(await files(base)), "lk-x-000000000003"];
   assert.equal(await c.withMutex("x", async () => "ran", { timeoutMs: 300 }), "ran");
-  // It marked generation 3 broken and took 4; 4's clean-up then removed 3's mark.
-  assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000004", "lk-x-000000000004-done"]);
+  // It marked generation 3 broken and took 4.
+  assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000003-broken", "lk-x-000000000004", "lk-x-000000000004-done"]);
+});
+
+test("a caller that can't list the folder right after it took a generation lets go of it", async () => {
+  const dir = await folder();
+  const [C, D] = [new GateState(dir), new GateState(dir)];
+  const files = C.lockFiles.bind(C);
+  let looks = 0;
+  C.lockFiles = async (base) => {
+    if (++looks === 2) throw Object.assign(new Error("too many open files"), { code: "EMFILE" });
+    return files(base);
+  };
+  let ran = false;
+  await assert.rejects(C.withMutex("x", async () => (ran = true)), (e) => e.code === "EMFILE");
+  assert.equal(ran, false);
+  // This process lives on, so an unmarked generation would hold the next caller up for ten stale times.
+  const started = Date.now();
+  assert.equal(await D.withMutex("x", async () => "ran", { timeoutMs: 1000 }), "ran");
+  assert.ok(Date.now() - started < 900, `took ${Date.now() - started} ms`);
+});
+
+test("a holder's record that can't be read for a moment doesn't count as a dead holder; one that holds no JSON does", async () => {
+  const staleMs = 60;
+  const held = async (text, readError) => {
+    const dir = await folder();
+    const s = new GateState(dir);
+    const path = join(dir, "lk-x-000000000001");
+    await writeFile(path, text);
+    const old = new Date(Date.now() - staleMs * 3); // stale, but not ten times over
+    await utimes(path, old, old);
+    const read = s.read.bind(s);
+    s.read = async (name) => {
+      if (readError && name === "lk-x-000000000001") throw Object.assign(new Error("busy"), { code: readError });
+      return read(name);
+    };
+    return s.withMutex("x", async () => "ran", { staleMs, timeoutMs: 150 });
+  };
+  const dead = JSON.stringify({ token: "gone", pid: 0, at: Date.now() });
+  for (const code of ["EBUSY", "EPERM", "EMFILE"]) await assert.rejects(held(dead, code), (e) => e.code === "EGATEBUSY", code);
+  assert.equal(await held(dead), "ran", "(control) the same record, readable: its process is gone");
+  for (const text of ["", "\0\0\0", "{"]) assert.equal(await held(text), "ran", JSON.stringify(text));
 });
 
 test("a planted generation 999999999999 doesn't stick the lock: the next one is read with 13 digits", async () => {
@@ -343,7 +404,7 @@ test("a lock let go without its mark is free at once, and its number is never us
   const started = Date.now();
   assert.equal(await C.withMutex("x", async () => "ran", { staleMs: 2000, timeoutMs: 1500 }), "ran");
   assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
-  assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000002", "lk-x-000000000002-done"]);
+  assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000001", "lk-x-000000000001-broken", "lk-x-000000000002", "lk-x-000000000002-done"]);
 });
 
 test("a lock let go without its mark never lets two callers in", async () => {

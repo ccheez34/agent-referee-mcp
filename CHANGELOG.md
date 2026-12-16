@@ -10,9 +10,10 @@
   is older than the stale time and its holder's process is gone, or older than ten stale times (a frozen holder, or a
   process id another program has reused). If letting go can't write its mark (a full disk, a file another program holds
   for a moment), the holder's file gets the oldest time instead, so the next caller takes the lock at once, not after
-  ten stale times; the file stays, so its number is never free for a second caller. Older generations' files are removed
-  after each release; a number freed that way can come back only below a newer generation, and whoever creates it steps
-  back. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
+  ten stale times; the file stays, so its number is never free for a second caller. After each release the files of all but
+  the newest generation and the eight before it are removed; a number freed that way can come back only below newer
+  generations, and whoever creates it steps back. A caller that can't list the folder right after it took a generation lets
+  go of it, and a holder's record that can't be read for a moment doesn't count as a dead holder. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
   remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's
   code with two callers inside at once.
 - **A change is never made in silence, and never answered as an error.** A call that changes the gate's state (an
