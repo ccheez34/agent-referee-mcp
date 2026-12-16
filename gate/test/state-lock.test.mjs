@@ -318,3 +318,146 @@ test("a caller that keeps losing its create pauses between looks instead of spin
   await assert.rejects(s.withMutex("x", async () => "ran", { timeoutMs: 300 }), (e) => e.code === "EGATEBUSY");
   assert.ok(looks < 60, `${looks} looks at the folder in 300 ms`);
 });
+
+// Letting go when its mark can't be written (a full disk, a file another program holds for a moment). The gate that let
+// go lives on, so without another sign the lock would look held for ten stale times.
+
+/** Makes a state's "-done" marks fail, the first `times` times. */
+function noMark(state, times = Infinity) {
+  const real = state.createOnce.bind(state);
+  let left = times;
+  state.createOnce = async (name, record) => {
+    if (name.endsWith("-done") && left > 0) {
+      left -= 1;
+      throw Object.assign(new Error("planted: the mark can't be written"), { code: "EBUSY" });
+    }
+    return real(name, record);
+  };
+}
+
+test("a lock let go without its mark is free at once, and its number is never used again", async () => {
+  const dir = await folder();
+  const [H, C] = [new GateState(dir), new GateState(dir)];
+  noMark(H);
+  await H.withMutex("x", async () => {}, { staleMs: 2000 });
+  const started = Date.now();
+  assert.equal(await C.withMutex("x", async () => "ran", { staleMs: 2000, timeoutMs: 1500 }), "ran");
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+  assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000002", "lk-x-000000000002-done"]);
+});
+
+test("a lock let go without its mark never lets two callers in", async () => {
+  const dir = await folder();
+  const [H, A, B] = [new GateState(dir), new GateState(dir), new GateState(dir)];
+  const opts = { staleMs: 60_000, timeoutMs: 5000 };
+  const t = inside();
+  noMark(H);
+  const hIn = latch();
+  const hGo = latch();
+  const hp = H.withMutex("x", async () => {
+    t.enter();
+    hIn.open();
+    await hGo.p;
+    t.exit();
+  }, opts);
+  await hIn.p;
+  // A lists the folder while H holds the lock, and looks at H's file only once H has let go...
+  const listed = latch();
+  const letGo = latch();
+  const files = A.lockFiles.bind(A);
+  let first = true;
+  A.lockFiles = async (base) => {
+    const names = await files(base);
+    if (first) {
+      first = false;
+      listed.open();
+      await letGo.p;
+    }
+    return names;
+  };
+  // ...then A pauses right before it marks H's generation broken.
+  const pause = pauseOnce(A, ["createOnce"], (m, a) => /-broken$/.test(a[0]));
+  const aIn = latch();
+  const bIn = latch();
+  const ap = A.withMutex("x", async () => {
+    t.enter();
+    aIn.open();
+    t.exit();
+  }, opts);
+  await listed.p;
+  hGo.open();
+  await hp;
+  letGo.open();
+  await pause.reached;
+  const bp = B.withMutex("x", async () => {
+    t.enter();
+    bIn.open();
+    await Promise.race([aIn.p, sleep(300)]);
+    t.exit();
+  }, opts);
+  await bIn.p;
+  pause.go();
+  await Promise.all([ap, bp]);
+  assert.equal(t.max, 1, "two callers were inside the lock at once");
+});
+
+test("a refresh still on its way can't make a lock that was let go look held", async () => {
+  const dir = await folder();
+  const [H, C] = [new GateState(dir), new GateState(dir)];
+  noMark(H);
+  // H's first refresh is slow: later ones fall due meanwhile, and it lands only after H's work is over.
+  const onItsWay = latch();
+  const land = latch();
+  const real = H.touch.bind(H);
+  let slow = true;
+  H.touch = async (name, time) => {
+    if (slow) {
+      slow = false;
+      onItsWay.open();
+      await land.p;
+    }
+    return real(name, time);
+  };
+  // The refresh timer alone doesn't keep the process running, so the work waits with a timer of its own.
+  const hp = H.withMutex("x", async () => {
+    await Promise.race([onItsWay.p, sleep(3000)]);
+    await sleep(120);
+  }, { staleMs: 200 });
+  await onItsWay.p;
+  setTimeout(land.open, 300);
+  await hp;
+  await sleep(350);
+  const started = Date.now();
+  assert.equal(await C.withMutex("x", async () => "ran", { staleMs: 2000, timeoutMs: 1500 }), "ran");
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+
+test("letting go is tried again when neither its mark nor its file's time can be written", async () => {
+  const dir = await folder();
+  const H = new GateState(dir);
+  noMark(H, 2);
+  const real = H.touch.bind(H);
+  let fails = 2;
+  H.touch = async (name, time) => {
+    if (fails > 0) {
+      fails -= 1;
+      throw Object.assign(new Error("planted: the time can't be written"), { code: "EPERM" });
+    }
+    return real(name, time);
+  };
+  assert.equal(await H.withMutex("x", async () => "ran", { staleMs: 60_000 }), "ran");
+  assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000001", "lk-x-000000000001-done"]);
+});
+
+test("letting go gives up after a few tries instead of holding up the answer", async () => {
+  const dir = await folder();
+  const H = new GateState(dir);
+  noMark(H);
+  H.touch = async () => {
+    throw Object.assign(new Error("planted: the time can't be written"), { code: "EPERM" });
+  };
+  const started = Date.now();
+  assert.equal(await H.withMutex("x", async () => "ran", { staleMs: 60_000 }), "ran");
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
+  assert.deepEqual(await readdir(dir), ["lk-x-000000000001"], "the holder's file stays: its number is never free again");
+});

@@ -133,8 +133,8 @@ export class GateState {
   async createOnce(name, record) {
     const final = this.path(name);
     const tmp = this.path(`tmp-${randomBytes(8).toString("hex")}`);
-    await writeFile(tmp, JSON.stringify(record));
     try {
+      await writeFile(tmp, JSON.stringify(record)); // inside the try: a write cut short (a full disk) leaves no file behind
       await link(tmp, final);
       return true;
     } catch (e) {
@@ -194,8 +194,9 @@ export class GateState {
    * one file, and both were "read it, compare, remove it" on that shared name, so a remove could hit a lock taken in
    * between.) The holder refreshes its file's modified time while fn runs. A lock is stale when that time is more than
    * staleMs old and its holder's process is gone, or more than ten times staleMs old (a frozen holder, or its process
-   * id reused). After letting go, the files of older generations are removed. A number can come back after that
-   * clean-up, but only below a newer generation, so whoever creates one checks for a newer generation and steps back.
+   * id reused, or a holder that let go and couldn't write its mark: letGo). After letting go, the files of older
+   * generations are removed, never the newest one's. A number can come back after that clean-up, but only below a newer
+   * generation, so whoever creates one checks for a newer generation and steps back.
    */
   async withMutex(name, fn, { timeoutMs = 5000, staleMs = 30_000 } = {}) {
     const base = `lk-${name}-`;
@@ -238,18 +239,40 @@ export class GateState {
       }
       await new Promise((r) => setTimeout(r, 25));
     }
-    const file = this.path(base + genName(mine));
+    const held = base + genName(mine);
+    let refreshed = Promise.resolve(); // the refreshes so far, one after another
     const refresh = setInterval(() => {
-      const t = new Date();
-      utimes(file, t, t).catch(() => {});
+      refreshed = refreshed.then(() => this.touch(held, new Date())).catch(() => {});
     }, Math.max(5, Math.floor(staleMs / 4)));
     refresh.unref?.();
     try {
       return await fn();
     } finally {
       clearInterval(refresh);
-      await this.createOnce(`${base}${genName(mine)}-done`, { token, at: Date.now() }).catch(() => {});
+      await refreshed; // one still on its way would make the lock look held again after letGo
+      await this.letGo(held, token);
       await this.sweepLock(base, mine).catch(() => {});
+    }
+  }
+
+  /** Sets a state file's modified time. */
+  async touch(name, time) {
+    await utimes(this.path(name), time, time);
+  }
+
+  /**
+   * Lets go of a held generation (its file's name) by writing its "-done" mark. If that can't be written (a full disk,
+   * a file another program holds for a moment), the holder's file gets the oldest modified time instead, so the next
+   * caller breaks it at once: this process lives on, so the lock would otherwise look held for ten stale times. If
+   * neither works it is tried a few times more. The file itself is never removed: its number would be free again while
+   * another caller, which had just found it missing, marks that number broken, and then two callers could hold the lock.
+   */
+  async letGo(held, token) {
+    const done = (p) => p.then(() => true, () => false);
+    for (let i = 0; i < 5; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      if (await done(this.createOnce(`${held}-done`, { token, at: Date.now() }))) return;
+      if (await done(this.touch(held, new Date(0)))) return;
     }
   }
 

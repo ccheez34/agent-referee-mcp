@@ -8,11 +8,13 @@
   on a name only that generation has, so neither can remove a lock another caller took in between. The holder refreshes
   its file's time while it works, so a holder that runs long keeps its lock; a lock counts as stale only when that time
   is older than the stale time and its holder's process is gone, or older than ten stale times (a frozen holder, or a
-  process id another program has reused). Older generations' files are removed after each release; a number freed that
-  way can come back only below a newer generation, and whoever creates it steps back. Tests pause a caller at each
-  moment the old lock could be taken twice (a release between its check and its remove, two callers breaking one
-  crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's code with two callers inside at
-  once.
+  process id another program has reused). If letting go can't write its mark (a full disk, a file another program holds
+  for a moment), the holder's file gets the oldest time instead, so the next caller takes the lock at once, not after
+  ten stale times; the file stays, so its number is never free for a second caller. Older generations' files are removed
+  after each release; a number freed that way can come back only below a newer generation, and whoever creates it steps
+  back. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
+  remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's
+  code with two callers inside at once.
 - **An allowed step's decision-log line is never dropped in silence.** Once an approval's use is spent (an allowed
   `check_action`, or `run_step` whether or not the program ran), its line waits up to 35 s for the log's lock (a crashed
   writer's lock is broken after 30 s); if the line still can't be written, the answer says so (`log_problem`, and a
