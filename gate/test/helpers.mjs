@@ -158,3 +158,20 @@ export async function gate({ member = "3.0", records = [], policy = pinnedPolicy
   const call = (name, args) => tools.find((t) => t.name === name).handler(args, { progress() {} });
   return { call, names: tools.map((t) => t.name), dir, file, state, setRecords: (r) => writeFile(file, JSON.stringify({ approvals: r })) };
 }
+
+/** Another holder keeps the decision log's lock (alive, refreshing) until the function returned here is called. */
+export async function holdLog(g) {
+  let release;
+  const holding = new Promise((r) => (release = r));
+  let held;
+  const heldNow = new Promise((r) => (held = r));
+  const holder = g.state.withMutex("decisions", async () => {
+    held();
+    await holding;
+  });
+  await heldNow;
+  return async () => {
+    release();
+    await holder;
+  };
+}

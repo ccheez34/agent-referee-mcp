@@ -15,10 +15,16 @@
   back. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
   remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's
   code with two callers inside at once.
-- **An allowed step's decision-log line is never dropped in silence.** Once an approval's use is spent (an allowed
-  `check_action`, or `run_step` whether or not the program ran), its line waits up to 35 s for the log's lock (a crashed
-  writer's lock is broken after 30 s); if the line still can't be written, the answer says so (`log_problem`, and a
-  sentence telling you to tell the owner) instead of staying quiet. Refusals go on without their line, as before.
+- **A change is never made in silence, and never answered as an error.** A call that changes the gate's state (an
+  approval's use spent by `check_action` or `run_step`, a receipt used by `submit_done`, a lock taken or released, money
+  reserved by `budget`, a canary's start or report) first looks whether the decision log can take its line: with
+  anything but a file in the log's place it is refused, and nothing is changed. Once the change is made, its line waits
+  up to 35 s for the log's lock (a crashed writer's lock is broken after 30 s). If the line still can't be written, the
+  answer says what was done, with `log_problem` and a sentence telling you to tell the owner. Before, it came back as
+  "busy; try again", so a second try reserved the money twice, or found its receipt already used. `run_step` also names
+  a decision line that is missing when its own line was written, and adds no second long wait. A failed canary is
+  recorded whatever the state of the log. Where nothing has changed, a refusal may still come back as the busy error:
+  nothing is allowed either way.
 - **A planted lock file can't wedge a lock or make callers spin:** generation numbers of 12 to 15 digits are read, so
   one past 999999999999 still counts; the last possible number ends the lock with a plain error
   (`EGATELOCKSPENT`) instead of a wait; after a lost create a caller pauses before it looks again; and a link or a

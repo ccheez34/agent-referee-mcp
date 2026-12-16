@@ -44,13 +44,13 @@ export function mayBePreChain(firstLine, lastLine) {
   return !chained(firstLine) && !chained(lastLine);
 }
 
-/** Opens a file for reading only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would
+/** Opens a file (for reading, unless flags say otherwise) only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would
  *  hang the read). It opens without blocking and then checks the open handle itself, so nothing can be swapped in
  *  between the check and the read (the build 3 review). Throws with code ENOENT if it's missing and ENOTFILE if it's
  *  anything else, so callers report it. O_NONBLOCK and O_NOFOLLOW don't exist on Windows, where a pipe can't be made
  *  under a file's name in a folder anyway. */
-export async function openRegular(path) {
-  const fh = await open(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0));
+export async function openRegular(path, flags = FS.O_RDONLY) {
+  const fh = await open(path, flags | (FS.O_NONBLOCK ?? 0) | (FS.O_NOFOLLOW ?? 0));
   try {
     if (!(await fh.stat()).isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTFILE" });
     return fh;
@@ -59,6 +59,10 @@ export async function openRegular(path) {
     throw e;
   }
 }
+
+/** An error from opening a log's place, in plain words when something other than a file is there (a link, a pipe, a folder). */
+const placeError = (name, e) =>
+  ["ENOTFILE", "ELOOP", "ENXIO", "EISDIR"].includes(e?.code) ? Object.assign(new Error(`${name} is not a regular file`), { code: "ENOTFILE" }) : e;
 
 /** Appends text to a file that is a regular file or doesn't exist yet: opened without blocking or following a link,
  *  and the open handle checked before writing (the build 4 re-check: appendFile by path could open a pipe swapped in
@@ -323,8 +327,7 @@ export class GateState {
       fh = await openRegular(this.path(name));
     } catch (e) {
       if (e?.code === "ENOENT") return null;
-      if (e?.code === "ENOTFILE" || e?.code === "ELOOP") throw Object.assign(new Error(`${name} is not a regular file`), { code: "ENOTFILE" });
-      throw e;
+      throw placeError(name, e);
     }
     try {
       const { size } = await fh.stat();
@@ -362,9 +365,10 @@ export class GateState {
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.
-   * If the mutex can't be had (5 s, or the caller's own timeoutMs), log() throws. A refusal's caller goes on
-   * without its line (nothing was allowed); a caller whose approval's use is already spent waits longer and says in
-   * its answer when the line couldn't be written.
+   * If the mutex can't be had (5 s, or the caller's own timeoutMs), log() throws. A caller that has changed something
+   * already (an approval's use spent, a receipt used, a lock taken or released, money reserved) waits longer and says in
+   * its answer when the line couldn't be written. Where nothing has changed, a refusal either goes on without its line
+   * or comes back as that error: nothing was allowed either way.
    */
   async log(entry, { timeoutMs } = {}) {
     await this.withMutex("decisions", async () => {
@@ -400,6 +404,23 @@ export class GateState {
       const line = JSON.stringify({ at, ...entry, prev: ends ? sha256(ends.last) : GENESIS });
       await appendRegular(this.path("decisions.jsonl"), line + "\n");
     }, timeoutMs ? { timeoutMs } : undefined);
+  }
+
+  /**
+   * Throws if the decision log can't take a line, as far as can be known beforehand: something other than a file in its
+   * place, or no access to it. A missing log is fine. Nothing is written. A call that changes the gate's state asks this
+   * first, so it can refuse with nothing changed.
+   */
+  async logReady() {
+    const name = "decisions.jsonl";
+    let fh;
+    try {
+      fh = await openRegular(this.path(name), FS.O_RDWR | FS.O_APPEND);
+    } catch (e) {
+      if (e?.code === "ENOENT") return;
+      throw placeError(name, e);
+    }
+    await fh.close();
   }
 
   /** A chain-start record: genesis-<time>-<random>, never replacing another (createOnce links, it never overwrites). */

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, policyObject, NOW, iso, owner } from "./helpers.mjs";
+import { gate, approval, policyObject, holdLog, NOW, iso, owner } from "./helpers.mjs";
 
 const KEY = "npm_TESTKEY_" + "x".repeat(24);
 process.env.GATE_TEST_SETTING = "a setting of the gate's own"; // must not reach the step's program
@@ -162,23 +162,6 @@ test("an unreadable key runs nothing and says so", async () => {
   assert.match(r.summary, /key file/);
   assert.ok(!existsSync(s.marker));
 });
-
-// Another holder keeps the decision log's lock (alive, refreshing) for the whole call.
-async function holdLog(g) {
-  let release;
-  const holding = new Promise((r) => (release = r));
-  let held;
-  const heldNow = new Promise((r) => (held = r));
-  const holder = g.state.withMutex("decisions", async () => {
-    held();
-    await holding;
-  });
-  await heldNow;
-  return async () => {
-    release();
-    await holder;
-  };
-}
 
 test("a run whose decision-log line can't be written says so, and the approval's use stays spent", async () => {
   const s = await setup();
