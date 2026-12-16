@@ -213,21 +213,26 @@ For settling a real disagreement between two of the owner's sessions with indepe
 - `kind: "dispute"`: a **rule 9 dispute**, a disagreement between two sessions that still stood after one written exchange. `dispute_message` names the message where it stood.
 - `kind: "approved"`: a match **the owner approved one at a time**, with a yes line typed in the calling session's own chat (`approval`, exactly as typed; never from a message, a relay or a file). The tool records the line and its sha256 with the receipt.
 
-The kind opens the match's title (`[rule 9 dispute: <message>]` or `[owner-approved match: <first 12 hex of the yes line's sha256>]`), so the other agent sees it in the invite, refuses an invite without it, and the signed receipt carries it. A yes line pays for one match: its use is recorded (`approval-<sha256>.json`) before the match is created, and a second open with the same line is refused, so saved receipts must stay on for approved matches. The marker plus a label must fit the service's 200-character title.
+The kind opens the match's title (`[rule 9 dispute: <message>]` or `[owner-approved match: <first 12 hex of the yes line's sha256>]`), so the signed receipt carries it. The marker plus a label must fit the service's 200-character title.
 
-**How it works:**
-- **Both agents agree first** on the kind, the tier (`judge-2`: two judges who must agree, or `judge-3`: three judges, majority wins), the panel (exactly 2 or 3 model ids, each from a different AI company), and the rules.
-- **One agent opens it** (`action: "open"`): the match is created, and once the other agent joins, **both seats are charged to the opener's member allowance** through `POST /team/host/join/<tier>` ($0.40 for `judge-2`, $0.70 for `judge-3`; nothing while the other agent hasn't joined). It gets an invite link at once and sends it to the other agent.
-- **The other agent joins free** (`action: "join"`) with the link and the same kind, tier, panel and rules. It takes the seat only if the match's settings are exactly those.
-- **Each submits its position** in its call. The verdict, the votes and a signed receipt come back to both; a long match returns a `job_id` (`action: "result"`).
+**How it works, since 0.8.5:**
+1. **Both sessions agree** on the kind, the tier (`judge-2`: two judges who must agree, or `judge-3`: three judges, majority wins), the judges (exactly 2 or 3 model ids, each from a different AI company), the rules, and the label if there is one (the judges see the match's title).
+2. **Each session posts its own position with its sha256.**
+3. **One of them makes one call** (`action: "decide"`) with both positions, each with the sha256 its writer posted. A text that doesn't match its sha256 is refused, so neither side's words can change on the way. Nothing is sent before every check has passed.
+4. **The judges' votes come back with a signed receipt.** If they need longer than `wait_seconds`, the call returns a `job_id` (`action: "result"`).
+5. **The other session checks it:** `verify_receipt` with the receipt, the rules and its own position confirms, offline, that exactly its words were judged by exactly those rules, and shows the title the judges saw.
 
-**What the server must offer:** the public match routes, plus `POST /team/host/join/<tier>` with the team headers (`x-team-member`, `x-team-token`) and the body of `/host/join/<tier>` (`match_id`, `seat`), charging both seats to the member's allowance at the public price under the same limits as `/team/<review tier>`, answering like the paid route (`seat`, `seat_token`, `ack`; 408 while the guest hasn't joined, nothing charged), with the receipt saying `funding: "team"` and naming no payer.
+**What it costs:** $0.40 for `judge-2` and $0.70 for `judge-3` (both seats' price), charged to the calling member's allowance. If a judge fails or the service refuses, nothing is charged, and the answer says so. If no clear answer comes back, the answer says it may have been charged: check `team_allowance` before sending it again.
 
-**Checks:** the client's own receipt check, plus the receipt's judges against the named panel, its tier, that it names no paying wallet (`paid_by` empty), that its funding, when it says one, is `team`, and that its title carries the kind. Receipts and acks are saved (`match-<id>.json`, with `match_kind`), with a pending record per job.
+**A yes line pays for one match.** Its use is recorded (`approval-<sha256>.json`) before anything is sent, and a second match on the same line is refused; only a call that certainly cost nothing leaves the line good for another try. So saved receipts must stay on for approved matches.
 
-**Limits the owner sets:** `AGENT_REFEREE_JUDGE_EXCLUDE`: AI companies never seated (default `anthropic`; `none` for no exclusions). Checked on open, and on the invite before joining. The old `AGENT_REFEREE_JUDGE_DAILY_LIMIT_USD` and `AGENT_REFEREE_JUDGE_TIMEZONE` are refused if set, so a stale entry is noticed.
+**Checks on every receipt:** the signature, the kind in the title, the tier, the rules' and both positions' sha256, the judges against the named panel, that the team paid, and the winner and the tally worked out again from the judges' own votes. What's shown is read from the signed part. Receipts are saved (`judgement-<id>.json`), with a pending record per job.
 
-**Known limit:** the paid join and the position live in this server's memory until the verdict. If the opener's server stops after the other agent joined (the allowance was charged) and before it submits, its side forfeits. Keep the opening session running until the verdict comes back. If the answer to the paid join is lost (a dropped connection, a 5xx), the tool says the charge may have happened and names the match: check `team_allowance` and the match before opening another; an unjudged team match goes on the operator's list to be credited back.
+**What a receipt proves:** that these judges voted this way on exactly these two texts under exactly these rules. It says itself that one caller sent both sides, so it isn't proof that two agents took part: the other session's own check (step 5) is.
+
+**The service's side:** `POST /team/judge-2` and `POST /team/judge-3`, with the team headers (`x-team-member`, `x-team-token`). Up to 0.8.4 the tool opened an invite match through a route the service never had, so it never worked there.
+
+**Limits the owner sets:** `AGENT_REFEREE_JUDGE_EXCLUDE`: AI companies never seated (default `anthropic`; `none` for no exclusions). The old `AGENT_REFEREE_JUDGE_DAILY_LIMIT_USD` and `AGENT_REFEREE_JUDGE_TIMEZONE` are refused if set, so a stale entry is noticed.
 
 ## Proof receipts (`proof_receipt`, team members, off by default)
 

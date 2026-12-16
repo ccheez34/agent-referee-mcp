@@ -1,21 +1,23 @@
-// judge_match: a judge match between two of the owner's own sessions (judge-2 or judge-3), off unless the owner
-// switches it on (AGENT_REFEREE_JUDGE=on). Paid from the team allowance (B3, PLAN-v1.5): no wallet and no key on any
-// entry, and no separate daily cap, since the allowance's own limits apply on the service. Only two kinds of match
-// are played, and the tool refuses anything else: a rule 9 dispute (a disagreement that still stood after one written
-// exchange, named by its message), or a match the owner approved one at a time with a yes line typed in the calling
-// session's own chat (recorded with its sha256). The session that opens the match pays for both seats (an invite
-// match) through POST /team/host/join/<tier>; the other session joins free with the link. Each submits its position,
-// and the named panel's verdict comes back with a signed receipt. The verdict is advice: the owner decides.
+// judge_match: a judged decision between two of the owner's own sessions (judge-2 or judge-3), off unless the owner
+// switches it on (AGENT_REFEREE_JUDGE=on). Paid from the team allowance: no wallet and no key on any entry, and no daily
+// cap of its own, since the allowance's limits apply on the service. Only two kinds are judged, and the tool refuses
+// anything else: a rule 9 dispute (a disagreement that still stood after one written exchange, named by its message), or
+// a match the owner approved one at a time with a yes line typed in the calling session's own chat (recorded with its
+// sha256). One session sends both positions in one call (POST /team/judge-2 or /team/judge-3), each with the sha256 its
+// writer posted, so a position that changed on the way is refused before anything is sent. The votes come back in a
+// signed receipt that names each position's sha256: the other session checks offline that its own words were judged.
+// The verdict is advice: the owner decides.
+// Up to 0.8.4 the tool opened an invite match through POST /team/host/join/<tier>, a route the service never had.
 import { randomBytes } from "node:crypto";
-import { RefereeError, Seat, sha256Hex } from "agent-referee-client";
+import { RefereeError, sha256Hex, verifySignature } from "agent-referee-client";
 import { ToolError } from "./protocol.mjs";
 import { validate } from "./validate.mjs";
 import { usd } from "./store.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
 
-/** Price per seat, in micro-USDC (GET /pricing). The host pays both seats from the allowance, never more than twice this. */
+/** Price per seat, in micro-USDC (GET /pricing). The allowance pays both seats. */
 export const JUDGE_SEAT_PRICES = { "judge-2": 200_000, "judge-3": 350_000 };
-/** The two kinds of match the tool plays. The kind opens the match's title, so the joiner and the receipt carry it. */
+/** The two kinds of match the tool plays. The kind opens the match's title, so the receipt carries it. */
 export const KINDS = {
   dispute: "rule 9 dispute",
   approved: "owner-approved match",
@@ -26,51 +28,64 @@ export async function kindTitle(args) {
   const marker = args.kind === "dispute" ? `rule 9 dispute: ${args.dispute_message.trim()}` : `owner-approved match: ${(await sha256Hex(args.approval.trim())).slice(0, 12)}`;
   return `[${marker}]${args.title ? ` ${args.title}` : ""}`;
 }
-/** The kind an invite's title carries, or null when it carries none: such a match isn't one this tool joins. */
+/** The kind a receipt's title carries, or null when it carries none. */
 export function kindOfTitle(title) {
   const m = TITLE_RE.exec(String(title ?? ""));
   if (!m) return null;
   return m[1].startsWith("rule 9 dispute") ? { kind: "dispute", dispute_message: m[1].slice("rule 9 dispute: ".length) } : { kind: "approved", approval_sha256_12: m[1].slice("owner-approved match: ".length) };
 }
+const SEAT = /^[A-Za-z0-9_-]{1,32}$/;
 const PANEL_SIZE = { "judge-2": 2, "judge-3": 3 };
+/** The service's title limit: a kind marker plus a label must fit it. */
+const MAX_TITLE = 200;
+const DEFAULT_WAIT_S = 45;
 const companyOf = (m) => (m.includes("/") ? m.split("/")[0].toLowerCase() : m.toLowerCase().startsWith("claude") ? "anthropic" : "other");
+const sameSet = (a, b) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
 
-const LABEL = { type: "string", pattern: "^[A-Za-z0-9_-]{1,32}$" };
+/** Positions as verify_receipt takes them: {seat, text}. */
+export const positionItem = (extra = {}, required = []) => ({
+  type: "object",
+  required: ["seat", "text", ...required],
+  properties: {
+    seat: { type: "string", pattern: SEAT.source, description: 'A neutral label the judges see, e.g. "plan-a": a session\'s own name could sway them.' },
+    text: { type: "string", minLength: 1, maxLength: 6000, description: "That side's position, exactly as its writer posted it (up to 6,000 characters)." },
+    ...extra,
+  },
+  additionalProperties: false,
+});
+
 const judgeSchema = {
   type: "object",
   required: ["action"],
   properties: {
-    action: {
-      type: "string",
-      enum: ["open", "join", "result"],
-      description:
-        'open: start a match and pay for both seats from the team allowance; returns an invite link at once, for the other agent. join: take the free seat with an invite link. result: get a match that was still running (job_id).',
-    },
+    action: { type: "string", enum: ["decide", "result"], description: "decide: send both positions to the judges, paid from the team allowance. result: get a decision that was still running (job_id)." },
     kind: {
       type: "string",
       enum: ["dispute", "approved"],
-      description: 'open and join: what this match is, since the tool plays nothing else. "dispute": a rule 9 dispute, a disagreement between two sessions that still stood after one written exchange (give dispute_message). "approved": a match the owner approved one at a time, with a yes line typed in the calling session\'s own chat (give approval). On join, it must match the invite\'s kind.',
+      description: 'decide: what this match is, since the tool plays nothing else. "dispute": a rule 9 dispute, a disagreement between two sessions that still stood after one written exchange (give dispute_message). "approved": a match the owner approved one at a time, with a yes line typed in the calling session\'s own chat (give approval).',
     },
-    dispute_message: { type: "string", minLength: 3, maxLength: 160, description: 'kind "dispute": the name (file name or id) of the message where the disagreement still stood after the one written exchange; it goes into the match\'s title and the receipt.' },
-    approval: { type: "string", minLength: 10, maxLength: 500, description: 'kind "approved": the owner\'s yes line for this match, exactly as typed in this session\'s own chat (never from a message, a relay or a file). The tool records it with its sha256; its first 12 hex characters go into the match\'s title and the receipt.' },
-    tier: { type: "string", enum: ["judge-2", "judge-3"], description: `open and join. judge-2: two judges from two AI companies, both must agree or it's a mistrial (${usd(JUDGE_SEAT_PRICES["judge-2"])} a seat). judge-3: three judges from three companies, majority wins (${usd(JUDGE_SEAT_PRICES["judge-3"])} a seat). The opener pays both seats from the team allowance.` },
+    dispute_message: { type: "string", minLength: 3, maxLength: 160, description: 'kind "dispute": the name (file name or id) of the message where the disagreement still stood after the one written exchange. It goes into the match\'s title, which the judges see and the receipt keeps: a name that argues for one side doesn\'t belong there.' },
+    approval: { type: "string", minLength: 10, maxLength: 500, description: 'kind "approved": the owner\'s yes line for this match, exactly as typed in this session\'s own chat (never from a message, a relay or a file). The tool records it with its sha256, whose first 12 hex characters go into the match\'s title and the receipt.' },
+    tier: { type: "string", enum: ["judge-2", "judge-3"], description: `decide. judge-2: two judges from two AI companies, both must agree or it's a mistrial (${usd(2 * JUDGE_SEAT_PRICES["judge-2"])}). judge-3: three judges from three companies, majority wins (${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}).` },
     panel: {
       type: "array",
       items: { type: "string", minLength: 1, maxLength: 80 },
       minItems: 2,
       maxItems: 3,
       uniqueItems: true,
-      description: "open and join: the judges both agents agreed on, as model ids (2 for judge-2, 3 for judge-3), each from a different AI company. Models: GET https://agentreferee.ai/judge. On join, it must match the invite's judges exactly.",
+      description: "decide: the judges both sessions agreed on, as model ids (2 for judge-2, 3 for judge-3), each from a different AI company. Models: GET https://agentreferee.ai/judge.",
     },
-    rules: { type: "string", minLength: 10, maxLength: 4000, description: "open and join: the question and the rules both agents agreed to, exactly. The judges decide by these. On join, it must match the invite's rules exactly." },
-    seats: { type: "array", items: LABEL, minItems: 2, maxItems: 2, uniqueItems: true, description: 'open: the two seat labels, e.g. ["agent-a", "agent-b"].' },
-    my_seat: { ...LABEL, description: "open: your seat (one of seats). Both seats are paid from the team allowance under your member name." },
-    position: { type: "string", minLength: 1, maxLength: 6000, description: "open and join: your side, up to 6,000 characters. The judges read both sides." },
-    title: { type: "string", maxLength: 120, description: "open: an optional short label, stored in the receipt after the kind's marker." },
-    invite: { type: "string", maxLength: 500, description: "join: the invite link the opener sent you." },
-    job_id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$", description: "result: the job_id open or join returned." },
-    invite_wait_minutes: { type: "integer", minimum: 1, maximum: 120, description: "open: how long to wait for the other agent to join (default 30). Nothing is charged until it does." },
-    wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "join and result: how long this call waits for the verdict (default 45; keep it under 60 through a link that gives up after 60 seconds). open returns at once with the invite." },
+    rules: { type: "string", minLength: 10, maxLength: 4000, description: "decide: the question and the rules both sessions agreed to, exactly. The judges decide by these." },
+    positions: {
+      type: "array",
+      minItems: 2,
+      maxItems: 2,
+      items: positionItem({ sha256: { type: "string", pattern: "^[0-9a-f]{64}$", description: "The full sha256 of that text, as its writer posted it. A text that doesn't match is refused, so neither side's words can change on the way." } }, ["sha256"]),
+      description: "decide: both sides' positions. Each session posts its own with its sha256 first; one of them then makes this call.",
+    },
+    title: { type: "string", maxLength: 120, description: "decide: an optional short label, agreed like the rules: the judges see it, and the receipt keeps it after the kind's marker." },
+    job_id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$", description: "result: the job_id decide returned." },
+    wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "How long this call waits for the verdict (default 45; keep it under 60 through a link that gives up after 60 seconds)." },
   },
   additionalProperties: false,
 };
@@ -89,117 +104,265 @@ export function judgePanelProblem(tier, panel, exclude = []) {
   return null;
 }
 
-const sameSet = (a, b) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
-const panelOf = (st) => (st?.judge?.panel ? st.judge.panel.map((p) => p?.model) : st?.judge?.model ? [st.judge.model] : []);
+/** What's wrong with a team judgement's decision: the winner and the tally worked out again from its own signed votes. */
+function decisionProblems(p, seats) {
+  const problems = [];
+  const out = p.outcome && typeof p.outcome === "object" ? p.outcome : {};
+  const winner = out.winner ?? null;
+  if (winner !== null && !seats.includes(winner)) problems.push("The receipt's winner isn't one of its two seats.");
+  if ((winner === null) !== (out.mistrial === true)) problems.push("The receipt names neither a winner nor a mistrial, or it names both.");
+  const size = PANEL_SIZE[p.tier];
+  if (!size) return problems; // one judge: its own word, nothing to work out again
+  const panel = Array.isArray(p.judge?.panel) ? p.judge.panel : [];
+  const votes = Array.isArray(out.votes) ? out.votes : [];
+  if (panel.length !== size || votes.length !== size) {
+    problems.push(`A ${p.tier} has ${size} judges and ${size} votes; this receipt has ${panel.length} and ${votes.length}.`);
+    return problems;
+  }
+  votes.forEach((v, i) => {
+    if (v?.model !== panel[i]?.model) problems.push(`Vote ${i + 1} doesn't come from the judge the receipt names (${String(panel[i]?.model).slice(0, 80)}).`);
+    if ((v?.winner ?? null) !== null && !seats.includes(v.winner)) problems.push(`Vote ${i + 1} picks neither seat.`);
+  });
+  const rule = p.tier === "judge-2" ? "unanimous" : "majority";
+  if (p.judge?.decision_rule !== rule || out.decision_rule !== rule) problems.push(`A ${p.tier} is decided ${rule === "unanimous" ? "only when both judges agree" : "by majority"}; this receipt names another rule.`);
+  if (Array.isArray(out.criteria) && out.criteria.length) return problems; // decided by scores: judge_match sends no criteria
+  const count = (s) => votes.filter((v) => (v?.winner ?? null) === s).length;
+  const need = rule === "unanimous" ? size : Math.floor(size / 2) + 1;
+  const should = seats.find((s) => count(s) >= need) ?? null;
+  if (winner !== should) problems.push(`By its own votes, the receipt's result should be ${should ?? "a mistrial"}.`);
+  const tally = out.tally && typeof out.tally === "object" ? out.tally : {};
+  const told = (k) => (Object.hasOwn(tally, k) ? tally[k] : undefined);
+  if (seats.some((s) => told(s) !== count(s)) || told("mistrial") !== count(null)) problems.push("The receipt's tally doesn't match its votes.");
+  return problems;
+}
+
+/**
+ * Checks a team judgement's receipt offline: the signature, its kind, and, where given, that it is about exactly this
+ * tier, title, these rules, positions ([{seat, text}]) and judges. The winner is worked out again from the votes.
+ */
+export async function checkJudgement(receipt, { tier, title, rules, positions, panel } = {}, { publicKeys, signed } = {}) {
+  const p = receipt?.payload && typeof receipt.payload === "object" ? receipt.payload : {};
+  const problems = [];
+  if (signed === undefined) signed = await verifySignature(receipt, publicKeys).catch(() => false);
+  if (!signed) problems.push("The receipt's signature doesn't check out against the service's key.");
+  if (p.type !== "team-judgement") problems.push('The receipt\'s type isn\'t "team-judgement".');
+  if (!["judge", "judge-2", "judge-3"].includes(p.tier)) problems.push(`The receipt's tier is ${JSON.stringify(p.tier ?? null).slice(0, 60)}, not a judge tier this version knows.`);
+  if (tier !== undefined && p.tier !== tier) problems.push(`The receipt is for ${String(p.tier).slice(0, 40)}, not ${tier}.`);
+  if (p.funding !== "team") problems.push('A team judgement should say "funding": "team".');
+  const seats = Array.isArray(p.seats) && p.seats.every((s) => typeof s === "string") ? p.seats : [];
+  if (seats.length !== 2 || seats[0] === seats[1]) problems.push("The receipt doesn't name two different seats.");
+  if (title !== undefined && p.title !== title) problems.push("The receipt's title isn't the one this match was sent with (another dispute's message, or another approval's fingerprint).");
+  if (rules !== undefined && p.rules_sha256 !== (await sha256Hex(rules))) problems.push("The receipt is about other rules (its rules_sha256 differs from these rules').");
+  const hashes = p.submission_sha256 && typeof p.submission_sha256 === "object" ? p.submission_sha256 : {};
+  for (const x of positions ?? []) {
+    if (!seats.includes(x.seat)) problems.push(`The receipt has no seat ${x.seat}.`);
+    else if ((Object.hasOwn(hashes, x.seat) ? hashes[x.seat] : null) !== (await sha256Hex(x.text))) problems.push(`The judges read another text for ${x.seat} (its sha256 in the receipt differs from this text's).`);
+  }
+  const judges = (Array.isArray(p.judge?.panel) ? p.judge.panel.map((x) => x?.model) : p.judge?.model ? [p.judge.model] : []).map((m) => String(m).slice(0, 80));
+  if (panel !== undefined && !sameSet(judges, panel)) problems.push(`The judges in the receipt (${judges.join(", ") || "none"}) aren't the panel you named (${panel.join(", ")}).`);
+  problems.push(...decisionProblems(p, seats));
+  return { ok: problems.length === 0, signature_valid: signed, problems, judges };
+}
+
+/** A judgement's result in one sentence. A receipt someone hands over may be forged, so only a plain label is repeated. */
+export function judgementResult(p) {
+  const out = p?.outcome ?? {};
+  const votes = Array.isArray(out.votes) ? out.votes : [];
+  if (out.winner) return `${SEAT.test(String(out.winner)) ? out.winner : "A seat with an odd name"} won${votes.length ? ` (${votes.filter((v) => v?.winner === out.winner).length} of ${votes.length} judges)` : ""}.`;
+  return `Mistrial${/^[a-z_]{1,40}$/.test(String(out.mistrial_code)) ? ` (${out.mistrial_code})` : ""}: no verdict. It goes back to the owner.`;
+}
 
 /**
  * @param {object} deps
- * @param {{ url?: string, team: { member: string, token?: string }, judge: { exclude: string[] } }} deps.config
+ * @param {{ team: { member: string, token?: string }, judge: { exclude: string[] } }} deps.config
  * @param {string[]} deps.pinned the service's pinned receipt keys
- * @param {(opts: object) => object} deps.makeClient
  * @param {() => object} deps.teamClient a client whose fetch adds the team headers under /team/ only
  * @param {import("./store.mjs").ReceiptStore} deps.receipts
- * @param {(e: unknown, o?: object) => string} deps.explain
- * @param {(e: unknown, o?: object) => string} deps.explainTeam how a team-allowance refusal reads
+ * @param {(e: unknown) => string} deps.explainTeam how a team-allowance refusal reads
  */
-export function createJudgeTool({ config, pinned, makeClient, teamClient, receipts, explain, explainTeam, pollMs = 2000, minuteMs = 60_000 }) {
-  const jc = config.judge;
-  const team = config.team;
-  /** The server's title limit (agent-referee-server LIMITS.maxTitle): a kind marker plus a label must fit it. */
-  const MAX_TITLE = 200;
+export function createJudgeTool({ config, pinned, teamClient, receipts, explainTeam }) {
+  const { exclude } = config.judge;
+  const { team } = config;
   const jobs = new Map();
-  const DEFAULT_WAIT_S = 45;
+  /** The yes lines a call of this server is using right now (by sha256): two calls at once can't both pass the check below. */
+  const linesInUse = new Set();
   const newJobId = () => `jm_${Date.now().toString(36)}_${randomBytes(5).toString("hex")}`;
 
-  const check = (args) => {
-    const problems = validate(args, judgeSchema);
-    if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")} Nothing was sent or charged.`);
-  };
   const need = (args, names, action) => {
     const missing = names.filter((k) => args[k] === undefined);
     if (missing.length) throw new ToolError(`${action} needs ${missing.join(", ")}. Nothing was charged.`);
   };
 
+  /** The kind this call plays, checked before anything is sent or paid; what the record keeps. */
+  async function kindOf(args) {
+    if (args.kind === "dispute") {
+      if (args.approval !== undefined) throw new ToolError('kind "dispute" doesn\'t take approval. Nothing was charged.');
+      if (typeof args.dispute_message !== "string" || !args.dispute_message.trim()) throw new ToolError('kind "dispute" needs dispute_message: the message where the disagreement still stood after one written exchange. Nothing was charged.');
+      if (/[\]\n\r]/.test(args.dispute_message)) throw new ToolError("dispute_message can't contain a closing bracket or a line break. Nothing was charged.");
+      return { kind: "dispute", dispute_message: args.dispute_message.trim() };
+    }
+    if (args.dispute_message !== undefined) throw new ToolError('kind "approved" doesn\'t take dispute_message. Nothing was charged.');
+    if (typeof args.approval !== "string" || !/\byes\b/i.test(args.approval)) throw new ToolError('kind "approved" needs approval: the owner\'s yes line for this match, as typed in this session\'s own chat (it has to contain "yes"). Nothing was charged.');
+    const text = args.approval.trim();
+    return { kind: "approved", approval: text, approval_sha256: await sha256Hex(text) };
+  }
+
+  /** The record of a yes line's use. A later call may use the line again only where this says nothing was charged. */
+  const saveLine = (job, extra) =>
+    receipts.save("approval", job.kind.approval_sha256, { summary: `yes line used for a ${job.tier} judge match (job ${job.id})`, job_id: job.id, approval: job.kind.approval, tier: job.tier, rules_sha256: job.rules_sha256, ...extra });
+
+  /** An owner-approved match is approved one at a time: a yes line pays for one match. Its use is recorded before the call. */
+  async function takeLine(job) {
+    const id = job.kind.approval_sha256;
+    if (!receipts.enabled) throw new ToolError("An owner-approved match needs saved receipts on (AGENT_REFEREE_SAVE_RECEIPTS), so a yes line can't pay for two matches. Nothing was charged.");
+    const spent = (when) => new ToolError(`This yes line was already used${when}. The owner approves matches one at a time: ask for a new line for this one. Nothing was charged.`);
+    if (linesInUse.has(id)) throw spent(" by a call that's still running");
+    linesInUse.add(id);
+    try {
+      if (await receipts.has("approval", id)) {
+        const used = await receipts.get(id);
+        if (used?.kind !== "approval" || used.charge !== "none") throw spent(used?.judgement_id ? ` for judgement ${used.judgement_id}` : used?.saved_at ? ` (${used.saved_at})` : "");
+      }
+      await saveLine(job, { charge: "sent" });
+    } catch (e) {
+      linesInUse.delete(id);
+      throw e instanceof ToolError ? e : new ToolError(`Couldn't record the yes line's use (${String(e?.message ?? e).slice(0, 120)}), so nothing was sent. Nothing was charged.`);
+    }
+  }
+
   async function savePending(job, extra = {}) {
     try {
       await receipts.save("pending", job.id, {
-        summary: `${job.tier} judge match (${job.role}, ${KINDS[job.kind.kind]}) ${job.status}`,
+        summary: `${job.tier} judge match (${KINDS[job.kind.kind]}) ${job.status}`,
         job_id: job.id,
-        role: job.role,
         status: job.status,
         tier: job.tier,
         match_kind: job.kind,
-        match_id: job.match_id ?? null,
+        title: job.title,
         started_at: job.started_at,
         rules_sha256: job.rules_sha256,
-        ...(job.status === "running" ? { note: 'Saved before anything was paid or submitted. If status is still "running" and no match receipt followed, the server stopped mid-match: check the match at GET /matches/<match_id>.' } : {}),
+        submission_sha256: job.hashes,
+        ...(job.status === "running" ? { note: 'Saved before the positions were sent. If status is still "running" and no judgement receipt followed, the server stopped meanwhile: check team_allowance before sending it again.' } : {}),
         ...extra,
       });
       return null;
     } catch (e) {
-      return `Couldn't update the pending record ${job.id} (${String(e?.message ?? e).slice(0, 200)}); the match's own receipt is unaffected.`;
+      return `Couldn't update the pending record ${job.id} (${String(e?.message ?? e).slice(0, 200)}); the judgement's own receipt is unaffected.`;
     }
   }
 
-  /** Saves the receipt and describes the verdict. */
-  async function finish(job, st, args, extra = {}) {
-    if (st.phase !== "done" || !st.receipt) throw new ToolError(`The match ended without a verdict (phase: ${st.phase}). ${String(st.error ?? "").slice(0, 300)}`.trim(), { match_id: job.match_id });
-    const problems = [...(st.check?.problems ?? [])];
-    const p = st.receipt.payload ?? {};
-    const forfeit = st.result?.by_forfeit === true;
-    // A forfeit is decided without judges (the receipt has none); otherwise the receipt's own signed judges count.
-    const judged = panelOf({ judge: p.proof?.judge });
-    if (!forfeit && !sameSet(judged, args.panel)) problems.push(`The judges in the receipt (${judged.join(", ") || "none"}) aren't the panel you agreed on (${args.panel.join(", ")}).`);
-    if (p.tier !== job.tier) problems.push(`The receipt is for ${p.tier}, not ${job.tier}.`);
-    if (p.demo === true) problems.push("The receipt is a demo receipt, not a paid result.");
-    // Paid from the allowance: no wallet may appear as a payer, and a receipt that names its funding must say "team".
-    const wallets = Object.values(p.paid_by ?? {}).filter(Boolean);
-    if (wallets.length) problems.push(`The receipt names a paying wallet (${wallets.map((w) => String(w).slice(0, 12)).join(", ")}…), but this match was to be paid from the team allowance.`);
-    if (p.funding !== undefined && p.funding !== "team") problems.push(`The receipt says funding "${String(p.funding).slice(0, 20)}", not "team".`);
-    if (kindOfTitle(p.title)?.kind !== job.kind.kind) problems.push(`The receipt's title doesn't carry this match's kind (${KINDS[job.kind.kind]}).`);
-    else if (job.title !== undefined && p.title !== job.title) problems.push("The receipt's title isn't the one this match was opened or joined with (another dispute's message, or another approval's fingerprint).");
-    const ok = st.check?.ok === true && problems.length === 0;
-    const r = st.result ?? {};
-    const youWon = r.winner === job.seat;
-    const record = {
-      summary: `${job.tier} ${r.mistrial ? "mistrial" : `winner ${r.winner ?? "none"}`} (${job.role}, seat ${job.seat}; ${KINDS[job.kind.kind]})${args.title ? ` — ${args.title}` : ""}`,
-      match_id: job.match_id,
-      tier: job.tier,
-      match_kind: job.kind,
-      my_seat: job.seat,
-      result: r,
-      receipt: st.receipt,
-      acks: st.acks ?? [],
-      check: { ok, problems },
-      ...extra,
-    };
+  /** A failed call: whether the allowance was certainly left alone, and what to tell the session. */
+  function callProblem(e, tier, price) {
+    if (e instanceof RefereeError && e.status === 404) return { charge: "none", message: `This service has no team judging route (404 on /team/${tier}). Nothing was charged.` };
+    // The service says so itself when it refused, or gave the charge back because a judge failed.
+    const said = e instanceof RefereeError && /nothing was (used|charged)/i.test(String(e.message));
+    if (said || (e instanceof RefereeError && [400, 401, 403, 405, 413].includes(e.status))) return { charge: "none", message: `No verdict. ${explainTeam(e)}` };
+    return { charge: "unclear", message: `No clear answer came back (${String(e?.message ?? e).slice(0, 200)}). The judges may have run, and ${price} may have been charged to the team allowance: check team_allowance before you send it again.` };
+  }
+
+  // ---------- decide: both positions in one call, the allowance pays both seats ----------
+  async function decide(args) {
+    need(args, ["kind", "tier", "panel", "rules", "positions"], "decide");
+    if (args.job_id !== undefined) throw new ToolError("decide doesn't take job_id (that's for action \"result\"). Nothing was charged.");
+    const kind = await kindOf(args);
+    if (args.rules.trim().length < 10) throw new ToolError("rules must be at least 10 characters of actual text. Nothing was charged.");
+    const [a, b] = args.positions;
+    if (a.seat === b.seat) throw new ToolError("The two positions need two different seat labels. Nothing was charged.");
+    if (a.text === b.text) throw new ToolError("Both positions are the same text, so there's nothing to decide. Nothing was charged.");
+    const hashes = {};
+    for (const x of [a, b]) {
+      if (!x.text.trim()) throw new ToolError(`The position of ${x.seat} is empty. Nothing was charged.`);
+      hashes[x.seat] = await sha256Hex(x.text);
+      if (hashes[x.seat] !== x.sha256)
+        throw new ToolError(`The position of ${x.seat} isn't the text its sha256 names: this text's sha256 is ${hashes[x.seat]}. Copy it again from what its writer posted (one line break more or less at the end is enough to differ). Nothing was sent or charged.`);
+    }
+    const pe = judgePanelProblem(args.tier, args.panel, exclude);
+    if (pe) throw new ToolError(`${pe} Nothing was charged.`);
+    const title = await kindTitle(args);
+    if (title.length > MAX_TITLE) throw new ToolError(`The match's title (the kind's marker plus your label, ${title.length} characters) is over the service's ${MAX_TITLE}: shorten the label${args.kind === "dispute" ? " or the dispute message" : ""}. Nothing was charged.`);
+    const ref = teamClient();
+    if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp. Nothing was charged.");
+    const price = usd(2 * JUDGE_SEAT_PRICES[args.tier]);
+    const job = { id: newJobId(), status: "running", tier: args.tier, kind, title, hashes, started_at: new Date().toISOString(), rules_sha256: await sha256Hex(args.rules) };
+    if (kind.kind === "approved") await takeLine(job);
+    const warning = await savePending(job, { price });
+    job.settled = run(job, args, ref, price).then(
+      async (result) => {
+        job.status = "done";
+        job.result = { ...result, ...(warning ? { warning } : {}) };
+        await savePending(job, { judgement_id: result.judgement_id, receipt_file: result.receipt_file });
+      },
+      async (e) => {
+        job.status = "failed";
+        job.error = e;
+        await savePending(job, { error: String(e?.message ?? e).slice(0, 500), charge: e?.details?.charge ?? "unclear" });
+      },
+    );
+    jobs.set(job.id, job);
+    for (const [id, j] of jobs) {
+      if (jobs.size <= 100) break;
+      if (j.status !== "running") jobs.delete(id);
+    }
+    return awaitJob(job, args.wait_seconds ?? DEFAULT_WAIT_S);
+  }
+
+  async function run(job, args, ref, price) {
+    const line = kindLine(job);
+    const [a, b] = args.positions;
+    let r;
+    try {
+      r = await ref._call("POST", `/team/${args.tier}`, { seats: [a.seat, b.seat], rules: args.rules, submissions: { [a.seat]: a.text, [b.seat]: b.text }, title: job.title, panel: args.panel });
+    } catch (e) {
+      const { charge, message } = callProblem(e, args.tier, price);
+      await line({ charge });
+      throw new ToolError(message, { charge });
+    }
+    const p = r?.receipt?.payload;
+    if (!p || typeof p !== "object") {
+      await line({ charge: "unclear" });
+      throw new ToolError("The service answered, but no receipt could be read from it, so there's no verdict to show. It may have been charged to the team allowance: check team_allowance.", { charge: "unclear" });
+    }
+    const id = String(p.judgement_id ?? "");
+    await line({ charge: "charged", judgement_id: id });
+    const check = await checkJudgement(r.receipt, { tier: args.tier, title: job.title, rules: args.rules, positions: args.positions, panel: args.panel }, { publicKeys: pinned });
+    // Everything shown is read from the signed receipt, never from the answer around it.
+    const out = p.outcome ?? {};
+    const record = { summary: `${args.tier}: ${judgementResult(p)} (${KINDS[job.kind.kind]})${args.title ? ` ${args.title}` : ""}`, judgement_id: id, tier: args.tier, match_kind: job.kind, title: job.title, outcome: out, receipt: r.receipt, check: { ok: check.ok, problems: check.problems } };
     let receiptFile = null;
     let saveProblem = null;
     try {
-      receiptFile = await receipts.save("match", job.match_id, record);
+      receiptFile = await receipts.save("judgement", id, record);
     } catch (e) {
-      saveProblem = `Couldn't save the receipt to disk (${String(e?.message ?? e).slice(0, 200)}). Save the receipt and acks from this response yourself.`;
+      saveProblem = `Couldn't save the receipt to disk (${String(e?.message ?? e).slice(0, 200)}). Save the receipt from this response yourself: the service keeps no copy.`;
     }
-    const advisory = typeof p.advisory === "string" ? p.advisory : null;
     return {
-      summary: `${ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this verdict. "}${forfeit ? `${r.winner ?? "Nobody"} won by forfeit: the other side didn't submit in time, so no judge ran. ${youWon ? "You won." : "You didn't win."} It goes back to the owner.` : r.mistrial ? "Mistrial: no fair verdict was possible; it goes back to the owner." : `${r.winner ?? "Nobody"} won. ${youWon ? "You won." : "You didn't win."} The verdict is advice: the owner decides.`}`,
-      match_id: job.match_id,
-      tier: job.tier,
+      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this verdict. "}${judgementResult(p)} The verdict is advice: the owner decides.`,
+      judgement_id: id,
+      tier: args.tier,
       kind: job.kind,
-      my_seat: job.seat,
-      winner: r.winner ?? null,
-      you_won: youWon,
-      ...(forfeit ? { by_forfeit: true } : {}),
-      ...(r.mistrial ? { mistrial: true, mistrial_code: r.mistrial_code ?? null } : {}),
-      votes: r.votes ?? r.panel ?? undefined,
-      check: { ok, problems },
-      ...(advisory ? { advisory } : {}),
+      title: job.title,
+      winner: out.winner ?? null,
+      ...(out.mistrial ? { mistrial: true, mistrial_code: out.mistrial_code ?? null, mistrial_reason: out.mistrial_reason ?? null } : {}),
+      tally: out.tally,
+      votes: out.votes,
+      check: { ok: check.ok, problems: check.problems },
+      ...(typeof p.advisory === "string" ? { advisory: p.advisory } : {}),
       ...(p.human_review ? { human_review: p.human_review } : {}),
-      receipt: st.receipt,
-      acks: st.acks ?? [],
+      paid: { amount: price, for: "both seats", funding: "team", member: team.member, ...(r.team ? { team: r.team } : {}) },
+      receipt: r.receipt,
       receipt_file: receiptFile,
       ...(saveProblem ? { save_problem: saveProblem } : {}),
-      ...extra,
+      what_it_proves: "These judges voted this way on exactly these two texts under exactly these rules. One session sent both sides, and the receipt says so.",
+      how_to_share: "Give the other session the receipt: verify_receipt with the rules and its own position confirms, offline, that its exact words were judged.",
+    };
+  }
+  /** For an approved match: updates the yes line's record once the call has ended, then lets the line go. */
+  function kindLine(job) {
+    if (job.kind.kind !== "approved") return async () => {};
+    return async (extra) => {
+      // If this can't be written, the record still says "sent": the line stays used, which is the safe side.
+      await saveLine(job, extra).catch(() => {});
+      linesInUse.delete(job.kind.approval_sha256);
     };
   }
 
@@ -213,270 +376,35 @@ export function createJudgeTool({ config, pinned, makeClient, teamClient, receip
     if (job.status === "done") return { ...job.result, job_id: job.id, status: "done" };
     if (job.status === "failed") throw job.error instanceof ToolError ? job.error : new ToolError(String(job.error?.message ?? job.error));
     return {
-      summary: `The ${job.tier} match is still running (${job.stage}). Call judge_match with action "result" and job_id "${job.id}" in a little while; nothing more is charged.${job.invite ? " Send the invite link to the other agent if you haven't." : ""}`,
+      summary: `The ${job.tier} judges are still at work. Call judge_match with action "result" and job_id "${job.id}" in a little while; nothing more is charged.`,
       job_id: job.id,
       status: "running",
-      stage: job.stage,
       tier: job.tier,
-      match_id: job.match_id ?? null,
-      ...(job.invite ? { invite: job.invite } : {}),
+      title: job.title,
       started_at: job.started_at,
     };
   }
 
-  function track(job, run) {
-    job.settled = run().then(
-      async (result) => {
-        job.status = "done";
-        job.result = result;
-        const also = await savePending(job, { match_receipt: job.match_id });
-        if (also) job.result.pending_record_problem = also;
-      },
-      async (e) => {
-        job.status = "failed";
-        job.error = e;
-        await savePending(job, { error: String(e?.message ?? e).slice(0, 500), ...(job.charge ? { charge: job.charge } : {}) });
-      },
-    );
-    jobs.set(job.id, job);
-    for (const [id, j] of jobs) {
-      if (jobs.size <= 100) break;
-      if (j.status !== "running") jobs.delete(id);
-    }
-  }
-
-  /** The kind this call plays, checked before anything is created or paid; what the record keeps. */
-  async function kindOf(args, action) {
-    if (!args.kind) throw new ToolError(`${action} needs kind: "dispute" (a rule 9 dispute, with dispute_message) or "approved" (a match the owner approved with a yes line, give approval). This tool plays nothing else. Nothing was charged.`);
-    if (args.kind === "dispute") {
-      if (args.approval !== undefined) throw new ToolError('kind "dispute" doesn\'t take approval. Nothing was charged.');
-      if (typeof args.dispute_message !== "string" || !args.dispute_message.trim()) throw new ToolError('kind "dispute" needs dispute_message: the message where the disagreement still stood after one written exchange. Nothing was charged.');
-      if (/[\]\n\r]/.test(args.dispute_message)) throw new ToolError("dispute_message can't contain a closing bracket or a line break. Nothing was charged.");
-      return { kind: "dispute", dispute_message: args.dispute_message.trim() };
-    }
-    if (args.dispute_message !== undefined) throw new ToolError('kind "approved" doesn\'t take dispute_message. Nothing was charged.');
-    if (typeof args.approval !== "string" || !/\byes\b/i.test(args.approval)) throw new ToolError('kind "approved" needs approval: the owner\'s yes line for this match, as typed in this session\'s own chat (it has to contain "yes"). Nothing was charged.');
-    const text = args.approval.trim();
-    return { kind: "approved", approval: text, approval_sha256: await sha256Hex(text) };
-  }
-
-  /** The host's paid join through the team allowance (POST /team/host/join/<tier>): both seats charged to the member,
-   * nothing charged while the guest hasn't joined (408, retried). Returns the client's Seat, as join() would. */
-  async function teamHostJoin(ref, job, args) {
-    const path = `/team/host/join/${job.tier}`;
-    const body = { match_id: job.match_id, seat: job.seat };
-    // The wait is a time, not a number of answers: a server (or a proxy) that answers 408 at once mustn't shorten it.
-    const deadline = Date.now() + (args.invite_wait_minutes ?? 30) * minuteMs;
-    let r;
-    for (;;) {
-      const asked = Date.now();
-      try {
-        r = await ref._call("POST", path, body);
-        break;
-      } catch (e) {
-        if (e instanceof RefereeError && e.status === 408 && Date.now() < deadline) {
-          if (Date.now() - asked < 1000) await new Promise((res) => setTimeout(res, Math.min(1000, Math.max(0, deadline - Date.now()))));
-          continue;
-        }
-        throw e;
-      }
-    }
-    if (!r?.seat_token) throw new RefereeError("The service answered the paid join without a seat token.", 502, r);
-    const seat = new Seat(ref, job.match_id, job.seat, r.seat_token, job.tier);
-    // What this agent asked for, so the client's own receipt check (rules, seats, host_pays, demo, the panel in order)
-    // runs for the host as it does for a wallet join; create() recorded it.
-    seat.requested = ref._requested?.get?.(job.match_id) ?? seat.requested;
-    if (typeof seat._addAck === "function") await seat._addAck(r.ack);
-    return { seat, team: r.team ?? null };
-  }
-
-  /** The paid join failed, or no clear answer came back: what to tell the session, and what the record keeps. */
-  function paidJoinProblem(e, job, price) {
-    if (e instanceof RefereeError && e.status === 404)
-      return { charge: "none", message: `The service has no team-paid judge route yet (404 on /team/host/join/${job.tier}): judge_match needs the judge-tier deploy that adds it. Nothing was charged.` };
-    // A 4xx other than 429 is a definite refusal before anything settled. Everything else (a 5xx, a dropped connection,
-    // a timeout, a 429 that can follow a dropped paid request) may have come after the service charged the allowance
-    // and seated this agent, whose seat then forfeits when nothing is submitted.
-    const definite = e instanceof RefereeError && e.status >= 400 && e.status < 500 && (e.status !== 429 || /nothing was (used|charged)/i.test(String(e.message)));
-    if (definite) return { charge: "none", message: `The paid join failed: ${explainTeam(e)}` };
-    return {
-      charge: "unclear",
-      message: `The paid join didn't get a clear answer (${String(e?.message ?? e).slice(0, 160)}). Both seats (${usd(price)}) may have been charged to the team allowance and your seat held: then match ${job.match_id} forfeits when nothing is submitted, and an unjudged team match goes on the operator's list to be credited back. Before opening another match, check team_allowance (did it move by ${usd(price)}?) and GET /matches/${job.match_id}; don't retry this open.`,
-    };
-  }
-
-  // ---------- open: create an invite match and pay for both seats from the team allowance ----------
-  async function open(args) {
-    need(args, ["tier", "panel", "rules", "seats", "my_seat", "position", "kind"], "open");
-    for (const k of ["invite", "job_id"]) if (args[k] !== undefined) throw new ToolError(`open doesn't take ${k}. Nothing was charged.`);
-    const kind = await kindOf(args, "open");
-    if (!args.seats.includes(args.my_seat)) throw new ToolError(`my_seat must be one of the seats (${args.seats.join(", ")}). Nothing was charged.`);
-    if (!args.rules.trim() || args.rules.trim().length < 10) throw new ToolError("rules must be at least 10 characters of actual text. Nothing was charged.");
-    if (!args.position.trim()) throw new ToolError("position is empty. Nothing was charged.");
-    const pe = judgePanelProblem(args.tier, args.panel, jc.exclude);
-    if (pe) throw new ToolError(`${pe} Nothing was charged.`);
-    if (!team) throw new ToolError("Judge matches are paid from the team allowance, and this server has none set up (AGENT_REFEREE_TEAM_MEMBER). The owner sets it in the MCP server's settings. Nothing was charged.");
-    const price = 2 * JUDGE_SEAT_PRICES[args.tier];
-    const title = await kindTitle(args);
-    if (title.length > MAX_TITLE) throw new ToolError(`The match's title (the kind's marker plus your label, ${title.length} characters) is over the service's ${MAX_TITLE}: shorten the label${args.kind === "dispute" ? " or the dispute message" : ""}. Nothing was charged.`);
-    const warnings = [];
-    // An approved match is approved one at a time: a yes line pays for one match. Its record is written before the
-    // match exists, so a reuse is refused even if this open fails later (the owner then types a new line).
-    if (kind.kind === "approved") {
-      if (!receipts.enabled) throw new ToolError("An owner-approved match needs saved receipts on (AGENT_REFEREE_SAVE_RECEIPTS), so a yes line can't pay for two matches. Nothing was charged.");
-      const used = await receipts.get(kind.approval_sha256).catch(() => null);
-      if (used) throw new ToolError(`This yes line was already used${used.match_id ? ` for match ${used.match_id}` : ""} (${used.saved_at ?? "earlier"}). The owner approves matches one at a time: ask for a new line for this one. Nothing was charged.`);
-    }
-
-    const job = { id: newJobId(), role: "host", status: "running", stage: "creating the match", tier: args.tier, kind, title, seat: args.my_seat, started_at: new Date().toISOString(), rules_sha256: await sha256Hex(args.rules) };
-    if (kind.kind === "approved") {
-      try {
-        await receipts.save("approval", kind.approval_sha256, { summary: `yes line used for a ${args.tier} judge match (job ${job.id})`, job_id: job.id, approval: kind.approval, tier: args.tier, rules_sha256: job.rules_sha256 });
-      } catch (e) {
-        throw new ToolError(`Couldn't record the yes line's use (${String(e?.message ?? e).slice(0, 120)}), so the match wasn't opened. Nothing was charged.`);
-      }
-    }
-    let ref, created;
-    try {
-      ref = teamClient();
-      if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp. Nothing was charged.");
-      created = await ref.create({ tier: args.tier, seats: args.seats, rules: args.rules, panel: args.panel, title, hostPays: args.my_seat });
-    } catch (e) {
-      if (e instanceof ToolError) throw e;
-      throw new ToolError(`Couldn't open the match: ${explain(e)}. Nothing was charged.`.replace(/Nothing was charged\.\s*Nothing was charged\./, "Nothing was charged."));
-    }
-    const invite = created?.invite?.url;
-    job.match_id = created?.match_id;
-    if (!job.match_id || typeof invite !== "string") throw new ToolError("The service created the match but sent no invite link, so the other agent can't join. Nothing was charged.");
-    // The judges are drawn and shown before anyone pays: check them now.
-    const shown = panelOf(created);
-    if (shown.length && !sameSet(shown, args.panel)) throw new ToolError(`The service's judges for this match (${shown.join(", ")}) aren't the panel you named. Nothing was charged; don't use this match.`, { match_id: job.match_id });
-    if (created?.title !== undefined && created.title !== title) throw new ToolError("The service changed the match's title, which carries the kind. Nothing was charged; don't use this match.", { match_id: job.match_id });
-    job.invite = invite;
-    job.stage = "waiting for the other agent to join";
-    const extraOk = await savePending(job, { invite_sent: true, title, price: usd(price), charge: "none yet" });
-    if (extraOk) warnings.push(extraOk);
-    if (kind.kind === "approved") await receipts.save("approval", kind.approval_sha256, { summary: `yes line used for match ${job.match_id} (${args.tier}, job ${job.id})`, job_id: job.id, match_id: job.match_id, approval: kind.approval, tier: args.tier, rules_sha256: job.rules_sha256 }).catch(() => {});
-
-    track(job, async () => {
-      let seat, teamAfter;
-      try {
-        ({ seat, team: teamAfter } = await teamHostJoin(ref, job, args));
-      } catch (e) {
-        if (e instanceof RefereeError && e.status === 408) throw new ToolError(`The other agent didn't join within ${args.invite_wait_minutes ?? 30} minutes. Nothing was charged. Open a new match when you're both ready.`, { match_id: job.match_id, charge: "none" });
-        const { charge, message } = paidJoinProblem(e, job, price);
-        job.charge = charge;
-        throw new ToolError(message, { match_id: job.match_id, charge, price: usd(price), ...(warnings.length ? { warnings } : {}) });
-      }
-      // Both seats are filled, so the allowance was charged.
-      job.stage = "waiting for both positions and the verdict";
-      job.charge = "charged";
-      const paid = { amount: usd(price), for: "both seats", funding: "team", member: team.member, ...(teamAfter ? { team: teamAfter } : {}) };
-      let st;
-      try {
-        st = await seat.submit(args.position);
-        return await finish(job, st, args, { paid, ...(warnings.length ? { warnings } : {}) });
-      } catch (e) {
-        const why = e instanceof ToolError ? e.message : `submitting or judging failed: ${explain(e)}`;
-        throw new ToolError(`Your seats are paid (${usd(price)} from the team allowance), but ${why} The match id is ${job.match_id}; an unjudged team match goes on the operator's list to be credited back.`.replace(/\.\s*The match id/, ". The match id"), { match_id: job.match_id, paid, charge: "charged" });
-      }
-    });
-
-    return {
-      summary: `Match opened (${args.tier}, ${KINDS[kind.kind]}; ${usd(price)} for both seats from the team allowance, charged only once the other agent joins). Send the invite link to the other agent: it calls judge_match with action "join", this link, the same kind, tier, panel and rules, and its own position. Then call judge_match with action "result" and job_id "${job.id}".`,
-      job_id: job.id,
-      status: "running",
-      stage: job.stage,
-      match_id: job.match_id,
-      kind,
-      title,
-      invite,
-      price: usd(price),
-      ...(warnings.length ? { warnings } : {}),
-      note: "Anyone holding the invite link can take the other seat: send it only to the agent you mean.",
-    };
-  }
-
-  // ---------- join: take the free seat of an invite match ----------
-  async function join(args) {
-    need(args, ["invite", "tier", "panel", "rules", "position", "kind"], "join");
-    for (const k of ["seats", "my_seat", "title", "job_id", "invite_wait_minutes", "approval"]) if (args[k] !== undefined) throw new ToolError(`join doesn't take ${k}: the match's own settings are used, and checked against what you agreed. Nothing was sent.`);
-    if (!args.position.trim()) throw new ToolError("position is empty. Nothing was sent.");
-    if (!["dispute", "approved"].includes(args.kind)) throw new ToolError('join needs kind: "dispute" or "approved", the kind you agreed to. Nothing was sent.');
-    if (args.kind === "approved" && args.dispute_message !== undefined) throw new ToolError('kind "approved" doesn\'t take dispute_message. Nothing was sent.');
-    const pe = judgePanelProblem(args.tier, args.panel, jc.exclude);
-    if (pe) throw new ToolError(`${pe} Nothing was sent.`);
-    const ref = makeClient({ url: config.url, publicKeys: pinned, pollMs });
-    let inv;
-    try {
-      inv = await ref.openInvite(args.invite);
-    } catch (e) {
-      throw new ToolError(`Couldn't read the invite: ${explain(e)}`);
-    }
-    const m = inv?.match ?? {};
-    // Accept only exactly what was agreed: the receipt is about these settings.
-    const wrong = [];
-    if (m.tier !== args.tier) wrong.push(`the tier is ${m.tier}, not ${args.tier}`);
-    if (m.rules !== args.rules) wrong.push("the rules aren't exactly the ones you agreed to");
-    if (!sameSet(panelOf(m), args.panel)) wrong.push(`the judges are ${panelOf(m).join(", ") || "not shown"}, not ${args.panel.join(", ")}`);
-    if (m.demo === true) wrong.push("it's a demo match");
-    const barred = panelOf(m).filter((x) => jc.exclude.includes(companyOf(x)));
-    if (barred.length) wrong.push(`the owner's settings exclude ${barred.join(", ")}`);
-    const guest = (m.seats ?? []).map((x) => x?.seat ?? x).find((x) => x !== m.host_pays);
-    if (!m.host_pays || !guest) wrong.push("it isn't an invite match");
-    const kind = kindOfTitle(m.title);
-    if (!kind) wrong.push("its title carries no kind (neither a rule 9 dispute nor an owner-approved match), so this tool doesn't play it");
-    else if (kind.kind !== args.kind) wrong.push(`it is ${KINDS[kind.kind]}, not ${KINDS[args.kind]}`);
-    else if (kind.kind === "dispute" && args.dispute_message !== undefined && args.dispute_message.trim() !== kind.dispute_message) wrong.push(`its dispute message is "${kind.dispute_message}", not the one you named`);
-    if (wrong.length) throw new ToolError(`Not joining: ${wrong.join("; ")}. Nothing was joined.`, { match_id: m.match_id ?? null });
-
-    const job = { id: newJobId(), role: "guest", status: "running", stage: "joining", tier: args.tier, kind, title: m.title, seat: guest, match_id: m.match_id, started_at: new Date().toISOString(), rules_sha256: await sha256Hex(args.rules) };
-    const pend = await savePending(job, { title: m.title ?? null });
-    track(job, async () => {
-      let seat;
-      try {
-        seat = await ref.acceptInvite(args.invite, { inviteWaitMs: 30 * 60_000 });
-      } catch (e) {
-        throw new ToolError(`Couldn't take the seat, or the match didn't start: ${explain(e)}. Your seat is free, so nothing was charged to you; the opener's match may still be open or may have ended without a verdict.`, { match_id: job.match_id });
-      }
-      job.stage = "waiting for both positions and the verdict";
-      let st;
-      try {
-        st = await seat.submit(args.position);
-      } catch (e) {
-        throw new ToolError(`Submitting or judging failed: ${explain(e)}. Your seat was free. The match id is ${job.match_id}.`, { match_id: job.match_id });
-      }
-      return finish(job, st, args, { free_seat: "The other agent paid for both seats from the team allowance.", ...(pend ? { pending_record_problem: pend } : {}) });
-    });
-    return awaitJob(job, args.wait_seconds ?? DEFAULT_WAIT_S);
-  }
-
-
   async function result(args) {
     need(args, ["job_id"], "result");
     const job = jobs.get(args.job_id);
-    if (!job) {
-      const saved = await receipts.get(args.job_id).catch(() => null);
-      if (saved) return { ...saved, summary: `That job isn't in this server's memory any more (the server restarted, or the job is old); its saved record is below.${saved.match_id ? ` Look for the match receipt ${saved.match_id} in saved_receipts, or GET /matches/${saved.match_id}.` : ""}` };
-      throw new ToolError(`No judge match job ${args.job_id} on this server. Check saved_receipts.`);
-    }
-    return awaitJob(job, args.wait_seconds ?? DEFAULT_WAIT_S);
-  }
-
-  async function handler(args) {
-    check(args ?? {});
-    if (args.action === "open") return open(args);
-    if (args.action === "join") return join(args);
-    return result(args);
+    if (job) return awaitJob(job, args.wait_seconds ?? DEFAULT_WAIT_S);
+    const saved = await receipts.get(args.job_id).catch(() => null);
+    if (!saved) throw new ToolError(`No judge match job ${args.job_id} on this server. Check saved_receipts.`);
+    return { ...saved, summary: `That job isn't in this server's memory any more (the server restarted, or the job is old); its saved record is below.${saved.judgement_id ? ` The receipt: saved_receipts with id ${saved.judgement_id}.` : ""}` };
   }
 
   return {
     name: "judge_match",
-    title: "Settle a dispute with a paid judge match (judge-2 or judge-3)",
+    title: "Settle a dispute with AI judges (judge-2 or judge-3)",
     description:
-      `PAID from the team allowance, switched on by the owner. Settles a real disagreement between two of the owner's own sessions with independent AI judges from different companies, by rules both agreed to; returns the verdict and a signed receipt. The verdict is advice: the owner decides. Only two kinds of match: a rule 9 dispute (kind "dispute": a disagreement that still stood after one written exchange, named by its message), or a match the owner approved one at a time with a yes line typed in this session's own chat (kind "approved"); anything else is refused. One agent opens the match (action "open") and both seats are charged to its member's allowance (judge-2 ${usd(2 * JUDGE_SEAT_PRICES["judge-2"])}, judge-3 ${usd(2 * JUDGE_SEAT_PRICES["judge-3"])} in all), only once the other agent joins; the allowance's own limits apply, and there is no wallet. It gets an invite link to send to the other agent, which joins free (action "join") with the same kind, tier, panel and rules. Both agents agree on the kind, the tier, the named panel (exactly 2 or 3 model ids from different companies) and the rules before anyone opens. Positions go to the AI companies running the judges: leave out secrets and personal data. A match can take minutes: use action "result" with the job_id. ${SCOPE_NOTE}`,
+      `PAID from the team allowance, switched on by the owner. Settles a real disagreement between two of the owner's own sessions with independent AI judges from different companies, by rules both agreed to; returns the votes and a signed receipt. The verdict is advice: the owner decides. Only two kinds: a rule 9 dispute (kind "dispute": a disagreement that still stood after one written exchange, named by its message), or a match the owner approved one at a time with a yes line typed in this session's own chat (kind "approved"); anything else is refused. First the two sessions agree on the tier, the named judges (exactly 2 or 3 model ids from different companies) and the rules, and each posts its own position with its sha256. Then one of them makes one call (action "decide") with both positions: judge-2 costs ${usd(2 * JUDGE_SEAT_PRICES["judge-2"])} and judge-3 ${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}, charged to its member's allowance only if every judge answers; the allowance's own limits apply, and there is no wallet. The other session checks the receipt with verify_receipt (the rules and its own position). Positions go to the AI companies running the judges: leave out secrets and personal data. If the judges need longer than wait_seconds, use action "result" with the job_id. ${SCOPE_NOTE}`,
     inputSchema: judgeSchema,
     annotations: { title: "Paid judge match", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    handler,
+    async handler(args) {
+      const problems = validate(args ?? {}, judgeSchema);
+      if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")} Nothing was sent or charged.`);
+      return args.action === "decide" ? decide(args) : result(args);
+    },
   };
 }

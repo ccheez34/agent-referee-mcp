@@ -41,6 +41,22 @@
   one past 999999999999 still counts; the last possible number ends the lock with a plain error
   (`EGATELOCKSPENT`) instead of a wait; after a lost create a caller pauses before it looks again; and a link or a
   folder where a holder's file goes counts as stale by its own time, never its target's.
+- **`judge_match` works now** (off by default, as before). Up to 0.8.4 it opened an invite match through
+  `POST /team/host/join/<tier>`, a route the service never had: switched on, it could only answer 404. This package's own
+  stand-in had that route, so its tests passed. The tool now makes one call (`action: "decide"`) to the service's team
+  judging route, `POST /team/judge-2` or `/team/judge-3`:
+  - both positions in one call, each with the sha256 its writer posted: a text that changed on the way is refused before
+    anything is sent;
+  - the same two kinds (a rule 9 dispute, or a match the owner approved with a yes line), the same named judges, the
+    same price from the team allowance ($0.40 or $0.70), no wallet and no key;
+  - the receipt is checked against what was sent, and the winner and the tally are worked out again from the votes;
+  - a yes line still pays for one match, but a refusal that cost nothing leaves it good for another try;
+  - `open`, `join` and the invite link are gone: one session calls, and the other checks the receipt with
+    `verify_receipt` (the rules and its own position), which reads the service's team judgements now.
+- **Tests run the service's own app** (`test/real-service.mjs`) for the judge tool and for every team route this package
+  calls, so a route that exists only in a stand-in fails. CI installs the service's packages, and fails if its app
+  doesn't load.
+- **`saved_receipts`** returns a saved advice receipt, or a team judgement, by its id.
 - **Install it on every gate entry at once** (a full restart of the app does that): a 0.8.4 gate keeps its lock in
   `mutex-<name>`, which this version neither uses nor waits on, so the two versions wouldn't keep each other out. A
   leftover `mutex-<name>` file can be removed by the owner, or left.

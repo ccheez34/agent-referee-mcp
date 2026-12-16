@@ -4,7 +4,7 @@ import { DEFAULT_URL, RefereeError, Seat, sha256Hex, verifyOutcome, verifyReview
 import { ToolError } from "./protocol.mjs";
 import { validate } from "./validate.mjs";
 import { usd } from "./store.mjs";
-import { createJudgeTool } from "./judge-tool.mjs";
+import { checkJudgement, createJudgeTool, judgementResult, kindOfTitle, positionItem } from "./judge-tool.mjs";
 import { proofRequest, checkProof, checksLine, PROOF_FORMAT, NEVER_AN_APPROVAL } from "./proof.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
 
@@ -92,15 +92,15 @@ export async function makeLongFetch({ waitMs = REVIEW_WAIT_MS, load = () => impo
 /** A fetch that adds the team allowance's headers, only on requests under `${serviceUrl}/team/`. The token is never
  * logged, returned or sent anywhere else, and team requests refuse redirects, so a 3xx can't carry it to another host
  * (fetch only strips its own auth headers on a redirect). Without a token here, the network is expected to add it.
- * Review calls (`/team/review`, `/team/review-…`) and advice calls (`/team/advice-…`, 0.8.4) go through the fetch
- * `getLongFetch()` resolves to, when it's given (0.8.3: they wait up to REVIEW_WAIT_MS); every other request, team or
- * not, through `baseFetch`. */
+ * Review calls (`/team/review`, `/team/review-…`), advice calls (`/team/advice-…`, 0.8.4) and judge calls
+ * (`/team/judge-…`, 0.8.5) go through the fetch `getLongFetch()` resolves to, when it's given (0.8.3: they wait up to
+ * REVIEW_WAIT_MS); every other request, team or not, through `baseFetch`. */
 export function makeTeamFetch(team, serviceUrl, baseFetch = globalThis.fetch.bind(globalThis), getLongFetch = null) {
   const root = String(serviceUrl).replace(/\/+$/, "");
   const prefix = root + "/team/";
   const isReview = (href) => {
     const rest = href.slice(prefix.length).split(/[?#]/)[0];
-    return rest === "review" || rest.startsWith("review-") || rest.startsWith("advice-");
+    return rest === "review" || rest.startsWith("review-") || rest.startsWith("advice-") || rest.startsWith("judge-");
   };
   let long = null; // created once, on the first review call
   return async (input, init = {}) => {
@@ -254,7 +254,7 @@ function matchSummary(st, mySeat) {
  * @param {import("./store.mjs").Budget} deps.budget
  * @param {import("./store.mjs").ReceiptStore} deps.receipts
  */
-export function createTools({ config, makeClient, makePayingFetch, budget, receipts, baseFetch, getLongFetch, judgePollMs, judgeMinuteMs }) {
+export function createTools({ config, makeClient, makePayingFetch, budget, receipts, baseFetch, getLongFetch }) {
   // Team review calls wait up to REVIEW_WAIT_MS (0.8.3). Tests that give their own baseFetch keep it for reviews too,
   // unless they also give getLongFetch.
   const longFetchFor = getLongFetch !== undefined ? getLongFetch : baseFetch ? null : () => makeLongFetch();
@@ -1109,6 +1109,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$", description: "Proof receipt (L0 stamp): the sha256 you hold, to confirm the stamp is about it." },
       repo: { type: "string", maxLength: 140, description: 'Proof receipt (L1): the repository you expect, "owner/name".' },
       sha: { type: "string", pattern: "^[0-9a-fA-F]{40}$", description: "Proof receipt (L1): the full commit sha you expect." },
+      rules: { type: "string", maxLength: 4000, description: "Team judgement (judge_match): the exact rules you agreed to." },
+      positions: { type: "array", minItems: 1, maxItems: 2, items: positionItem(), description: "Team judgement (judge_match): the positions you hold, your own at least, to confirm the judges read exactly these words." },
     },
     additionalProperties: false,
   };
@@ -1181,6 +1183,40 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       };
     }
 
+    if (p.type === "team-judgement") {
+      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions }, { signed });
+      const held = (args.positions ?? []).map((x) => x.seat);
+      const missing = (Array.isArray(p.seats) ? p.seats : []).filter((s) => !held.includes(s));
+      const notChecked = [];
+      if (args.rules === undefined) notChecked.push("rules (pass the rules you agreed to, to confirm the judges decided by them)");
+      if (missing.length) notChecked.push(`positions of ${missing.map((s) => String(s).slice(0, 40)).join(" and ")} (pass the ones you hold, to confirm the judges read exactly those words)`);
+      const out = p.outcome ?? {};
+      return {
+        summary: `${c.ok ? "Valid" : "NOT valid"} team judgement (${String(p.tier).slice(0, 40)}): ${judgementResult(p)}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.replace(/ \(.*$/, "")).join(" and ")}.` : ""}`,
+        kind: "judgement",
+        ok: c.ok,
+        signature_valid: signed,
+        tier: p.tier,
+        judgement_id: p.judgement_id,
+        title: p.title,
+        match_kind: kindOfTitle(p.title),
+        seats: p.seats,
+        winner: out.winner ?? null,
+        outcome: out,
+        judges: c.judges,
+        problems: c.problems,
+        not_checked: notChecked,
+        trusts: [
+          "Each judge's vote is that AI model's own judgment: auditable, not recomputable. How the votes combine was worked out again from the receipt.",
+          "The judges saw the title too (below): read it for words that favour one side.",
+          ...[p.note, p.advisory].filter((x) => typeof x === "string" && x.trim()),
+        ],
+        ...(p.human_review ? { human_review: p.human_review } : {}),
+        signature: keyNote,
+        what_it_proves: "These judges voted this way on texts with these sha256s under rules with this sha256. One caller sent both sides.",
+      };
+    }
+
     if (Array.isArray(args.pieces)) throw new ToolError("For a match receipt, pieces are by seat: {\"seat\": [\"text 1\", \"text 2\"]}.");
     const res = await verifyOutcome(receipt, { ...(args.acks ? { acks: args.acks } : {}), ...(args.pieces ? { pieces: args.pieces } : {}) });
     let acksSigned = true;
@@ -1230,7 +1266,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
   const savedSchema = {
     type: "object",
     properties: {
-      id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$", description: "A review_id to fetch in full. Leave it out to list recent receipts." },
+      id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$", description: "The id of a saved receipt to fetch in full (a review_id, advice_id, judgement_id, match_id, receipt_id or job_id). Leave it out to list recent receipts." },
       limit: { type: "integer", minimum: 1, maximum: 100, description: "How many recent receipts to list (default 20)." },
     },
     additionalProperties: false,
@@ -1295,7 +1331,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       name: "verify_receipt",
       title: "Check an Agent Referee receipt",
       description:
-        "Free and offline: checks an Agent Referee receipt (a sealed review or a match) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work. Flags demo receipts.",
+        "Free and offline: checks an Agent Referee receipt (a sealed review, a match or a team judgement) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work; for a team judgement, the rules and your own position. Flags demo receipts.",
       inputSchema: verifySchema,
       annotations: { title: "Check a receipt", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: verifyReceiptTool,
@@ -1344,7 +1380,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         ]
       : []),
     // judge_match: listed only when the owner switched it on (AGENT_REFEREE_JUDGE=on).
-    ...(config.judge && team ? [createJudgeTool({ config, pinned, makeClient, teamClient: () => makeClient({ url: config.url, fetch: makeTeamFetch(team, config.url ?? DEFAULT_URL, baseFetch), publicKeys: pinned, pollMs: judgePollMs ?? 2000 }), receipts, explain, explainTeam: (e) => explainTeam(e, { review: false }), ...(judgePollMs ? { pollMs: judgePollMs } : {}), ...(judgeMinuteMs ? { minuteMs: judgeMinuteMs } : {}) })] : []),
+    ...(config.judge && team ? [createJudgeTool({ config, pinned, teamClient: () => teamClient(), receipts, explainTeam: (e) => explainTeam(e, { review: false }) })] : []),
   ];
 }
 
