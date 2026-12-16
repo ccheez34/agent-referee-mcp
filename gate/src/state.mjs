@@ -452,8 +452,9 @@ export class GateState {
   }
 
   /** The decision log as text ("" if there's none yet), the logs moved aside from before the chain, how many of
-   *  their lines are chained, the kept-log entries that can't be read, the chain-start records, and whether the live
-   *  log itself could be read. Never throws on a strange entry: it reports it (0.8.1, the team's M3). */
+   *  their lines are chained, the kept-log entries that can't be read, the chain-start records, the uses of approvals
+   *  spent at this gate, and whether the live log itself could be read. Never throws on a strange entry: it reports it
+   *  (0.8.1). */
   async readLog() {
     let text = "", liveProblem = null;
     try {
@@ -487,6 +488,23 @@ export class GateState {
         startsUnreadable++;
       }
     }
-    return { text, unchained, chainedIn, unreadable, starts: startNames.length, startTimes, startsUnreadable, liveProblem };
+    // The uses of approvals spent here (use-<nonce>-<number>, written before the decision's line): decision_log compares
+    // them with the log's lines. A record counts by its name, as it does when a use is spent; what it says is for the
+    // answer only, its time read as a time (Date.parse passes over words in brackets). at: null where it can't be read.
+    const uses = [];
+    let usesUnreadable = 0;
+    for (const name of await this.list("use-")) {
+      const m = /^use-([0-9a-f]+)-(\d+)$/.exec(name);
+      const u = { nonce: m?.[1] ?? null, use: m ? Number(m[2]) : null, at: null };
+      try {
+        const r = JSON.parse(await readRegular(this.path(name)));
+        if (!m) throw new Error("not a use record's name");
+        Object.assign(u, { at: new Date(Date.parse(r.at)).toISOString(), member: String(r.member), action: String(r.action), target: String(r.target) });
+      } catch {
+        usesUnreadable++;
+      }
+      uses.push(u);
+    }
+    return { text, unchained, chainedIn, unreadable, starts: startNames.length, startTimes, startsUnreadable, uses, usesUnreadable, liveProblem };
   }
 }

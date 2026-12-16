@@ -52,6 +52,10 @@ export function compareBatch(a, b) {
   return d < 0 ? -1 : d > 0 ? 1 : 0;
 }
 
+// A use's line in the decision log may wait this long before decision_log calls it missing (the wait for the log's lock
+// is 35 s at most).
+const LINE_GRACE_MS = 120_000;
+
 export function createGateTools({ policy, state, member, approvalsSource, now = () => Date.now(), fetchImpl = fetch, mutexTimeoutMs = 5000, logWaitMs = 35_000 }) {
   if (!member || !/^[A-Za-z0-9._-]{1,40}$/.test(member)) throw new Error("GATE_MEMBER must name this session's member (letters, digits, . _ -), set by the owner.");
   if (!policy.members.includes(member)) throw new Error(`GATE_MEMBER "${member}" isn't on the policy's members list, so this gate won't start.`);
@@ -389,10 +393,16 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       if (got.copied) await rm(got.copied, { force: true }).catch(() => {});
       fileSha = createHash("sha256").update(got.bytes).digest("hex");
     } else if (args.file) return refuse("file", "this step takes no file.");
-    const cleanup = async () => {
-      if (runDir) await rm(runDir, { recursive: true, force: true }).catch(() => {});
-    };
-    const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step }, shaOnRefusal: false });
+    else {
+      // The program's folder is made before the approval is spent, so a folder that can't be made spends nothing.
+      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+      await mkdir(runDir, { recursive: true });
+    }
+    const cleanup = () => rm(runDir, { recursive: true, force: true }).catch(() => {});
+    const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step }, shaOnRefusal: false }).catch(async (e) => {
+      await cleanup();
+      throw e;
+    });
     if (!d.allowed) {
       await cleanup();
       // No fingerprint back on a refusal, in the answer or in the decision log a session can read: the owner
@@ -420,10 +430,6 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const mark = randomBytes(16).toString("hex");
     env[RUN_MARK] = mark;
     const hide = (text) => hideKey(text, key);
-    if (!runDir) {
-      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
-      await mkdir(runDir, { recursive: true });
-    }
     const started = Date.now();
     // The step and everything it starts end together: a job object on Windows, a process group elsewhere.
     const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, mark });
@@ -524,11 +530,19 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     }
     await logFirst();
     // Every requirement is met: record each receipt as used here. If another submit got one first, undo ours.
+    // An error half way (a full disk) undoes ours too, so a done that isn't accepted uses up no receipt.
     const recorded = [];
+    const undo = async () => {
+      for (const id of recorded) await state.remove(`accepted-${id}`);
+    };
     for (const m of matched) {
-      if (await state.createOnce(`accepted-${m.id}`, { member, kind: args.kind, subject, at: new Date(t).toISOString() })) recorded.push(m.id);
+      const mine = await state.createOnce(`accepted-${m.id}`, { member, kind: args.kind, subject, at: new Date(t).toISOString() }).catch(async (e) => {
+        await undo().catch(() => {});
+        throw e;
+      });
+      if (mine) recorded.push(m.id);
       else {
-        for (const id of recorded) await state.remove(`accepted-${id}`);
+        await undo();
         return { accepted: false, kind: args.kind, subject, member, summary: `Not accepted: receipt ${m.receipt} was accepted by another submission a moment ago.` };
       }
     }
@@ -606,7 +620,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
 
   async function decisionLog(args = {}) {
     check(args, logSchema);
-    const { text, unchained, chainedIn = {}, unreadable = 0, starts = 0, startTimes = [], startsUnreadable = 0, liveProblem = null } = await state.readLog();
+    const { text, unchained, chainedIn = {}, unreadable = 0, starts = 0, startTimes = [], startsUnreadable = 0, uses = [], usesUnreadable = 0, liveProblem = null } = await state.readLog();
     const { lines, broken } = checkChain(text);
     // 0.8.1 (the team's attacks on 0.8.0 and 0.8.1): the anchor to record outside the gate, and the alarms. Kept logs
     // are named here by their sha256, never by their file names, so words in a name can't reach the summary.
@@ -633,6 +647,37 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       if (first && typeof first === "object" && !Array.isArray(first) && (typeof first.at !== "string" || !startTimes.includes(first.at)))
         alarms.push(`The live log's first line matches no start record: the log was started again from a first line the gate didn't write.`);
     }
+    // Each use of an approval leaves two things here: its own record, and its decision's line. They are compared, both ways.
+    const useLines = new Map(); // a use ("<nonce>-<number>") -> the lines that say it was spent
+    lines.forEach((l, i) => {
+      let e = null;
+      try { e = JSON.parse(l); } catch {}
+      if (e?.allowed !== true || !Number.isInteger(e.use)) return;
+      const use = `${e.approval_nonce}-${e.use}`;
+      useLines.set(use, [...(useLines.get(use) ?? []), i + 1]);
+    });
+    // A use with no line: it couldn't be written (that answer said so, in log_problem), or it was removed; the chain
+    // can't show a line cut off the end, and this can. Not compared: a use within two minutes of now, whose line may
+    // still be waiting for the log, and, where a log from before the chain was kept aside, a use from before the chain
+    // began (its line is in that log, if anywhere). The action is named only if the policy lists it, so words planted in
+    // a record can't reach the summary.
+    const begun = unchained.length || unreadable ? Math.min(...startTimes.map((s) => Date.parse(s)).filter(Number.isFinite)) : -Infinity;
+    const unlogged = liveProblem
+      ? []
+      : uses
+          .filter((u) => u.at && !useLines.has(`${u.nonce}-${u.use}`) && Date.parse(u.at) >= begun && Math.abs(now() - Date.parse(u.at)) > LINE_GRACE_MS)
+          .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    if (unlogged.length)
+      alarms.push(`${unlogged.length} use${unlogged.length === 1 ? "" : "s"} of an approval ha${unlogged.length === 1 ? "s" : "ve"} no line in the log (the first: ${Object.hasOwn(policy.actions, unlogged[0].action) ? `"${unlogged[0].action}"` : "an action this policy doesn't list"}, ${unlogged[0].at}): the line couldn't be written, or it was removed. unlogged_uses names ${unlogged.length > 20 ? "the first 20" : "them"}.`);
+    // A line with no record, or two lines for one use: the gate never removes a record and never writes a second line.
+    // Without its record an approval opens again, until it expires.
+    const recorded = new Set(uses.map((u) => `${u.nonce}-${u.use}`));
+    const show = (ns) => `line${ns.length === 1 ? "" : "s"} ${ns.slice(0, 5).join(", ")}${ns.length > 5 ? " and more" : ""}`;
+    const unrecorded = [...useLines].filter(([use]) => !recorded.has(use)).flatMap(([, ns]) => ns);
+    if (unrecorded.length) alarms.push(`The gate has no record of the approval's use in ${show(unrecorded)}: the record was removed, so that approval could open again until it expires, or the line was written without the gate.`);
+    const twice = [...useLines.values()].filter((ns) => ns.length > 1).flat();
+    if (twice.length) alarms.push(`One use of an approval is in the log more than once (${show(twice)}): its record was removed and the approval opened again, or a line was written without the gate.`);
+    if (usesUnreadable) alarms.push(`${usesUnreadable} record(s) of an approval's use can't be read (not a regular file, or not the gate's own record).`);
     const from = args.from_line ?? 1;
     const page = lines.slice(from - 1, from - 1 + (args.max_lines ?? 500));
     const next = from - 1 + page.length < lines.length ? from + page.length : null;
@@ -647,6 +692,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       next_from_line: next,
       unchained_logs: unchained,
       alarms,
+      unlogged_uses: unlogged.slice(0, 20).map((u) => ({ approval_nonce: u.nonce.slice(0, 8), use: u.use, member: u.member.slice(0, 40), action: u.action.slice(0, 40), target: u.target.slice(0, 500), at: u.at })),
       anchor,
       chain_starts: starts,
       summary: `${alarms.length ? `ALARM (${alarms.length}): ${alarms[0]} ` : ""}${member}'s gate log: ${lines.length} lines, chain ${broken.length ? `BROKEN at line ${broken[0]}` : "whole"}; lines ${page.length ? `${from} to ${from + page.length - 1}` : "none"} returned${next ? `, more from line ${next}` : ""}. The sha256 is of the whole file at this read: compare it after copying every page (pages joined with newlines${text === "" || text.endsWith("\n") ? ", plus a final newline" : ", with no final newline: the file lacks one"}). A chain can't show lines cut off the end: record the anchor (${anchor.lines} lines, last line sha256 ${anchor.last_line_sha256 ?? "none"}, chain starts ${starts}) where the gate can't change it.${unchained.length ? ` ${unchained.length} log(s) kept aside.` : ""}`,

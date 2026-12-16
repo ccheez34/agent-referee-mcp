@@ -23,8 +23,20 @@
   answer says what was done, with `log_problem` and a sentence telling you to tell the owner. Before, it came back as
   "busy; try again", so a second try reserved the money twice, or found its receipt already used. `run_step` also names
   a decision line that is missing when its own line was written, and adds no second long wait. A failed canary is
-  recorded whatever the state of the log. Where nothing has changed, a refusal may still come back as the busy error:
-  nothing is allowed either way.
+  recorded whatever the state of the log. `run_step` makes its program's folder before the approval is spent, and an
+  error while `submit_done` records its receipts puts back the ones already recorded. Where nothing has changed, a
+  refusal may still come back as the busy error: nothing is allowed either way.
+- **`decision_log` compares the log with the approvals spent.** Each use of an approval leaves its own record in the
+  gate's state folder and its line in the log, so one without the other is now an alarm:
+  - a use with no line, listed in `unlogged_uses`: the line couldn't be written (the session was told, in `log_problem`,
+    and may not have passed it on), or it was removed. This shows an allowed step's line cut off the end of the log,
+    which the chain alone can't. A use within two minutes of now isn't counted yet, nor one from before the chain where
+    that time's log was kept aside;
+  - a line with no record, or two lines for one use: the record was removed, which opens that approval again until it
+    expires, or the line was written without the gate.
+
+  Someone who can change the gate's folder can still remove both the record and the line: only the recorded anchor
+  shows that.
 - **A planted lock file can't wedge a lock or make callers spin:** generation numbers of 12 to 15 digits are read, so
   one past 999999999999 still counts; the last possible number ends the lock with a plain error
   (`EGATELOCKSPENT`) instead of a wait; after a lost create a caller pauses before it looks again; and a link or a
