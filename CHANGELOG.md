@@ -57,6 +57,8 @@
   calls, so a route that exists only in a stand-in fails. CI installs the service's packages, and fails if its app
   doesn't load.
 - **`saved_receipts`** returns a saved advice receipt, or a team judgement, by its id.
+- **`sealed_review`** shows which of a vote's texts the service shortened at their limit (`cut_by_service`), once the
+  service's receipts name them.
 - **Install it on every gate entry at once** (a full restart of the app does that): a 0.8.4 gate keeps its lock in
   `mutex-<name>`, which this version neither uses nor waits on, so the two versions wouldn't keep each other out. A
   leftover `mutex-<name>` file can be removed by the owner, or left.

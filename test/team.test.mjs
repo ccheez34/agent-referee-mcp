@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { AgentReferee } from "agent-referee-client";
 import { startFakeService, fakePayingFetch, serverAvailable, SERVER_DIR } from "./fake-service.mjs";
 import { spawnServer, inProcess, tempDir } from "./helpers.mjs";
 import { createServer, loadConfig } from "../src/server.mjs";
@@ -227,4 +228,22 @@ test("team mode, multi-part: review-3x2 goes to /team/review-3x2 with the pieces
   // Free is still refused for multi-part, before anything is sent.
   await assert.rejects(review({ tier: "review-3x2", task: valid.given.task, pieces: valid.given.pieces, free: true }, { progress: () => {} }), /paid only/);
   assert.equal(calls.length, 1);
+});
+
+test("sealed_review shows which of a vote's texts the service shortened (cut_by_service)", { skip }, async () => {
+  const makeClient = (o) => {
+    const ref = new AgentReferee(o);
+    const send = ref._call.bind(ref);
+    ref._call = async (...a) => {
+      const r = await send(...a);
+      if (Array.isArray(r?.votes)) r.votes = r.votes.map((v, i) => ({ ...v, ...(i === 0 ? { cut_by_service: ["issues[1]", "reasoning"] } : i === 1 ? { cut_by_service: [] } : {}) }));
+      return r;
+    };
+    return ref;
+  };
+  const c = inProcess(createServer, { config: loadConfig(await envFor({ AGENT_REFEREE_TEAM_MEMBER: "S1", AGENT_REFEREE_TEAM_TOKEN: TOKEN })), deps: { makeClient } });
+  await c.init();
+  const r = await c.call("sealed_review", { tier: "review-3", task, output: "22.2" });
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(r.data.votes.map((v) => v.cut_by_service ?? null), [["issues[1]", "reasoning"], null, null]);
 });

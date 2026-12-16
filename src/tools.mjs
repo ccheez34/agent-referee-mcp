@@ -229,6 +229,8 @@ function summarizeVotes(votes = []) {
     if (v.scores) out.scores = v.scores;
     if (v.total !== undefined) out.total = v.total;
     if (v.issues_dropped) out.issues_dropped = v.issues_dropped;
+    // Which of this vote's texts the service itself shortened at their limit, as its receipt will name them.
+    if (Array.isArray(v.cut_by_service) && v.cut_by_service.length) out.cut_by_service = v.cut_by_service;
     return out;
   });
 }
