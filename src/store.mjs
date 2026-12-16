@@ -1,6 +1,6 @@
 // Local state kept on the user's machine: today's paid spend (for the daily cap) and saved receipts.
 // Amounts are whole micro-USDC (1,000,000 = $1) so nothing is lost to floating point.
-import { mkdir, readFile, writeFile, readdir, rename, open, stat, unlink } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir, rename, link, open, stat, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
@@ -260,32 +260,31 @@ export class ReceiptStore {
     return items.slice(0, limit);
   }
 
-  /** Makes the record only if there is none with that name yet: true when this call made it, false when it was there. Two callers, in one server or in two on the same folder, can't both make it. */
+  /**
+   * Makes the record only if there is none with that name yet: true when this call made it, false when it was there. It
+   * is written whole under another name and then linked into place, so two callers, in one server or in two on the same
+   * folder, can't both make it, and a write cut short leaves nothing under its name.
+   */
   async create(kind, id, record) {
     if (!this.enabled || !SAFE_ID.test(String(id))) throw new Error("This record can't be made: saving is off, or its name isn't a plain one.");
     await mkdir(this.dir, { recursive: true });
     const path = join(this.dir, `${kind}-${id}.json`);
-    let file;
+    const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      file = await open(path, "wx");
+      await writeFile(tmp, `${JSON.stringify({ kind, id, saved_at: new Date().toISOString(), ...record }, null, 2)}\n`, "utf8");
+      await link(tmp, path);
+      return true;
     } catch (e) {
       if (e?.code === "EEXIST") return false;
       throw e;
-    }
-    try {
-      await file.writeFile(JSON.stringify({ kind, id, saved_at: new Date().toISOString(), ...record }, null, 2) + "\n", "utf8");
-      await file.close();
-      return true;
-    } catch (e) {
-      // A full disk, say: the name is taken back, since an empty record would block it for good.
-      await file.close().catch(() => {});
-      await unlink(path).catch(() => {});
-      throw e;
+    } finally {
+      await unlink(tmp).catch(() => {});
     }
   }
 
   /** One record by its kind and id; null only when there is none. One that can't be read throws, so nobody takes it for missing. */
   async read(kind, id) {
+    if (!SAFE_ID.test(String(id))) throw new Error("Not a record's name.");
     let text;
     try {
       text = await readFile(join(this.dir, `${kind}-${id}.json`), "utf8");

@@ -1114,6 +1114,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       rules: { type: "string", maxLength: 4000, description: "Team judgement (judge_match): the exact rules you agreed to." },
       positions: { type: "array", minItems: 1, maxItems: 2, items: positionItem(), description: "Team judgement (judge_match): both positions as their writers posted them, to confirm the judges read exactly these words. Your own alone leaves the other one unchecked." },
       tier: { type: "string", enum: ["judge", "judge-2", "judge-3"], description: "Team judgement (judge_match): the tier you agreed to." },
+      dispute_message: { type: "string", minLength: 3, maxLength: 160, description: "Team judgement (judge_match), for a dispute: the name of the message it's named by, to confirm the receipt is for that dispute (the title holds only its fingerprint)." },
       judges: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 80 }, description: "Team judgement (judge_match): the judges you agreed to, as model ids, in any order." },
     },
     additionalProperties: false,
@@ -1188,7 +1189,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
 
     if (p.type === "team-judgement") {
-      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions, tier: args.tier, panel: args.judges }, { signed });
+      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions, tier: args.tier, panel: args.judges, dispute: args.dispute_message }, { signed });
       const held = (args.positions ?? []).map((x) => x.seat);
       const missing = (Array.isArray(p.seats) ? p.seats : []).filter((s) => !held.includes(s));
       const notChecked = [];
@@ -1196,6 +1197,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (missing.length) notChecked.push(`positions of ${missing.map((s) => String(s).slice(0, 40)).join(" and ")} (pass both as they were posted, to confirm the judges read exactly those words)`);
       if (args.tier === undefined) notChecked.push("tier (pass the tier you agreed to)");
       if (args.judges === undefined) notChecked.push("judges (pass the judges you agreed to)");
+      const kind = kindOfTitle(p.title);
+      if (!kind) notChecked.push("what kind of match it was (its title names neither a dispute nor the owner's yes)");
+      else if (kind.kind === "dispute" && args.dispute_message === undefined) notChecked.push("which dispute (pass dispute_message, the name of the message it's named by)");
       const unchecked = notChecked.map((x) => x.replace(/ \(.*$/, ""));
       const out = p.outcome ?? {};
       return {
@@ -1207,7 +1211,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         tier: p.tier,
         judgement_id: p.judgement_id,
         title: p.title,
-        match_kind: kindOfTitle(p.title),
+        match_kind: kind,
         seats: p.seats,
         winner: out.winner ?? null,
         outcome: out,
@@ -1341,7 +1345,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       name: "verify_receipt",
       title: "Check an Agent Referee receipt",
       description:
-        "Free and offline: checks an Agent Referee receipt (a sealed review, a match or a team judgement) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work; for a team judgement, the rules, both posted positions, the tier and the judges you agreed to. Flags demo receipts.",
+        "Free and offline: checks an Agent Referee receipt (a sealed review, a match or a team judgement) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work; for a team judgement, the rules, both posted positions, the tier, the judges you agreed to and a dispute's message. Flags demo receipts.",
       inputSchema: verifySchema,
       annotations: { title: "Check a receipt", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: verifyReceiptTool,

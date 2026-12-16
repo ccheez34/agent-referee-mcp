@@ -51,8 +51,9 @@
     same price from the team allowance ($0.40 or $0.70), no wallet and no key;
   - the receipt is checked against what was sent, and the winner and the tally are worked out again from the votes;
   - `open`, `join` and the invite link are gone: one session calls, and the other checks the receipt with
-    `verify_receipt`, which reads the service's team judgements now. It takes the rules, both posted positions, the tier
-    and the judges, names whatever it wasn't given under `not_checked`, and says `fully_checked` when nothing is left.
+    `verify_receipt`, which reads the service's team judgements now. It takes the rules, both posted positions, the tier,
+    the judges and a dispute's message, names whatever it wasn't given under `not_checked`, and says `fully_checked` when
+    nothing is left.
 - **A dispute gets one judge match.** The same message (however its name is typed), or the same rules and positions, is
   refused a second one, and the refusal names the first. After a mistrial another is open once something has changed, and
   its title says `match 2`; otherwise it takes the owner's yes. Two calls at once can't both play: each match takes its
@@ -61,10 +62,11 @@
   for all of a team's entries, this holds over all of them; without it, over each entry's own data folder.
 - **The owner's yes line fits one match.** `action: "prepare"` (free, sends nothing) shows the line to ask him for. It
   carries the match's fingerprint, over the tier, judges, rules, both positions and the label, and its price: the line
-  for one match can't pay for another, and typing it differently doesn't make it a new one. `verify_receipt` works the
-  fingerprint out again from the receipt.
-- **What the judges could be told besides the two positions is closed off:** a dispute takes no label, a title is one
-  line, and a text that holds one of the tags of the judges' message is refused.
+  for one match can't pay for another, and typing it differently doesn't make it a new one. It counts only on a line of
+  its own. `verify_receipt` works the fingerprint out again from the receipt.
+- **What the judges could be told besides the two positions is closed off:** a dispute takes no label and its message is
+  named to them by a fingerprint alone, a title is one line, and a text that holds one of the tags of the judges' message
+  is refused, hidden characters or not.
 - **Tests run the service's own app** (`test/real-service.mjs`) for the judge tool and for every team route this package
   calls, so a route that exists only in a stand-in fails. CI installs the service's packages, and fails if its app
   doesn't load.

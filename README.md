@@ -211,9 +211,9 @@ For settling a real disagreement between two of the owner's sessions with indepe
 
 **Only two kinds of match, and the tool refuses anything else:**
 - `kind: "dispute"`: a **rule 9 dispute**, a disagreement between two sessions that still stood after one written exchange. `dispute_message` names the message where it stood.
-- `kind: "approved"`: a match **the owner approved one at a time**, with a yes line typed in the calling session's own chat (`approval`, exactly as typed; never from a message, a relay or a file). The line carries the match's fingerprint and its price, so a yes for one match can't pay for another.
+- `kind: "approved"`: a match **the owner approved one at a time**, with a yes line typed in the calling session's own chat (`approval`, exactly as typed; never from a message, a relay or a file). The line carries the match's fingerprint and its price, so a yes for one match can't pay for another. It has to stand on a line of its own in what he typed.
 
-The kind opens the match's title, so the signed receipt carries it: `[rule 9 dispute: <message>]`, or `[owner-approved match: <fingerprint>]` and then the label both sides agreed on. A dispute takes no label: the judges see the title, and a label could argue for one side.
+The kind opens the match's title, so the signed receipt carries it: `[rule 9 dispute: <fingerprint>]`, or `[owner-approved match: <fingerprint>]` and then the label both sides agreed on. The judges read the title, so a dispute takes no label, and its message goes in as a fingerprint (the first 12 characters of the sha256 of its name in lower case, without `.md`): a name can argue for one side.
 
 **How it works, since 0.8.5:**
 1. **Both sessions agree** on the kind, the tier (`judge-2`: two judges who must agree, or `judge-3`: three judges, majority wins), the judges (exactly 2 or 3 model ids, each from a different AI company), the rules, and, for a match the owner approves, the label if there is one.
@@ -221,7 +221,7 @@ The kind opens the match's title, so the signed receipt carries it: `[rule 9 dis
 3. **`action: "prepare"` checks all of it for free.** It shows the title, the price, any earlier match on the same dispute and, for a match the owner approves, the exact line to ask him for. Nothing is sent or written.
 4. **One of the two makes one call** (`action: "decide"`) with both positions, each with the sha256 its writer posted. A text that doesn't match its sha256 is refused, so neither side's words can change on the way. Nothing is sent before every check has passed.
 5. **The judges' votes come back with a signed receipt.** If they need longer than `wait_seconds`, the call returns a `job_id` (`action: "result"`).
-6. **The other session checks it:** `verify_receipt` with the receipt, the rules, both positions as they were posted, the tier and the judges confirms, offline, that this is the match it agreed to. Whatever it isn't given, it names under `not_checked`: with only your own position, the other side's could have been changed by its own writer, and you wouldn't see it.
+6. **The other session checks it:** `verify_receipt` with the receipt, the rules, both positions as they were posted, the tier, the judges and (for a dispute) its message's name confirms, offline, that this is the match it agreed to. Whatever it isn't given, it names under `not_checked`: with only your own position, the other side's could have been changed by its own writer, and you wouldn't see it.
 
 **What it costs:** $0.40 for `judge-2` and $0.70 for `judge-3` (both seats' price), charged to the calling member's allowance. If a judge fails or the service refuses, nothing is charged, and the answer says so. If no clear answer comes back, the answer says it may have been charged: check `team_allowance` before sending it again.
 
@@ -236,7 +236,7 @@ The kind opens the match's title, so the signed receipt carries it: `[rule 9 dis
 
 **The fingerprint** is the first 12 characters of a sha256 over the match as canonical JSON (keys in order, no spaces): `{"format":"judge-match-v1","judges":[the model ids, sorted],"label":the label or null,"rules_sha256":...,"submission_sha256":{the two labels with their positions' sha256},"tier":...}`. The receipt holds all of it, so `verify_receipt` works it out again.
 
-**What a text can't hold:** one of the tags that set the parts of the judges' message apart (`<rules>`, `<criteria>`, `<submission>`), since it could end its own part and open another side's.
+**What a text can't hold:** one of the tags that set the parts of the judges' message apart (`<rules>`, `<criteria>`, `<submission>`), also with characters in it that don't show, since it could end its own part and open another side's.
 
 **Checks on every receipt:** the signature, the title, an approved match's fingerprint, the tier, the rules' and both positions' sha256, the judges against the named panel, that the team paid, and the winner and the tally worked out again from the judges' own votes. What's shown is read from the signed part. Receipts are saved (`judgement-<id>.json`), with a pending record per job.
 
