@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,10 +39,10 @@ const current = (over = {}) => approval({ issued_at: iso(Date.now() - 60_000), e
 const LATER = 3 * 60_000;
 const STEP = { step: "s", target: "npm:p@1.0.0" };
 /** A gate whose policy lists one step, "s", which runs this script, and an approval for STEP's target. */
-async function stepGate(script, over = {}) {
+async function stepGate(script, { keyText = "npm_TESTKEY_" + "x".repeat(24), ...over } = {}) {
   const root = await mkdtemp(join(tmpdir(), "log-problem-"));
   const key = join(root, "key");
-  await writeFile(key, "npm_TESTKEY_" + "x".repeat(24));
+  await writeFile(key, keyText);
   const prog = join(root, "prog.mjs");
   await writeFile(prog, script);
   const text = JSON.stringify(policyObject({ steps: { s: { action: "publish", target_prefix: "npm:", program: process.execPath, args: [prog], key_file: key, key_env: "NODE_AUTH_TOKEN", timeout_seconds: 30 } } }), null, 2);
@@ -134,6 +134,21 @@ test("run_step: after a first long wait for the log's lock, the run's own line w
   assert.equal(r.ran, true, JSON.stringify(r));
   assert.equal(r.log_problem, "EGATEBUSY");
   assert.deepEqual(waits, [300, 100], "one long wait, not two");
+});
+
+test("run_step: with the key's file empty, a decision whose line is missing is still named", async () => {
+  const g = await stepGate("", { keyText: "" });
+  const log = g.state.log;
+  let first = true;
+  g.state.log = function (entry, opts) {
+    if (!first) return log.call(this, entry, opts);
+    first = false; // the decision's line can't be written; the next one is
+    return Promise.reject(Object.assign(new Error("planted"), { code: "EGATEBUSY" }));
+  };
+  const r = await g.call("run_step", STEP);
+  assert.deepEqual([r.allowed, r.ran, r.log_problem], [true, false, "EGATEBUSY"]);
+  assert.match(r.summary, MISSING);
+  assert.equal((await g.call("decision_log", {})).lines_total, 1);
 });
 
 test("run_step: a run folder that can't be made spends nothing", async () => {
@@ -281,6 +296,19 @@ test("decision_log: a use's record removed is an alarm, and so is its approval u
   ]);
 });
 
+test("decision_log: a line written without the gate, for a use never spent, is an alarm though the chain is whole", async () => {
+  const g = await clockGate({ records: [current()] });
+  await g.call("check_action", DEPLOY);
+  const path = join(g.dir, "state", "decisions.jsonl");
+  const line = (await readFile(path, "utf8")).trimEnd();
+  await appendFile(path, JSON.stringify({ ...JSON.parse(line), target: "another", use: 2, prev: sha256OfText(line) }) + "\n");
+  const r = await g.call("decision_log", {});
+  assert.deepEqual(r.chain, { whole: true });
+  assert.deepEqual(r.alarms, [
+    "The gate has no record of the approval's use in line 2: the record was removed, so that approval could open again until it expires, or the line was written without the gate.",
+  ]);
+});
+
 test("decision_log: words in a use's record reach no alarm and no summary, and a use dated ahead is compared too", async () => {
   const g = await clockGate();
   const plant = (at, action) => writeFile(join(g.dir, "state", `use-${hex(16)}-1`), JSON.stringify({ member: "3.0", at, action, target: "t", target_sha256: null }));
@@ -305,6 +333,15 @@ test("decision_log: a use record that can't be read is an alarm, never an error 
   }
   const r = await Promise.race([g.call("decision_log", {}), new Promise((_, no) => setTimeout(() => no(new Error("hung")), 3000))]);
   assert.deepEqual(r.alarms, [`${n} record(s) of an approval's use can't be read (not a regular file, or not the gate's own record).`]);
+});
+
+test("decision_log: a use's record that can't be read still counts as its record, as it does for a spend", async () => {
+  const g = await clockGate({ records: [current()] });
+  await g.call("check_action", DEPLOY);
+  const [record] = await g.state.list("use-");
+  await writeFile(join(g.dir, "state", record), "");
+  assert.equal((await g.call("check_action", DEPLOY)).allowed, false, "the approval stays spent");
+  assert.deepEqual((await g.call("decision_log", {})).alarms, ["1 record(s) of an approval's use can't be read (not a regular file, or not the gate's own record)."]);
 });
 
 test("decision_log: with the live log unreadable, its uses aren't called missing", async () => {
