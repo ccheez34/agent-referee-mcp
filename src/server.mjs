@@ -1,6 +1,6 @@
 // Wires config, local storage and the tools into an MCP server.
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { AgentReferee } from "agent-referee-client";
 import { createMcpServer, runStdio } from "./protocol.mjs";
 import { createTools, defaultPayingFetch } from "./tools.mjs";
@@ -47,7 +47,10 @@ export function loadConfig(env = process.env) {
     const exclude = ex === "none" ? [] : ex.split(",").map((s) => s.trim()).filter(Boolean);
     if (!exclude.length && ex !== "none") throw new Error('AGENT_REFEREE_JUDGE_EXCLUDE must list AI companies (e.g. "anthropic") or be "none".');
     if (exclude.some((c) => !/^[a-z0-9-]{1,40}$/.test(c))) throw new Error('AGENT_REFEREE_JUDGE_EXCLUDE must be company names like "anthropic,deepseek", or "none".');
-    judge = { exclude };
+    // One folder for every entry of a team: a dispute gets one match, and a yes line pays for one, over all of them.
+    const sharedDir = env.AGENT_REFEREE_JUDGE_SHARED_DIR?.trim() || undefined;
+    if (sharedDir && !(isAbsolute(sharedDir) && (process.platform !== "win32" || /^(?:[A-Za-z]:[\\/]|\\\\)/.test(sharedDir)))) throw new Error("AGENT_REFEREE_JUDGE_SHARED_DIR must be a full path, so that every entry means the same folder.");
+    judge = { exclude, ...(sharedDir ? { sharedDir } : {}) };
   }
   return {
     url,
@@ -63,10 +66,10 @@ export function loadConfig(env = process.env) {
 }
 
 /** Everything the server needs, with the outside world injectable for tests. */
-export function buildTools(config, { makeClient = (o) => new AgentReferee(o), makePayingFetch = defaultPayingFetch, now, baseFetch, getLongFetch, judgePollMs, judgeMinuteMs } = {}) {
+export function buildTools(config, { makeClient = (o) => new AgentReferee(o), makePayingFetch = defaultPayingFetch, now, baseFetch, getLongFetch } = {}) {
   const budget = new Budget({ dir: config.dataDir, dailyLimitMicro: config.dailyLimitMicro, now });
   const receipts = new ReceiptStore({ dir: config.dataDir, enabled: config.saveReceipts });
-  return createTools({ config, makeClient, makePayingFetch, budget, receipts, baseFetch, getLongFetch, judgePollMs, judgeMinuteMs });
+  return createTools({ config, makeClient, makePayingFetch, budget, receipts, baseFetch, getLongFetch });
 }
 
 export const SERVER_INFO = { name: "agent-referee", title: "Agent Referee", version: VERSION };
@@ -87,7 +90,7 @@ export async function main(env = process.env) {
     process.exit(1);
   }
   process.stderr.write(
-    `[agent-referee-mcp] ${VERSION} ready. Paid reviews: ${config.privateKey ? `on, daily cap $${(config.dailyLimitMicro / 1e6).toFixed(2)}` : `off (no AGENT_REFEREE_PRIVATE_KEY)${config.team ? "" : "; free reviews only"}`}. ${config.team ? `Team allowance: on, as member ${config.team.member} (${config.team.token ? "token from AGENT_REFEREE_TEAM_TOKEN" : "no token set here: the network must add x-team-token"}); sealed_review uses it instead of the wallet. ` : ""}${config.judge ? `Judge matches: on, paid from the team allowance (rule 9 disputes and owner-approved matches only). ` : ""}Receipts: ${config.saveReceipts ? join(config.dataDir, "receipts") : "not saved"}.\n`,
+    `[agent-referee-mcp] ${VERSION} ready. Paid reviews: ${config.privateKey ? `on, daily cap $${(config.dailyLimitMicro / 1e6).toFixed(2)}` : `off (no AGENT_REFEREE_PRIVATE_KEY)${config.team ? "" : "; free reviews only"}`}. ${config.team ? `Team allowance: on, as member ${config.team.member} (${config.team.token ? "token from AGENT_REFEREE_TEAM_TOKEN" : "no token set here: the network must add x-team-token"}); sealed_review uses it instead of the wallet. ` : ""}${config.judge ? `Judge matches: on, paid from the team allowance (rule 9 disputes and owner-approved matches only); one match to a dispute over ${config.judge.sharedDir ? "every entry on the shared folder" : "this entry alone (no AGENT_REFEREE_JUDGE_SHARED_DIR)"}. ` : ""}Receipts: ${config.saveReceipts ? join(config.dataDir, "receipts") : "not saved"}.\n`,
   );
   await runStdio({ info: SERVER_INFO, instructions: INSTRUCTIONS, tools: buildTools(config) });
 }

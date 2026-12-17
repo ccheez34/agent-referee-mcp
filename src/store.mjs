@@ -1,6 +1,6 @@
 // Local state kept on the user's machine: today's paid spend (for the daily cap) and saved receipts.
 // Amounts are whole micro-USDC (1,000,000 = $1) so nothing is lost to floating point.
-import { mkdir, readFile, writeFile, readdir, rename, open, stat, unlink } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir, rename, link, open, stat, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
@@ -226,8 +226,8 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Saved receipts: the service keeps no copy of a review, so the receipt on disk may be the only record. */
 export class ReceiptStore {
-  constructor({ dir, enabled = true }) {
-    this.dir = join(dir, "receipts");
+  constructor({ dir, enabled = true, folder = "receipts" }) {
+    this.dir = join(dir, folder);
     this.enabled = enabled;
   }
 
@@ -245,7 +245,7 @@ export class ReceiptStore {
   async list(limit = 20) {
     let names;
     try {
-      names = (await readdir(this.dir)).filter((n) => n.endsWith(".json"));
+      names = (await readdir(this.dir)).filter((n) => n.endsWith(".json") && !n.startsWith("turn-")); // a turn repeats what its judgement's own record says
     } catch {
       return [];
     }
@@ -260,21 +260,47 @@ export class ReceiptStore {
     return items.slice(0, limit);
   }
 
-  /** Whether a record of this kind and id is saved. False when saving is off (callers that need the record fail closed). */
-  async has(kind, id) {
-    if (!this.enabled || !SAFE_ID.test(String(id))) return false;
+  /**
+   * Makes the record only if there is none with that name yet: true when this call made it, false when it was there. It
+   * is written whole under another name and then linked into place, so two callers, in one server or in two on the same
+   * folder, can't both make it, and a write cut short leaves nothing under its name.
+   */
+  async create(kind, id, record) {
+    if (!this.enabled || !SAFE_ID.test(String(id))) throw new Error("This record can't be made: saving is off, or its name isn't a plain one.");
+    await mkdir(this.dir, { recursive: true });
+    const path = join(this.dir, `${kind}-${id}.json`);
+    const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      await readFile(join(this.dir, `${kind}-${id}.json`));
+      await writeFile(tmp, `${JSON.stringify({ kind, id, saved_at: new Date().toISOString(), ...record }, null, 2)}\n`, "utf8");
+      await link(tmp, path);
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      if (e?.code === "EEXIST") return false;
+      throw e;
+    } finally {
+      await unlink(tmp).catch(() => {});
     }
+  }
+
+  /** One record by its kind and id; null only when there is none. One that can't be read throws, so nobody takes it for missing. */
+  async read(kind, id) {
+    if (!SAFE_ID.test(String(id))) throw new Error("Not a record's name.");
+    let text;
+    try {
+      text = await readFile(join(this.dir, `${kind}-${id}.json`), "utf8");
+    } catch (e) {
+      if (e?.code === "ENOENT") return null;
+      throw e;
+    }
+    const record = JSON.parse(text);
+    if (!record || typeof record !== "object") throw new Error("it holds no record");
+    return record;
   }
 
   /** The full saved record for an id (any kind), or null. */
   async get(id) {
     if (!SAFE_ID.test(String(id))) return null;
-    for (const kind of ["review", "match", "pending", "proof", "approval"]) {
+    for (const kind of ["review", "advice", "judgement", "match", "pending", "proof", "approval"]) {
       try {
         return JSON.parse(await readFile(join(this.dir, `${kind}-${id}.json`), "utf8"));
       } catch {}

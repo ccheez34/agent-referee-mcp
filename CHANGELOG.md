@@ -13,7 +13,9 @@
   ten stale times; the file stays, so its number is never free for a second caller. After each release the files of all but
   the newest generation and the eight before it are removed; a number freed that way can come back only below newer
   generations, and whoever creates it steps back. A caller that can't list the folder right after it took a generation lets
-  go of it, and a holder's record that can't be read for a moment doesn't count as a dead holder. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
+  go of it, and a holder's record that can't be read for a moment doesn't count as a dead holder. A holder sets its
+  file's time again right before it starts, and steps back if its way in took long or another caller marked its
+  generation broken meanwhile: on a disk that stalled, the next caller could judge it stale at once. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
   remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's
   code with two callers inside at once.
 - **A change is never made in silence, and never answered as an error.** A call that changes the gate's state (an
@@ -42,6 +44,46 @@
   one past 999999999999 still counts; the last possible number ends the lock with a plain error
   (`EGATELOCKSPENT`) instead of a wait; after a lost create a caller pauses before it looks again; and a link or a
   folder where a holder's file goes counts as stale by its own time, never its target's.
+- **`judge_match` works now** (off by default, as before). Up to 0.8.4 it opened an invite match through
+  `POST /team/host/join/<tier>`, a route the service never had: switched on, it could only answer 404. This package's own
+  stand-in had that route, so its tests passed. The tool now makes one call (`action: "decide"`) to the service's team
+  judging route, `POST /team/judge-2` or `/team/judge-3`:
+  - both positions in one call, each with the sha256 its writer posted: a text that changed on the way is refused before
+    anything is sent;
+  - the same two kinds (a rule 9 dispute, or a match the owner approved with a yes line), the same named judges, the
+    same price from the team allowance ($0.40 or $0.70), no wallet and no key;
+  - the receipt is checked against what was sent, and the winner and the tally are worked out again from the votes;
+  - `open`, `join` and the invite link are gone: one session calls, and the other checks the receipt with
+    `verify_receipt`, which reads the service's team judgements now. It takes the rules, both posted positions, the tier,
+    the judges, a dispute's message and an approved match's label, names whatever it wasn't given under `not_checked`
+    (an earlier match of the dispute and criteria too), says `fully_checked` when nothing is left, and gives the time the
+    judges were asked (`judged_at`);
+  - the service's price list is read right before a match is sent, and another price than this version knows stops it.
+- **A dispute gets one judge match.** The same message, or the same rules and positions, is refused a second one, and
+  the refusal names the first and who won it. A message's name counts however it is typed, and one that holds a date,
+  a time and its sender counts by those three alone, since long names get cut in many ways; `prepare` shows the name a
+  dispute counts by (`counts_as`). After a mistrial another match is open once something has changed, and its title
+  says `match 2`; otherwise it takes the owner's yes. Two calls at once can't both play: each match takes its turn,
+  before anything is sent, in a record only one caller can make. A record that can't be read counts as played, and
+  only a call that certainly cost nothing gives the turn back. With the new `AGENT_REFEREE_JUDGE_SHARED_DIR`, one
+  folder for all of a team's entries, this holds over all of them; without it, over each entry's own data folder. The
+  owner makes that folder: while it isn't there no match is played, and the tool never makes it, since an empty one
+  would open every dispute again.
+- **The owner's yes line fits one match.** `action: "prepare"` (free, sends nothing) shows the line to ask him for,
+  and says first when the same texts had a match before, with who won. The line carries the match's fingerprint, over
+  the tier, judges, rules, both positions and the label, and its price: the line for one match can't pay for another,
+  and typing it differently doesn't make it a new one. Any other line of his message has to be a yes line that ends
+  with its own fingerprint and doesn't name this match again: other words beside it could take it back. `verify_receipt`
+  works the fingerprint out again from the receipt.
+- **What the judges could be told besides the two positions is closed off:** a dispute takes no label and its message is
+  named to them by a fingerprint alone, a title is one line, and a text that holds one of the tags of the judges' message
+  is refused, hidden characters or not.
+- **Tests run the service's own app** (`test/real-service.mjs`) for the judge tool and for every team route this package
+  calls, so a route that exists only in a stand-in fails. CI installs the service's packages, and fails if its app
+  doesn't load.
+- **`saved_receipts`** returns a saved advice receipt, or a team judgement, by its id.
+- **`sealed_review`** shows which of a vote's texts the service shortened at their limit (`cut_by_service`), once the
+  service's receipts name them.
 - **Install it on every gate entry at once** (a full restart of the app does that): a 0.8.4 gate keeps its lock in
   `mutex-<name>`, which this version neither uses nor waits on, so the two versions wouldn't keep each other out. A
   leftover `mutex-<name>` file can be removed by the owner, or left.

@@ -33,11 +33,11 @@ function processAlive(pid) {
 /** The decision log's chain rule is the timelines' (timeline.mjs): each line's prev is the sha256 of the line before. */
 export const GENESIS = "0".repeat(64);
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
-/** A prev that a chaining gate writes: 64 lowercase hex (0.8.3, O2: a prev of null or any other value isn't one). */
+/** A prev that a chaining gate writes: 64 lowercase hex (since 0.8.3: a prev of null or any other value isn't one). */
 export const isChainPrev = (p) => typeof p === "string" && /^[0-9a-f]{64}$/.test(p);
 
 /** Whether a log may be from before the chain, judged by its first and last lines alone: only if neither carries a
- *  chain prev. Only then is the whole log read (0.8.3, O1: a chained log with a damaged first line was read whole on
+ *  chain prev. Only then is the whole log read (since 0.8.3: a chained log with a damaged first line was read whole on
  *  every decision; its last line, written by the gate, shows it's chained). */
 export function mayBePreChain(firstLine, lastLine) {
   const chained = (l) => {
@@ -48,7 +48,7 @@ export function mayBePreChain(firstLine, lastLine) {
   return !chained(firstLine) && !chained(lastLine);
 }
 
-/** Opens a file (for reading, unless flags say otherwise) only if it's a regular file (0.8.3, N3: a named pipe or a device under a log's name would
+/** Opens a file (for reading, unless flags say otherwise) only if it's a regular file (since 0.8.3: a named pipe or a device under a log's name would
  *  hang the read). It opens without blocking and then checks the open handle itself, so nothing can be swapped in
  *  between the check and the read (the build 3 review). Throws with code ENOENT if it's missing and ENOTFILE if it's
  *  anything else, so callers report it. O_NONBLOCK and O_NOFOLLOW don't exist on Windows, where a pipe can't be made
@@ -205,6 +205,7 @@ export class GateState {
    * id reused, or a holder that let go and couldn't write its mark: letGo). After letting go, the files of the oldest
    * generations are removed, never the newest one's or the few before it (GENS_KEPT). A number can come back after that
    * clean-up, but only below newer generations, so whoever creates one checks for a newer generation and steps back.
+   * It steps back too when its own was marked broken, or its file's time got old, before it could start to work.
    */
   async withMutex(name, fn, { timeoutMs = 5000, staleMs = 30_000 } = {}) {
     const base = `lk-${name}-`;
@@ -220,15 +221,23 @@ export class GateState {
       if (top.free) {
         if (top.gen >= GEN_LAST) throw Object.assign(new Error(`The gate's ${name} lock has no generation number left (a file named ${base}${genName(top.gen)} sits in the gate's state folder): the owner can remove that lock's ${base} files while no gate runs.`), { code: "EGATELOCKSPENT", lock: name });
         const next = top.gen + 1;
-        if (await this.createOnce(base + genName(next), { token, pid: process.pid, at: Date.now() })) {
-          const newest = await this.lockTop(base).then((t) => t.gen, (e) => e);
-          if (newest === next) {
+        const file = base + genName(next);
+        if (await this.createOnce(file, { token, pid: process.pid, at: Date.now() })) {
+          // The file's time is when its record was written. On a slow disk, or after the computer slept, that can be long
+          // ago, and the next caller would judge the lock stale just as this one starts to work. So the time is set
+          // again, then comes the look, and if the two together took half the time that makes a live holder stale, this
+          // caller steps back and tries again.
+          const at = Date.now();
+          const fresh = await this.touch(file, new Date(at)).then(() => true, () => false);
+          const newest = await this.lockTop(base).catch((e) => e);
+          if (fresh && newest.gen === next && !newest.free && Date.now() - at < staleMs * 5) {
             mine = next;
             break;
           }
-          // A number reused after the clean-up, below a newer generation: never this caller's lock. Or the folder can't
-          // be listed: let go of it then too, or the next caller would wait ten stale times for this live process.
-          await this.letGo(base + genName(next), token);
+          // A number reused after the clean-up, below a newer generation, or one that was marked broken meanwhile: never
+          // this caller's lock. Or the folder can't be listed. It lets go of it each time, or the next caller would wait
+          // ten stale times for this live process.
+          await this.letGo(file, token);
           if (newest instanceof Error) throw newest;
         }
         await new Promise((r) => setTimeout(r, 25)); // another caller took it, or it stepped back: a pause, then look again
@@ -329,7 +338,7 @@ export class GateState {
    */
   async ends(name) {
     let fh;
-    // A named pipe in the log's place would block the open (0.8.3, N3): only a regular file is read (openRegular).
+    // A named pipe in the log's place would block the open: only a regular file is read (openRegular).
     try {
       fh = await openRegular(this.path(name));
     } catch (e) {
@@ -368,7 +377,7 @@ export class GateState {
    * - A log from before the chain (NO line in it has a prev) is kept aside whole under a new name made with
    *   link(), which never replaces a file, and a new chain starts. Nothing else is ever moved or rewritten.
    *   A chained log whose first line lost its prev is chained onto as it is (0.8.1); the whole log is read only when
-   *   neither its first nor its last line carries a chain prev (0.8.3, O1).
+   *   neither its first nor its last line carries a chain prev.
    * - A chained log whose last line is cut or garbled (a crash mid-write, an outside edit) is chained onto as it
    *   is: a newline is added first if the file lacks one, and the new line's prev is that last line's sha256, so
    *   the bad line stays in the log and checkChain names it.
@@ -388,7 +397,7 @@ export class GateState {
         // or non-object first line doesn't keep a pre-chain log in place (0.8.1, build 4's review). A chained log whose
         // first line lost its prev is chained onto as it is, and checkChain names it (the team's GL3: no silent reset).
         // A first or last line that carries a chain prev already shows a chained log, so the whole file is read only
-        // when neither does (0.8.3, O1: a chained log with a damaged first line was read whole on every decision; its
+        // when neither does (since 0.8.3: a chained log with a damaged first line was read whole on every decision; its
         // last line, written by the gate, shows it's chained). A log stripped of every prev is still read and kept aside.
         if (mayBePreChain(ends.first, ends.last)) {
           const whole = await readRegular(this.path("decisions.jsonl")); // the file ends() checked, read the same way (N3)
@@ -482,7 +491,7 @@ export class GateState {
       }
     }
     const startNames = await this.list("genesis-");
-    // The times the start records give (0.8.3, N1): a live first line whose time matches none was written by hand.
+    // The times the start records give: a live first line whose time matches none was written by hand.
     const startTimes = [];
     let startsUnreadable = 0;
     for (const name of startNames) {
