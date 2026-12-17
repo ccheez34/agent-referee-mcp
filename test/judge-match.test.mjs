@@ -455,7 +455,7 @@ test("the owner's line fits one match: not other words, judges, tier, rules or l
   ];
   for (const [what, o] of wrong) await assert.rejects(s.call("judge_match", approvedArgs({ approval: line, ...o })), /That isn't the owner's yes line for this match.*Ask for exactly this one, alone: yes to judge-[23] match [0-9a-f]{12}, /, what);
   // The line is there, and so are words that take it back, or that nobody asked about.
-  for (const typed of [`no, not this one, wait for my answer tomorrow:\n${line}`, `${line}\nsorry, wrong paste, don't run it`, `what does this mean?\n\n${line}`, `${line}\n${line.replace("yes to", "no to")}`, `${line}\nyes to`, `${line}\nyes to cancel that`, `${line}\nyes to cancelling that, 0123456789ab was the wrong one`, `${line}\u2028but later`])
+  for (const typed of [`no, not this one, wait for my answer tomorrow:\n${line}`, `${line}\nsorry, wrong paste, don't run it`, `what does this mean?\n\n${line}`, `${line}\n${line.replace("yes to", "no to")}`, `${line}\nyes to`, `${line}\nyes to cancel that`, `${line}\nyes to cancelling ${/[0-9a-f]{12}/.exec(line)[0]}`, `yes to undo ${/[0-9a-f]{12}/.exec(line)[0].toUpperCase()}\n${line}`, `${line}\nyes to cancelling that, 0123456789ab was the wrong one`, `${line}\u2028but later`])
     await assert.rejects(s.call("judge_match", approvedArgs({ approval: typed })), (e) => e.message === `The owner's message holds the line for this match and other words too, which could take it back. Nothing was sent or charged. Ask for exactly this one, alone: ${line}`, JSON.stringify(typed));
   assert.deepEqual(s.calls, []);
   // Several yes lines in one message are fine: he pastes two or three at once.

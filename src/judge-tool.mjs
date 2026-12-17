@@ -458,8 +458,11 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
       // A line of its own, so that "don't say yes to ..." isn't one, and nothing around it but yes lines that end with their
       // own fingerprint (or with this tool's price): "not this one:" over it, or "wrong paste" under it, takes it back.
       const lines = typed.split(/[\r\n\u2028\u2029]+/).map(plain).filter(Boolean);
-      const there = lines.includes(plain(match.line));
-      if (there && !lines.every((l) => /^yes to \S.*\b[0-9a-f]{12}(?:, \$\d[\d.]* from the team allowance)?$/.test(l))) throw askFor("The owner's message holds the line for this match and other words too, which could take it back.", match.line);
+      const own = plain(match.line);
+      const there = lines.includes(own);
+      // Another line that names this very match, such as "yes to cancelling <its fingerprint>", takes it back too.
+      const beside = (l) => /^yes to \S.*\b[0-9a-f]{12}(?:, \$\d[\d.]* from the team allowance)?$/.test(l) && !l.includes(kind.match_sha256.slice(0, 12));
+      if (there && !lines.every((l) => l === own || beside(l))) throw askFor("The owner's message holds the line for this match and other words too, which could take it back.", match.line);
       if (!there)
         throw askFor(`${typed ? "That isn't the owner's yes line for this match" : 'kind "approved" needs approval'}: the line the owner types in this session's own chat, on a line of its own, names this match by its fingerprint, and its price.`, match.line);
       Object.assign(kind, { approval: typed, approval_sha256: await sha256Hex(typed) });
