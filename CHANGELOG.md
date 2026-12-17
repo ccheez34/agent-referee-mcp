@@ -13,7 +13,9 @@
   ten stale times; the file stays, so its number is never free for a second caller. After each release the files of all but
   the newest generation and the eight before it are removed; a number freed that way can come back only below newer
   generations, and whoever creates it steps back. A caller that can't list the folder right after it took a generation lets
-  go of it, and a holder's record that can't be read for a moment doesn't count as a dead holder. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
+  go of it, and a holder's record that can't be read for a moment doesn't count as a dead holder. A holder sets its
+  file's time again right before it starts, and steps back if its way in took long or another caller marked its
+  generation broken meanwhile: on a disk that stalled, the next caller could judge it stale at once. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
   remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's
   code with two callers inside at once.
 - **A change is never made in silence, and never answered as an error.** A call that changes the gate's state (an
@@ -70,9 +72,9 @@
 - **The owner's yes line fits one match.** `action: "prepare"` (free, sends nothing) shows the line to ask him for,
   and says first when the same texts had a match before, with who won. The line carries the match's fingerprint, over
   the tier, judges, rules, both positions and the label, and its price: the line for one match can't pay for another,
-  and typing it differently doesn't make it a new one. His message has to be yes lines alone, each ending with its own
-  fingerprint: other words beside the line could take it back. `verify_receipt` works the fingerprint out again from
-  the receipt.
+  and typing it differently doesn't make it a new one. Any other line of his message has to be a yes line that ends
+  with its own fingerprint and doesn't name this match again: other words beside it could take it back. `verify_receipt`
+  works the fingerprint out again from the receipt.
 - **What the judges could be told besides the two positions is closed off:** a dispute takes no label and its message is
   named to them by a fingerprint alone, a title is one line, and a text that holds one of the tags of the judges' message
   is refused, hidden characters or not.

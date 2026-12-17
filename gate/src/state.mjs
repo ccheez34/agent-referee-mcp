@@ -205,6 +205,7 @@ export class GateState {
    * id reused, or a holder that let go and couldn't write its mark: letGo). After letting go, the files of the oldest
    * generations are removed, never the newest one's or the few before it (GENS_KEPT). A number can come back after that
    * clean-up, but only below newer generations, so whoever creates one checks for a newer generation and steps back.
+   * It steps back too when its own was marked broken, or its file's time got old, before it could start to work.
    */
   async withMutex(name, fn, { timeoutMs = 5000, staleMs = 30_000 } = {}) {
     const base = `lk-${name}-`;
@@ -220,15 +221,23 @@ export class GateState {
       if (top.free) {
         if (top.gen >= GEN_LAST) throw Object.assign(new Error(`The gate's ${name} lock has no generation number left (a file named ${base}${genName(top.gen)} sits in the gate's state folder): the owner can remove that lock's ${base} files while no gate runs.`), { code: "EGATELOCKSPENT", lock: name });
         const next = top.gen + 1;
-        if (await this.createOnce(base + genName(next), { token, pid: process.pid, at: Date.now() })) {
-          const newest = await this.lockTop(base).then((t) => t.gen, (e) => e);
-          if (newest === next) {
+        const file = base + genName(next);
+        if (await this.createOnce(file, { token, pid: process.pid, at: Date.now() })) {
+          // The file's time is when its record was written. On a slow disk, or after the computer slept, that can be long
+          // ago, and the next caller would judge the lock stale just as this one starts to work. So the time is set
+          // again, then comes the look, and if the two together took half the time that makes a live holder stale, this
+          // caller steps back and tries again.
+          const at = Date.now();
+          const fresh = await this.touch(file, new Date(at)).then(() => true, () => false);
+          const newest = await this.lockTop(base).catch((e) => e);
+          if (fresh && newest.gen === next && !newest.free && Date.now() - at < staleMs * 5) {
             mine = next;
             break;
           }
-          // A number reused after the clean-up, below a newer generation: never this caller's lock. Or the folder can't
-          // be listed: let go of it then too, or the next caller would wait ten stale times for this live process.
-          await this.letGo(base + genName(next), token);
+          // A number reused after the clean-up, below a newer generation, or one that was marked broken meanwhile: never
+          // this caller's lock. Or the folder can't be listed. It lets go of it each time, or the next caller would wait
+          // ten stale times for this live process.
+          await this.letGo(file, token);
           if (newest instanceof Error) throw newest;
         }
         await new Promise((r) => setTimeout(r, 25)); // another caller took it, or it stepped back: a pause, then look again

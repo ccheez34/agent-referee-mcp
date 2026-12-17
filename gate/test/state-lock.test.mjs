@@ -1,7 +1,8 @@
 // The gate's state lock (withMutex): one that two callers can't hold at once. Before 0.8.5 it was one file,
 // mutex-<name>, and both breaking a stale holder's lock and letting go were "read it, compare, remove it" on that shared
 // name, so a remove could take another holder's lock in between (the third review of Dec 15). The race tests below pause
-// a caller at that moment; each of them fails on the old code.
+// a caller at that moment; each of them fails on the old code. A live holder's lock is stale after ten stale times, so these
+// tests keep that at a second: a slow disk on a test machine must not look like a frozen holder.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, utimes, writeFile, symlink } from "node:fs/promises";
@@ -80,7 +81,7 @@ test("a holder letting go can't remove the lock another caller took after its ow
   const dir = await folder();
   const [H, C, D] = [new GateState(dir), new GateState(dir), new GateState(dir)];
   const t = inside();
-  const staleMs = 40;
+  const staleMs = 100;
   // H pauses at its first change to the folder after its work: where the old code's release removed the lock file.
   let armed = false;
   const pause = pauseOnce(H, ["remove", "createOnce"], () => armed);
@@ -113,7 +114,7 @@ test("a holder letting go can't remove the lock another caller took after its ow
 
 test("two callers breaking one crashed holder's lock can't both end up holding it", async () => {
   const dir = await folder();
-  const staleMs = 40;
+  const staleMs = 100;
   await crashedHolder(dir, "x", staleMs);
   const [C1, C2] = [new GateState(dir), new GateState(dir)];
   const t = inside();
@@ -141,7 +142,7 @@ test("two callers breaking one crashed holder's lock can't both end up holding i
 
 test("a holder still working long past the stale time keeps its lock", async () => {
   const dir = await folder();
-  const staleMs = 40;
+  const staleMs = 100;
   const [H, C] = [new GateState(dir), new GateState(dir)];
   const t = inside();
   const hIn = latch();
@@ -159,6 +160,92 @@ test("a holder still working long past the stale time keeps its lock", async () 
   }, { staleMs, timeoutMs: 5000 });
   await Promise.all([hp, cp]);
   assert.equal(t.max, 1, "the waiting caller broke a lock whose holder was still working");
+});
+
+/** C takes the lock while `slow` holds something up on its way in; D comes as soon as C is inside. Both must get their turn. */
+async function slowWayIn(slow) {
+  const dir = await folder();
+  const staleMs = 60;
+  const [C, D] = [new GateState(dir), new GateState(dir)];
+  slow(C, staleMs, dir);
+  const t = inside();
+  const cIn = latch();
+  const dIn = latch();
+  const cp = C.withMutex("x", async () => {
+    t.enter();
+    cIn.open();
+    await Promise.race([dIn.p, sleep(200)]);
+    t.exit();
+  }, { staleMs, timeoutMs: 8000 });
+  await cIn.p;
+  const dp = D.withMutex("x", async () => {
+    t.enter();
+    dIn.open();
+    t.exit();
+  }, { staleMs, timeoutMs: 8000 });
+  await Promise.all([cp, dp]);
+  assert.equal(t.max, 1, "two callers were inside the lock at once");
+  return (await readdir(dir)).sort();
+}
+
+test("a lock's time counts from when its holder starts, not from when its record was written", async () => {
+  const names = await slowWayIn((C, staleMs) => {
+    const create = C.createOnce.bind(C);
+    let first = true;
+    C.createOnce = async (...a) => {
+      const ok = await create(...a);
+      if (first) {
+        first = false;
+        await sleep(staleMs * 11);
+      }
+      return ok;
+    };
+  });
+  assert.deepEqual(names, ["lk-x-000000000001", "lk-x-000000000001-done", "lk-x-000000000002", "lk-x-000000000002-done"]);
+});
+
+test("a caller whose look at the folder took too long after it created its generation steps back", async () => {
+  const names = await slowWayIn((C, staleMs) => {
+    const look = C.lockTop.bind(C);
+    let looks = 0;
+    C.lockTop = async (base) => {
+      const top = await look(base);
+      if (++looks === 2) await sleep(staleMs * 11);
+      return top;
+    };
+  });
+  assert.ok(names.includes("lk-x-000000000001-done") && names.includes("lk-x-000000000003-done"), names.join(" "));
+});
+
+test("a generation marked broken before its holder could start is never used", async () => {
+  const names = await slowWayIn((C) => {
+    // Marked in the last moment before the look: while the file's time is set.
+    const touch = C.touch.bind(C);
+    let first = true;
+    C.touch = async (...a) => {
+      if (first) {
+        first = false;
+        await C.createOnce("lk-x-000000000001-broken", { by: "another caller", at: Date.now() });
+      }
+      return touch(...a);
+    };
+  });
+  assert.ok(names.includes("lk-x-000000000003-done"), names.join(" "));
+});
+
+test("a caller that can't set its file's time lets go and tries again", async () => {
+  const names = await slowWayIn((C) => {
+    const touch = C.touch.bind(C);
+    let first = true;
+    C.touch = async (...a) => {
+      if (first) {
+        first = false;
+        throw Object.assign(new Error("busy"), { code: "EPERM" });
+      }
+      return touch(...a);
+    };
+  });
+  assert.ok(names.includes("lk-x-000000000001-done") && names.includes("lk-x-000000000003-done"), names.join(" "));
 });
 
 test("a crashed holder's lock is broken once it's stale", async () => {
@@ -500,7 +587,7 @@ test("letting go is tried again when neither its mark nor its file's time can be
   const real = H.touch.bind(H);
   let fails = 2;
   H.touch = async (name, time) => {
-    if (fails > 0) {
+    if (fails > 0 && time.getTime() === 0) { // letting go's own try, not the holder's
       fails -= 1;
       throw Object.assign(new Error("planted: the time can't be written"), { code: "EPERM" });
     }
@@ -514,7 +601,9 @@ test("letting go gives up after a few tries instead of holding up the answer", a
   const dir = await folder();
   const H = new GateState(dir);
   noMark(H);
-  H.touch = async () => {
+  const real = H.touch.bind(H);
+  H.touch = async (name, time) => {
+    if (time.getTime() !== 0) return real(name, time);
     throw Object.assign(new Error("planted: the time can't be written"), { code: "EPERM" });
   };
   const started = Date.now();
