@@ -575,6 +575,21 @@ test("with one shared folder a dispute gets one match, and a yes line pays for o
   assert.equal((await alone.call("judge_match", decideArgs())).status, "done");
 });
 
+test("another seat that gets in while the price is read: refused at the turn itself, and the turn already taken is given back", async () => {
+  const AGENT_REFEREE_JUDGE_SHARED_DIR = await tempDir();
+  const five = await stub(undefined, { AGENT_REFEREE_JUDGE_SHARED_DIR, AGENT_REFEREE_TEAM_MEMBER: "5.0" });
+  let first = true;
+  const three = await stub(undefined, { AGENT_REFEREE_JUDGE_SHARED_DIR }, async () => {
+    if (first) (first = false), await five.call("judge_match", decideArgs({ dispute_message: "another message" }));
+    return PRICE_LIST;
+  });
+  await assert.rejects(three.call("judge_match", decideArgs()), /These rules and positions already had their match \(judgement \w+, which plan-a won, played by member 5\.0\)/);
+  assert.deepEqual([three.calls.length, five.calls.length], [0, 1]);
+  // Its own message is still open, for other texts, as its first match.
+  const r = await three.call("judge_match", decideArgs({ positions: [position("plan-a", "Ship a smaller fix today."), B] }));
+  assert.deepEqual([r.title, r.earlier_matches], [disputeTitle(), undefined]);
+});
+
 test("a record can be made once, by one process of many, and a failed write gives its name back", async () => {
   const dir = await tempDir();
   const script = `import { ReceiptStore } from ${JSON.stringify(new URL("../src/store.mjs", import.meta.url).href)};
