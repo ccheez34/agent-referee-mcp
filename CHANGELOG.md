@@ -1,23 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.8.5 (2026-12-17)
+
+From 0.8.4. Needs agent-referee-client 0.13.1 or later.
 
 - **The gate's state lock can't be held by two callers at once** (the limit 0.8.4 named). The lock is now a series of
   generations, `lk-<name>-<12 digits>` in the gate's state folder, each created once, so one caller wins each
-  generation. Letting go writes `<generation>-done` and breaking a stale holder writes `<generation>-broken`: each acts
-  on a name only that generation has, so neither can remove a lock another caller took in between. The holder refreshes
-  its file's time while it works, so a holder that runs long keeps its lock; a lock counts as stale only when that time
-  is older than the stale time and its holder's process is gone, or older than ten stale times (a frozen holder, or a
-  process id another program has reused). If letting go can't write its mark (a full disk, a file another program holds
-  for a moment), the holder's file gets the oldest time instead, so the next caller takes the lock at once, not after
-  ten stale times; the file stays, so its number is never free for a second caller. After each release the files of all but
-  the newest generation and the eight before it are removed; a number freed that way can come back only below newer
-  generations, and whoever creates it steps back. A caller that can't list the folder right after it took a generation lets
-  go of it, and a holder's record that can't be read for a moment doesn't count as a dead holder. A holder sets its
-  file's time again right before it starts, and steps back if its way in took long or another caller marked its
-  generation broken meanwhile: on a disk that stalled, the next caller could judge it stale at once. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
-  remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on 0.8.4's
-  code with two callers inside at once.
+  generation. Letting go writes `<generation>-done` and breaking a stale holder writes `<generation>-broken`: each
+  acts on a name only that generation has, so neither can remove a lock another caller took in between. The holder
+  refreshes its file's time while it works, so a holder that runs long keeps its lock; a lock counts as stale only
+  when that time is older than the stale time and its holder's process is gone, or older than ten stale times (a
+  frozen holder, or a process id another program has reused). If letting go can't write its mark (a full disk, a file
+  another program holds for a moment), the holder's file gets the oldest time instead, so the next caller takes the
+  lock at once, not after ten stale times; the file stays, so its number is never free for a second caller. After each
+  release the files of all but the newest generation and the eight before it are removed; a number freed that way can
+  come back only below newer generations, and whoever creates it steps back. A caller that can't list the folder right
+  after it took a generation lets go of it, and a holder's record that can't be read for a moment doesn't count as a
+  dead holder. A holder sets its file's time again right before it starts, and steps back if its way in took long or
+  another caller marked its generation broken meanwhile: on a disk that stalled, the next caller could judge it stale
+  at once. Tests pause a caller at each moment the old lock could be taken twice (a release between its check and its
+  remove, two callers breaking one crashed holder's lock, a holder working past the stale time); each failed on
+  0.8.4's code with two callers inside at once.
 - **A change is never made in silence, and never answered as an error.** A call that changes the gate's state (an
   approval's use spent by `check_action` or `run_step`, a receipt used by `submit_done`, a lock taken or released, money
   reserved by `budget`, a canary's start or report) first looks whether the decision log can take its line: with
@@ -89,6 +92,13 @@
   leftover `mutex-<name>` file can be removed by the owner, or left.
 - **Docs:** a step's key is safe only from sessions that can't read its file, and some agents' default sandboxes limit
   writes, not reads: check what yours lets commands read (gate README, run_step's limit).
+- **Known limits:** the tool can't check that a dispute's message exists: a made-up name, or one cut so that its date,
+  its time or its sender is gone, gets a match of its own, though the same rules and positions count as the same
+  dispute, whatever the name. The first session to call can use up a dispute's match with a text the other side never
+  posted: the other side's check shows it. And the wallet's daily spending cap still breaks a stale lock by removing
+  its file, as the gate's lock did up to 0.8.4, so in a narrow window two callers could both hold it; it gets the new
+  lock in a later version. The gate's new lock can still let two callers in when the computer sleeps for more than
+  five minutes while one of them holds it or is just taking it.
 
 ## 0.8.4 (2026-12-15)
 
