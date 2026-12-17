@@ -14,6 +14,10 @@ const genName = (g) => String(g).padStart(12, "0");
 // GEN_LAST, ends the lock with a plain error instead of a wait.
 const GEN_PART = /^(\d{12,15})(-done|-broken)?$/;
 const GEN_LAST = 999_999_999_999_999;
+/** How many let-go generations' files stay beside the newest one's. A number comes back only once its files are gone, so a
+ *  caller with an old look at the folder finds it taken; and for that caller's own look to miss every newer generation,
+ *  this many would have to come and go while the folder is being listed once. */
+const GENS_KEPT = 8;
 /** A lock's file for one generation (`lk-<name>-<12 digits>`), as withMutex names it. */
 export const lockFileName = (name, gen = 1) => `lk-${name}-${genName(gen)}`;
 /** Whether a process with this id is running on this computer (one owned by another user counts as running). */
@@ -198,9 +202,9 @@ export class GateState {
    * one file, and both were "read it, compare, remove it" on that shared name, so a remove could hit a lock taken in
    * between.) The holder refreshes its file's modified time while fn runs. A lock is stale when that time is more than
    * staleMs old and its holder's process is gone, or more than ten times staleMs old (a frozen holder, or its process
-   * id reused, or a holder that let go and couldn't write its mark: letGo). After letting go, the files of older
-   * generations are removed, never the newest one's. A number can come back after that clean-up, but only below a newer
-   * generation, so whoever creates one checks for a newer generation and steps back.
+   * id reused, or a holder that let go and couldn't write its mark: letGo). After letting go, the files of the oldest
+   * generations are removed, never the newest one's or the few before it (GENS_KEPT). A number can come back after that
+   * clean-up, but only below newer generations, so whoever creates one checks for a newer generation and steps back.
    */
   async withMutex(name, fn, { timeoutMs = 5000, staleMs = 30_000 } = {}) {
     const base = `lk-${name}-`;
@@ -217,12 +221,15 @@ export class GateState {
         if (top.gen >= GEN_LAST) throw Object.assign(new Error(`The gate's ${name} lock has no generation number left (a file named ${base}${genName(top.gen)} sits in the gate's state folder): the owner can remove that lock's ${base} files while no gate runs.`), { code: "EGATELOCKSPENT", lock: name });
         const next = top.gen + 1;
         if (await this.createOnce(base + genName(next), { token, pid: process.pid, at: Date.now() })) {
-          if ((await this.lockTop(base)).gen === next) {
+          const newest = await this.lockTop(base).then((t) => t.gen, (e) => e);
+          if (newest === next) {
             mine = next;
             break;
           }
-          // A number reused after the clean-up, below a newer generation: never this caller's lock.
-          await this.createOnce(`${base}${genName(next)}-done`, { token, at: Date.now(), stepped_back: true }).catch(() => {});
+          // A number reused after the clean-up, below a newer generation: never this caller's lock. Or the folder can't
+          // be listed: let go of it then too, or the next caller would wait ten stale times for this live process.
+          await this.letGo(base + genName(next), token);
+          if (newest instanceof Error) throw newest;
         }
         await new Promise((r) => setTimeout(r, 25)); // another caller took it, or it stepped back: a pause, then look again
         continue;
@@ -234,12 +241,12 @@ export class GateState {
       // read by lstat, never a target's. Any other error reading it counts as fresh, so the caller waits.
       const held = base + genName(top.gen);
       const age = await lstat(this.path(held)).then((st) => (st.isFile() ? Date.now() - st.mtimeMs : Infinity), (e) => (e?.code === "ENOENT" ? Infinity : 0));
-      if (age > staleMs) {
-        const rec = Number.isFinite(age) ? await this.read(held).catch(() => null) : null;
-        if (age > staleMs * 10 || !processAlive(rec?.pid)) {
-          await this.createOnce(`${held}-broken`, { by: token, at: Date.now(), age_ms: Number.isFinite(age) ? Math.round(age) : null });
-          continue;
-        }
+      // A record that can't be read (another program holds it) says nothing about its holder; one that holds no JSON was
+      // left by a crash of the computer.
+      const gone = () => this.read(held).then((rec) => !processAlive(rec?.pid), (e) => e instanceof SyntaxError);
+      if (age > staleMs * 10 || (age > staleMs && (await gone()))) {
+        await this.createOnce(`${held}-broken`, { by: token, at: Date.now(), age_ms: Number.isFinite(age) ? Math.round(age) : null });
+        continue;
       }
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -255,7 +262,7 @@ export class GateState {
       clearInterval(refresh);
       await refreshed; // one still on its way would make the lock look held again after letGo
       await this.letGo(held, token);
-      await this.sweepLock(base, mine).catch(() => {});
+      await this.sweepLock(base, mine - GENS_KEPT).catch(() => {});
     }
   }
 
