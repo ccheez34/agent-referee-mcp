@@ -1114,7 +1114,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       rules: { type: "string", maxLength: 4000, description: "Team judgement (judge_match): the exact rules you agreed to." },
       positions: { type: "array", minItems: 1, maxItems: 2, items: positionItem(), description: "Team judgement (judge_match): both positions as their writers posted them, to confirm the judges read exactly these words. Your own alone leaves the other one unchecked." },
       tier: { type: "string", enum: ["judge", "judge-2", "judge-3"], description: "Team judgement (judge_match): the tier you agreed to." },
-      dispute_message: { type: "string", minLength: 3, maxLength: 160, description: "Team judgement (judge_match), for a dispute: the name of the message it's named by, to confirm the receipt is for that dispute (the title holds only its fingerprint)." },
+      dispute_message: { type: "string", minLength: 3, maxLength: 260, description: "Team judgement (judge_match), for a dispute: the name of the message it's named by, to confirm the receipt is for that dispute (the title holds only its fingerprint)." },
+      label: { type: "string", maxLength: 120, description: 'Team judgement (judge_match), for a match the owner approved: the label you agreed to, which the judges read, or "" for none.' },
       judges: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 80 }, description: "Team judgement (judge_match): the judges you agreed to, as model ids, in any order." },
     },
     additionalProperties: false,
@@ -1189,7 +1190,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
 
     if (p.type === "team-judgement") {
-      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions, tier: args.tier, panel: args.judges, dispute: args.dispute_message }, { signed });
+      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions, tier: args.tier, panel: args.judges, dispute: args.dispute_message, label: args.label }, { signed });
       const held = (args.positions ?? []).map((x) => x.seat);
       const missing = (Array.isArray(p.seats) ? p.seats : []).filter((s) => !held.includes(s));
       const notChecked = [];
@@ -1198,10 +1199,13 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (args.tier === undefined) notChecked.push("tier (pass the tier you agreed to)");
       if (args.judges === undefined) notChecked.push("judges (pass the judges you agreed to)");
       const kind = kindOfTitle(p.title);
+      const out = p.outcome ?? {};
       if (!kind) notChecked.push("what kind of match it was (its title names neither a dispute nor the owner's yes)");
       else if (kind.kind === "dispute" && args.dispute_message === undefined) notChecked.push("which dispute (pass dispute_message, the name of the message it's named by)");
+      else if (kind.kind === "approved" && args.label === undefined) notChecked.push('that you agreed to a match the owner approved, and to the label the judges read with it (match_kind shows it: pass label, the one you agreed to, or "" for none)');
+      if (kind?.match_number > 1) notChecked.push(`the dispute's earlier match${kind.match_number > 2 ? "es" : ""}, since this is match ${kind.match_number} (ask for the receipt of each one before it)`);
+      if (p.criteria_sha256 !== undefined || (Array.isArray(out.criteria) && out.criteria.length)) notChecked.push("the criteria the judges scored by (judge_match sends none, so this match was asked for another way)");
       const unchecked = notChecked.map((x) => x.replace(/ \(.*$/, ""));
-      const out = p.outcome ?? {};
       return {
         summary: `${c.ok ? "Valid" : "NOT valid"} team judgement (${String(p.tier).slice(0, 40)}): ${judgementResult(p)}${unchecked.length ? ` Not checked: ${unchecked.join("; ")}. It may be another match than the one you agreed to.` : ""}`,
         kind: "judgement",
@@ -1210,6 +1214,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         signature_valid: signed,
         tier: p.tier,
         judgement_id: p.judgement_id,
+        judged_at: typeof p.created_at === "string" ? p.created_at.slice(0, 40) : null,
         title: p.title,
         match_kind: kind,
         seats: p.seats,
@@ -1223,6 +1228,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
           "The judges saw the title too (below): read it for words that favour one side.",
           "The title's word for what this match was, a dispute or one the owner approved, is the sender's: the service doesn't check it.",
           "A receipt can't show that there was no other match on this dispute: ask the session that sent it for every one.",
+          "Nor can it show that you had agreed when the judges were asked: compare judged_at with the time of your own message.",
           ...[p.note, p.advisory].filter((x) => typeof x === "string" && x.trim()),
         ],
         ...(p.human_review ? { human_review: p.human_review } : {}),
