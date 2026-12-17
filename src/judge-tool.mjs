@@ -58,7 +58,7 @@ export const plain = (text) =>
  * names that long get cut, and each session cuts them its own way.
  */
 export const disputeName = (message) => {
-  const name = plain(plain(message).replace(/^["'`]+|["'`]+$/g, "").replace(/\s*\.md$/, ""));
+  const name = plain(plain(message).replace(/^["'`]+|["'`]+$/g, "").replace(/\.md$/, ""));
   const file = name.replace(/^.*[\\/]/, "");
   const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}):?(\d{2}) from[- ]([\p{L}\p{N}][\p{L}\p{N}._-]*)/u.exec(file);
   return m ? `${m[1]} ${m[2]}${m[3]} from-${m[4].replace(/[._-]+$/, "")}` : /^messages[\\/]/.test(name) ? file : name;
