@@ -295,13 +295,21 @@ test("a message's long name is cut in many ways and stays one dispute: its date,
   const NAME = "2026-12-16 1246 from-agent.2 to-planner+tester+all - done - the lock is clear for the merge - the judge tool, one dispute judged again and again with nobody told, and one yes line that pays twice - changes before the first match";
   assert.ok(NAME.length > 160 && NAME.length < 256, String(NAME.length));
   const cut = ["2026-12-16 1246 from-agent.2", `${NAME.slice(0, 60)}...`, `${NAME.slice(0, 60)}\u2026`, "2026-12-16 1246 from-agent.2\u2026"];
-  const same = [...cut, `${NAME}.md`, `${NAME} .md`, `messages/${NAME}`, `messages\\${NAME}.md`, `"${NAME}"`, `\u201c${NAME}\u201d`, `\`${cut[0]}\``, NAME.replaceAll("-", "\u2013"), NAME.toUpperCase(), "2026-12-16 12:46 from-agent.2", "2026-12-16 1246 from agent.2", "2026-12-16 1246 from-agent.2, the attack", "2026-12-16 1246 from-agent.2. The attack"];
+  const same = [...cut, `${NAME}.md`, `${NAME} .md`, `messages/${NAME}`, `messages\\${NAME}.md`, `"${NAME}"`, `\u201c${NAME}\u201d`, `\`${cut[0]}\``, NAME.replaceAll("-", "\u2013"), NAME.toUpperCase(), "2026-12-16 12:46 from-agent.2", "2026-12-16 1246 from agent.2", "2026-12-16 1246 from-agent.2, the attack", "2026-12-16 1246 from-agent.2. The attack", `**${NAME}**`, `**${cut[0]}** (the attack)`, `the planner's ${cut[0]}`, "2026-12-16 1246 from-agent.2 to-planner/tester - done", `_${cut[0]}_`];
   for (const typed of same) assert.equal(await disputeSha256(typed), sha("2026-12-16 1246 from-agent.2"), typed);
-  for (const other of ["2026-12-16 1247 from-agent.2", "2026-12-15 1246 from-agent.2", "2026-12-16 1246 from-tester", "2026-12-16 1246 from-agent.3", "2026-12-16 1246 to-agent.2", "agent.2's 1246", "1246 from-agent.2"]) assert.notEqual(await disputeSha256(other), sha("2026-12-16 1246 from-agent.2"), other);
+  for (const other of ["2026-12-16 1247 from-agent.2", "2026-12-15 1246 from-agent.2", "2026-12-16 1246 from-tester", "2026-12-16 1246 from-agent.3", "2026-12-16 1246 to-agent.2", "agent.2's 1246", "1246 from-agent.2", "12026-12-16 1246 from-agent.2", "a-2026-12-16 1246 from-agent.2"]) assert.notEqual(await disputeSha256(other), sha("2026-12-16 1246 from-agent.2"), other);
   // Another kind of name counts whole, with only its typing taken out, and a folder that isn't "messages" is part of it.
-  const typed = ["plan b's lock", "Plan B\u2019s  lock", "'plan b\u2019s lock.md'", "messages/plan b's lock"];
+  const typed = ["plan b's lock", "Plan B\u2019s  lock", "'plan b\u2019s lock.md'", "messages/plan b's lock", "**plan b's lock**", "__plan b's lock__", "\u201cPlan b's lock\u201d"];
   assert.equal(new Set(await Promise.all(typed.map(disputeSha256))).size, 1);
   assert.notEqual(await disputeSha256("notes/plan b's lock"), await disputeSha256("plan b's lock"));
+  // prepare shows the name it counts by, so that both sides see the same one, or see that they don't.
+  const shown = async (dispute_message) => (await (await stub()).call("judge_match", decideArgs({ action: "prepare", dispute_message })));
+  for (const [typed, name] of [[NAME, "2026-12-16 1246 from-agent.2"], ["**Plan B\u2019s lock**.", "plan b's lock"]]) {
+    const p = await shown(typed);
+    assert.equal(p.counts_as, name);
+    assert.ok(p.summary.includes(`The dispute counts by this name: "${name}".`), p.summary);
+  }
+  assert.equal("counts_as" in (await (await stub()).call("judge_match", approvedArgs({ action: "prepare" }))), false);
   // Through the tool: one seat gives the name whole, the other cuts it, and one word of a text has changed since.
   const s = await stub();
   const r = await s.call("judge_match", decideArgs({ dispute_message: NAME }));
@@ -447,7 +455,7 @@ test("the owner's line fits one match: not other words, judges, tier, rules or l
   ];
   for (const [what, o] of wrong) await assert.rejects(s.call("judge_match", approvedArgs({ approval: line, ...o })), /That isn't the owner's yes line for this match.*Ask for exactly this one, alone: yes to judge-[23] match [0-9a-f]{12}, /, what);
   // The line is there, and so are words that take it back, or that nobody asked about.
-  for (const typed of [`no, not this one, wait for my answer tomorrow:\n${line}`, `${line}\nsorry, wrong paste, don't run it`, `what does this mean?\n\n${line}`, `${line}\n${line.replace("yes to", "no to")}`, `${line}\nyes to`, `${line}\nyes to cancel that`, `${line}\u2028but later`])
+  for (const typed of [`no, not this one, wait for my answer tomorrow:\n${line}`, `${line}\nsorry, wrong paste, don't run it`, `what does this mean?\n\n${line}`, `${line}\n${line.replace("yes to", "no to")}`, `${line}\nyes to`, `${line}\nyes to cancel that`, `${line}\nyes to cancelling that, 0123456789ab was the wrong one`, `${line}\u2028but later`])
     await assert.rejects(s.call("judge_match", approvedArgs({ approval: typed })), (e) => e.message === `The owner's message holds the line for this match and other words too, which could take it back. Nothing was sent or charged. Ask for exactly this one, alone: ${line}`, JSON.stringify(typed));
   assert.deepEqual(s.calls, []);
   // Several yes lines in one message are fine: he pastes two or three at once.

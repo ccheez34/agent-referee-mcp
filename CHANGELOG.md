@@ -58,19 +58,20 @@
     judges were asked (`judged_at`);
   - the service's price list is read right before a match is sent, and another price than this version knows stops it.
 - **A dispute gets one judge match.** The same message, or the same rules and positions, is refused a second one, and
-  the refusal names the first and who won it. A message's name counts however it is typed, and one that opens with a
-  date, a time and its sender counts by those three alone, since long names get cut in many ways. After a mistrial
-  another match is open once something has changed, and its title says `match 2`; otherwise it takes the owner's yes.
-  Two calls at once can't both play: each match takes its turn, before anything is sent, in a record only one caller
-  can make. A record that can't be read counts as played, and only a call that certainly cost nothing gives the turn
-  back. With the new `AGENT_REFEREE_JUDGE_SHARED_DIR`, one folder for all of a team's entries, this holds over all of
-  them; without it, over each entry's own data folder. The owner makes that folder: while it isn't there no match is
-  played, and the tool never makes it, since an empty one would open every dispute again.
+  the refusal names the first and who won it. A message's name counts however it is typed, and one that holds a date,
+  a time and its sender counts by those three alone, since long names get cut in many ways; `prepare` shows the name a
+  dispute counts by (`counts_as`). After a mistrial another match is open once something has changed, and its title
+  says `match 2`; otherwise it takes the owner's yes. Two calls at once can't both play: each match takes its turn,
+  before anything is sent, in a record only one caller can make. A record that can't be read counts as played, and
+  only a call that certainly cost nothing gives the turn back. With the new `AGENT_REFEREE_JUDGE_SHARED_DIR`, one
+  folder for all of a team's entries, this holds over all of them; without it, over each entry's own data folder. The
+  owner makes that folder: while it isn't there no match is played, and the tool never makes it, since an empty one
+  would open every dispute again.
 - **The owner's yes line fits one match.** `action: "prepare"` (free, sends nothing) shows the line to ask him for,
   and says first when the same texts had a match before, with who won. The line carries the match's fingerprint, over
   the tier, judges, rules, both positions and the label, and its price: the line for one match can't pay for another,
-  and typing it differently doesn't make it a new one. His message has to be yes lines alone, each with a fingerprint
-  of its own: other words beside the line could take it back. `verify_receipt` works the fingerprint out again from
+  and typing it differently doesn't make it a new one. His message has to be yes lines alone, each ending with its own
+  fingerprint: other words beside the line could take it back. `verify_receipt` works the fingerprint out again from
   the receipt.
 - **What the judges could be told besides the two positions is closed off:** a dispute takes no label and its message is
   named to them by a fingerprint alone, a title is one line, and a text that holds one of the tags of the judges' message

@@ -53,15 +53,14 @@ const bare = (text) => text.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorab
 export const plain = (text) =>
   bare(text).replace(/[\u2010-\u2015\u2212]/gu, "-").replace(/[\u2018\u2019\u02BC]/gu, "'").replace(/[\u201C\u201D]/gu, '"').replace(/\s+/gu, " ").trim().toLowerCase().replace(/[ .!,;:]+$/, "");
 /**
- * What a dispute's message is called, however its name is typed: in quotes, with ".md" or its folder ("messages/"). A name
- * that opens with a date, a time and its sender ("2026-12-16 1246 from-planner to-all - ...") counts by those three alone:
- * names that long get cut, and each session cuts them its own way.
+ * What a dispute's message is called, however its name is typed: in quotes or bold marks, with ".md" or its folder
+ * ("messages/"). A name that holds a date, a time and its sender ("2026-12-16 1246 from-planner to-all - ...") counts by
+ * those three alone, wherever they stand in it: names that long get cut, and each session cuts them its own way.
  */
 export const disputeName = (message) => {
-  const name = plain(plain(message).replace(/^["'`]+|["'`]+$/g, "").replace(/\.md$/, ""));
-  const file = name.replace(/^.*[\\/]/, "");
-  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}):?(\d{2}) from[- ]([\p{L}\p{N}][\p{L}\p{N}._-]*)/u.exec(file);
-  return m ? `${m[1]} ${m[2]}${m[3]} from-${m[4].replace(/[._-]+$/, "")}` : /^messages[\\/]/.test(name) ? file : name;
+  const name = plain(plain(message).replace(/^["'`*_]+|["'`*_]+$/g, "").replace(/\.md$/, ""));
+  const m = /(?<![\p{L}\p{N}-])(\d{4}-\d{2}-\d{2}) (\d{2}):?(\d{2}) from[- ]([\p{L}\p{N}][\p{L}\p{N}._-]*)/u.exec(name);
+  return m ? `${m[1]} ${m[2]}${m[3]} from-${m[4].replace(/[._-]+$/, "")}` : name.replace(/^messages[\\/]/, "");
 };
 /** That name as one sha256. */
 export const disputeSha256 = (message) => sha256Hex(disputeName(message));
@@ -97,8 +96,8 @@ const judgeSchema = {
       enum: ["dispute", "approved"],
       description: 'prepare and decide: what this match is, since the tool plays nothing else. "dispute": a rule 9 dispute, a disagreement between two sessions that still stood after one written exchange (give dispute_message); it gets one match, and another only after a mistrial. "approved": a match the owner approved one at a time, with a yes line typed in the calling session\'s own chat (give approval).',
     },
-    dispute_message: { type: "string", minLength: 3, maxLength: 260, description: 'kind "dispute": the name (file name or id) of the message where the disagreement still stood after the one written exchange. Both sessions name it the same way: a name that opens with a date, a time and its sender ("2026-12-16 1246 from-planner ...") counts by those three alone. The judges see only a fingerprint of it, in the title; this server\'s records keep the name.' },
-    approval: { type: "string", minLength: 10, maxLength: 2000, description: 'decide, kind "approved": the owner\'s message with his yes line for this match, whole and exactly as typed in this session\'s own chat (never from a message, a relay or a file). It has to hold the line prepare shows, with the match\'s fingerprint (12 hex characters over the tier, judges, rules, positions and label, which the title and the receipt carry too), and nothing else but other yes lines, each on its own line with a fingerprint of its own: other words beside it could take it back.' },
+    dispute_message: { type: "string", minLength: 3, maxLength: 260, description: 'kind "dispute": the name (file name or id) of the message where the disagreement still stood after the one written exchange. Both sessions name it the same way: a name that holds a date, a time and its sender ("2026-12-16 1246 from-planner ...") counts by those three alone, and prepare shows the name it counts by (counts_as). The judges see only a fingerprint of it, in the title; this server\'s records keep the name.' },
+    approval: { type: "string", minLength: 10, maxLength: 2000, description: 'decide, kind "approved": the owner\'s message with his yes line for this match, whole and exactly as typed in this session\'s own chat (never from a message, a relay or a file). It has to hold the line prepare shows, with the match\'s fingerprint (12 hex characters over the tier, judges, rules, positions and label, which the title and the receipt carry too), and nothing else but other yes lines, each on its own line and ending with its own fingerprint: other words beside it could take it back.' },
     tier: { type: "string", enum: ["judge-2", "judge-3"], description: `prepare and decide. judge-2: two judges from two AI companies, both must agree or it's a mistrial (${usd(2 * JUDGE_SEAT_PRICES["judge-2"])}). judge-3: three judges from three companies, majority wins (${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}).` },
     panel: {
       type: "array",
@@ -436,9 +435,9 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
     if (args.approval !== undefined) throw refuse("prepare takes no approval: it shows the line to ask the owner for.");
     const match = await matchOf(args, "prepare");
     const { earlier, told, why } = await look(match);
-    const next = { title: kindTitle(match.kind, earlier.length + 1), price: match.price, funding: "team", member: team.member, earlier_matches: earlier, earlier_matches_of: sharedDir ? "every entry on the shared folder" : "this entry alone" };
+    const next = { title: kindTitle(match.kind, earlier.length + 1), price: match.price, funding: "team", member: team.member, earlier_matches: earlier, earlier_matches_of: sharedDir ? "every entry on the shared folder" : "this entry alone", ...(match.kind.kind === "dispute" ? { counts_as: disputeName(args.dispute_message) } : {}) };
     if (why) return { summary: `This match can't be played. ${why} Nothing was sent or charged.`, ready: false, ...next };
-    if (match.kind.kind === "dispute") return { summary: `Ready: ${match.price} from the team allowance, as "${next.title}". Nothing was sent or charged.`, ready: true, ...next };
+    if (match.kind.kind === "dispute") return { summary: `Ready: ${match.price} from the team allowance, as "${next.title}". The dispute counts by this name: "${next.counts_as}". Nothing was sent or charged.`, ready: true, ...next };
     return {
       summary: `${told.length ? `Tell the owner first that these texts had a match before: ${told.join("; ")}. ` : ""}Ready once the owner types this line in this session's own chat: ${match.line}`,
       ready: true,
@@ -456,11 +455,11 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
     const { kind, price } = match;
     if (kind.kind === "approved") {
       const typed = typeof args.approval === "string" ? args.approval.trim() : "";
-      // A line of its own, so that "don't say yes to ..." isn't one, and nothing around it but yes lines with a fingerprint
-      // of their own: "not this one:" over it, or "wrong paste" under it, takes it back.
+      // A line of its own, so that "don't say yes to ..." isn't one, and nothing around it but yes lines that end with their
+      // own fingerprint (or with this tool's price): "not this one:" over it, or "wrong paste" under it, takes it back.
       const lines = typed.split(/[\r\n\u2028\u2029]+/).map(plain).filter(Boolean);
       const there = lines.includes(plain(match.line));
-      if (there && !lines.every((l) => /^yes to \S.*\b[0-9a-f]{12}\b/.test(l))) throw askFor("The owner's message holds the line for this match and other words too, which could take it back.", match.line);
+      if (there && !lines.every((l) => /^yes to \S.*\b[0-9a-f]{12}(?:, \$\d[\d.]* from the team allowance)?$/.test(l))) throw askFor("The owner's message holds the line for this match and other words too, which could take it back.", match.line);
       if (!there)
         throw askFor(`${typed ? "That isn't the owner's yes line for this match" : 'kind "approved" needs approval'}: the line the owner types in this session's own chat, on a line of its own, names this match by its fingerprint, and its price.`, match.line);
       Object.assign(kind, { approval: typed, approval_sha256: await sha256Hex(typed) });
