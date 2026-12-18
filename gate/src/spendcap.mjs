@@ -1,4 +1,4 @@
-// The spend cap's pure parts (design v0.6, T-20261210-005): the price file, the request the gate builds from a list of
+// The spend cap's pure parts: the price file, the request the gate builds from a list of
 // what is allowed, the hold (an upper bound of a call's cost, taken before the call) and the settle (the real cost, from
 // the provider's usage block). No file, clock or network here: the ledger and the two doors use these.
 // Anthropic is built first; a provider without an entry in the price file offers nothing.
@@ -114,7 +114,7 @@ export function duplicateKey(text) {
   return null;
 }
 
-// What a caller may send (design v0.6, rule 2 and section 4b). Anything else is refused by name, at every depth.
+// What a caller may send. Anything else is refused by name, at every depth.
 const ANTHROPIC_TOP = new Set(["model", "max_tokens", "messages", "system", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "tools", "tool_choice", "output_config"]);
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
@@ -282,7 +282,7 @@ const usd = (tokens, perMillion) => (tokens * perMillion) / 1e6;
 export const toMicro = (dollars) => Math.ceil(dollars * 1e6 - 1e-6);
 
 /**
- * The hold: an upper bound of the call's cost (design v0.6, rule 3). bytes is the length of the request as sent, in
+ * The hold: an upper bound of the call's cost. bytes is the length of the request as sent, in
  * UTF-8 bytes; one token a byte, plus 1,000 for what the provider adds.
  */
 export function holdAnthropic({ bytes, maxTokens, search, cached }, model, ws) {
@@ -312,7 +312,7 @@ export function holdAnthropic({ bytes, maxTokens, search, cached }, model, ws) {
 }
 
 /**
- * The settle: the real cost from the provider's usage block (design v0.6, rule 4). Returns { micro, alarms }; with an
+ * The settle: the real cost from the provider's usage block. Returns { micro, alarms }; with an
  * alarm, the caller spends the larger of the hold and this cost.
  */
 export function settleAnthropic(usage, modelId, prices, { searchAllowed = 0, expected = {} } = {}) {

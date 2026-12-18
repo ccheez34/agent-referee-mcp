@@ -1,4 +1,4 @@
-// The spend cap's pure parts: the price file, the request built from a list, the hold and the settle (design v0.6).
+// The spend cap's pure parts: the price file, the request built from a list, the hold and the settle.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parsePrices, buildAnthropicRequest, holdAnthropic, settleAnthropic, duplicateKey, staleReason, RequestRefused, toMicro } from "../src/spendcap.mjs";
@@ -113,13 +113,13 @@ const M = prices.anthropic.models;
 const WS = prices.anthropic.web_search;
 const h = (model, n, more = {}) => holdAnthropic({ bytes: 8192, maxTokens: 8000, search: n ? { max_uses: n } : null, cached: false }, M[model], { ...WS, ...more }).micro / 1e6;
 
-test("the hold matches design v0.6's table to the cent (several searches in one pass, SC-16)", () => {
+test("the hold matches the design's worked table to the cent (several searches in one pass)", () => {
   const cents = (x) => Math.round(x * 100) / 100;
   assert.deepEqual([1, 3, 5].map((n) => cents(h("claude-haiku-5-5", n))), [0.57, 0.86, 1.15]);
   assert.deepEqual([1, 3, 5].map((n) => cents(h("claude-haiku-5-5", n, { max_tokens_caps_request: true }))), [0.25, 0.54, 0.83]);
   assert.deepEqual([1, 3, 5].map((n) => cents(h("claude-opus-5-5", n))), [4.5, 6.68, 8.86]);
   assert.deepEqual([1, 3, 5].map((n) => cents(h("claude-opus-5-5", n, { max_tokens_caps_request: true }))), [1.91, 4.09, 6.27]);
-  assert.ok(h("claude-haiku-5-5", 3) < 1 && h("claude-haiku-5-5", 4) > 1, "a seat's $1.00 takes Haiku with 3 searches, not 4");
+  assert.ok(h("claude-haiku-5-5", 3) < 1 && h("claude-haiku-5-5", 4) > 1, "a member's $1.00 takes Haiku with 3 searches, not 4");
 });
 
 test("the hold: no search, the long price by the whole bound, caching, a region at 1.1", () => {
