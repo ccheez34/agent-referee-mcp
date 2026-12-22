@@ -1,7 +1,8 @@
 // The gate's tools. Who is calling comes from the gate's own settings (GATE_MEMBER, set by the owner per session's
 // entry), never from an argument, so a session can't act as another member.
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { delimiter, join, dirname } from "node:path";
+import { custodyProblem, readKeyFile } from "./custody.mjs";
 import { readInsideFolder, StepFileError, runContained, RUN_MARK, hideKey } from "./steprun.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
@@ -353,7 +354,14 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     },
     additionalProperties: false,
   };
-  const PASS_ENV = ["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC"];
+  // PATH isn't the gate's own: that one can hold folders any program of this user can write, where a look-alike of what
+  // the step's program starts could wait. The step gets its program's folder, the system's, and the policy's path_dirs.
+  const stepPath = (s) => {
+    const root = process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows";
+    const system = process.platform === "win32" ? [join(root, "System32"), root, join(root, "System32", "Wbem"), join(root, "System32", "WindowsPowerShell", "v1.0")] : ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+    return [...new Set([dirname(s.program), ...(s.path_dirs ?? []), ...system])].join(delimiter);
+  };
+  const PASS_ENV = ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC"];
   const SAFE_TARGET = /^[A-Za-z0-9@._:\/+-]+$/;
 
   async function runStep(args, ctx) {
@@ -369,6 +377,11 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const rest = args.target.slice(s.target_prefix.length);
     if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || !rest || rest.startsWith("-") || /(^|[/:@])\.+($|[/:@])/.test(rest))
       return refuse("target", `the target must start with "${s.target_prefix}", go on with letters, digits and @ . _ : / + - (not a "-" first, no part made only of dots) and not be empty after it.`);
+    // Where the gate keeps its records and this step's key is judged again at every run, before the approval is spent:
+    // the look at the start says nothing about a folder moved or linked since.
+    const where = { sessionFolders: policy.session_folders ?? [] };
+    const misplaced = (await custodyProblem(state.dir, "The gate's state folder", where)) ?? (await custodyProblem(s.key_file, "The step's key file", { ...where, file: true, present: true }));
+    if (misplaced) return refuse("custody", `${misplaced} No approval was spent; tell the owner.`);
     let copy = null;
     let fileSha = null;
     let runDir = null;
@@ -412,20 +425,16 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     // If the decision's own line couldn't be written after the long wait, the lines below wait only the usual time, and
     // the answer still names it.
     const waitMs = d.log_problem ? mutexTimeoutMs : logWaitMs;
-    let key;
-    try {
-      key = (await readFile(s.key_file, "utf8")).trim();
-    } catch {
-      key = "";
-    }
+    const { key, problem: keyProblem } = await readKeyFile(s.key_file, "The step's key file", where);
     if (!key) {
       await cleanup();
       const logProblem = (await logDone({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce, approval_key: d.approval_key }, waitMs)) ?? d.log_problem ?? null;
-      return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, ...logNote(logProblem), summary: `Not run: the step's key file can't be read or is empty. The approval's use is spent; tell the owner.${logLine(logProblem)}` };
+      return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, ...logNote(logProblem), summary: `Not run: ${keyProblem} The approval's use is spent; tell the owner.${logLine(logProblem)}` };
     }
     const fill = (a) => a.replaceAll("{file}", copy ?? "").replaceAll("{sha256}", fileSha ?? "").replaceAll("{sha12}", (fileSha ?? "").slice(0, 12)).replaceAll("{target}", args.target);
     const env = {};
     for (const k of [...PASS_ENV, ...(s.env_pass ?? [])]) if (process.env[k] !== undefined) env[k] = process.env[k];
+    env.PATH = stepPath(s);
     env[s.key_env] = key;
     const mark = randomBytes(16).toString("hex");
     env[RUN_MARK] = mark;
@@ -456,7 +465,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       ...(result.error ? { error: hide(result.error).slice(0, 300) } : {}),
       ...(s.show_output ? { output: shown.slice(-8000) } : { output_bytes: Buffer.byteLength(shown), output_kept: "in the gate's own folder (run-output), for the owner" }),
       ...logNote(logProblem),
-      summary: `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. The key stayed with the gate.${logLine(logProblem)}`,
+      summary: `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. ${s.show_output ? "The key's exact text is hidden in the output here; another form of it (encoded, or in pieces) would not be." : "The key went only to that program, and none of its output is shown here."} What the program did with the key, the gate can't see.${logLine(logProblem)}`,
     };
   }
 

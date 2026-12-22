@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +40,7 @@ const LATER = 3 * 60_000;
 const STEP = { step: "s", target: "npm:p@1.0.0" };
 /** A gate whose policy lists one step, "s", which runs this script, and an approval for STEP's target. */
 async function stepGate(script, { keyText = "npm_TESTKEY_" + "x".repeat(24), ...over } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "log-problem-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "log-problem-")));
   const key = join(root, "key");
   await writeFile(key, keyText);
   const prog = join(root, "prog.mjs");

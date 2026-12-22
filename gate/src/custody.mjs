@@ -7,7 +7,14 @@
 // system resolves links, junctions and short names. Only a part that doesn't exist yet is walked past; any other error
 // (no access, a loop), a link that leads nowhere yet, and a path where nothing exists at all refuse, so the check never
 // passes on a path it couldn't read.
-import { lstat, realpath, stat } from "node:fs/promises";
+//
+// What it judges is the place: folders known to be open to sessions or copied off the computer (a team folder, a rules
+// folder, the user's Downloads, Documents and Desktop, a cloud-sync folder) and the folders the policy's
+// session_folders names. It can't ask the system who may read a file, so a place that passes isn't proven safe: the
+// README says so. A step's key file is judged more strictly: no link anywhere on its path, no second name, not inside a
+// git repository, not on a network path. It is judged at the start and again right where the key is read (readKeyFile).
+import { constants } from "node:fs";
+import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 const ABSENT = new Set(["ENOENT", "ENOTDIR"]);
@@ -59,17 +66,36 @@ async function realOrNearest(path) {
   }
 }
 
-/** Why `path` is a place sessions can reach (a sentence naming `what`), or null. With `file`, the path is a key file:
- * its own real place is judged (a key file that is itself a link is followed), and a second name (a hard link, which a
- * real path can't show) is refused. `windows` judges names as Windows reads them (trailing dots and spaces dropped). */
-export async function custodyProblem(path, what, { file = false, windows = process.platform === "win32" } = {}) {
+// A path's parts, as names are compared: Windows drops a name's trailing dots and spaces, so there "Downloads." and
+// "Downloads " are Downloads; letter case never tells two names apart here, which can only refuse more.
+const partsOf = (full, windows) =>
+  full
+    .split(/[\\/]+/)
+    .filter(Boolean)
+    .map((part) => ((windows ? part.replace(/[. ]+$/, "") : part) || part).toLowerCase());
+
+// The user's own folders that sessions, browsers and other programs commonly open.
+const USER_FOLDERS = new Map([["downloads", "Downloads"], ["documents", "Documents"], ["my documents", "Documents"], ["desktop", "Desktop"]]);
+// Folders that a sync program copies off the computer, by the names those programs give them.
+const SYNC_FOLDER = /^(onedrive( ?- ?.+)?|dropbox( \(.+\))?|google ?drive( .+)?|my drive|icloud ?drive|mobile documents|cloudstorage|box( sync)?|nextcloud|owncloud|pcloud ?drive|mega( ?sync)?|proton ?drive)$/;
+// OneDrive's own settings name its folders, whatever they are called.
+const SYNC_SETTINGS = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
+const KEY_MAX_BYTES = 65536;
+
+/** Why `path` is a place sessions can reach (a sentence naming `what`), or null. With `file`, the path is a key file,
+ * judged more strictly (above); with `present`, one that isn't there is refused too. `sessionFolders`: the folders the owner says sessions are given. `windows` judges names
+ * as Windows reads them (trailing dots and spaces dropped). */
+export async function custodyProblem(path, what, { file = false, present: mustExist = false, windows = process.platform === "win32", sessionFolders = [], env = process.env } = {}) {
   // A ".." after a link goes up from where the link leads, while resolve() would drop it as text: refused outright.
   if (String(path).split(/[\\/]+/).includes("..")) return `${what} has a ".." part, which a link before it could send anywhere. Give the full path without one.`;
   if (file) {
+    if (/^[\\/]{2}/.test(String(path))) return `${what} is on a network path, which other computers can reach. Put it on this computer's own disk, in a folder of its own.`;
     try {
       const st = await stat(path);
+      if (!st.isFile()) return `${what} isn't a plain file.`;
       if (st.nlink > 1) return `${what} has a second name (a hard link), so it may also sit somewhere sessions reach. Give the key a file with one name only.`;
     } catch (e) {
+      if (mustExist && e?.code === "ENOENT" && !(await present(path))) return `${what} is missing.`;
       if (e?.code !== "ENOENT") return `${what} can't be checked (${String(e?.code ?? "error")}). Put it where the gate can read it, outside any team folder and outside Downloads.`;
     }
   }
@@ -81,26 +107,93 @@ export async function custodyProblem(path, what, { file = false, windows = proce
     if (e?.code === "ENOROOT") return `${what} is on a path where nothing exists, not even its drive or root, so it can't be judged. Put it in a folder of its own that exists, outside any team folder and outside Downloads.`;
     return `${what} can't be checked: where it really leads couldn't be read (${String(e?.code ?? "error")}). Put it in a folder of its own that the gate can read, outside any team folder and outside Downloads.`;
   }
-  for (const full of new Set([resolve(path), real])) {
+  const written = resolve(path);
+  // Each named folder counts as written and where it really leads; one that can't be judged refuses the path.
+  const closed = [];
+  const synced = SYNC_SETTINGS.map((k) => env?.[k]?.trim()).filter(Boolean);
+  for (const [list, why] of [[sessionFolders, "session"], [synced, "sync"]])
+    for (const folder of list) {
+      closed.push([partsOf(resolve(folder), windows), why]);
+      try {
+        closed.push([partsOf(await realOrNearest(folder), windows), why]);
+      } catch (e) {
+        if (why === "session") return `${what} can't be checked: one of the policy's session_folders couldn't be judged (${String(e?.code ?? "error")}). Name each by its real path.`;
+      }
+    }
+  for (const full of new Set([written, real])) {
     let problem;
     try {
-      problem = await judge(full, what, windows);
+      problem = await judge(full, what, windows, closed, file);
     } catch (e) {
       return `${what} can't be checked: a folder above it couldn't be read (${String(e?.code ?? "error")}). Put it in a folder of its own that the gate can read, outside any team folder and outside Downloads.`;
     }
     if (problem) return problem;
   }
+  // A key file's path is its real path: a link on it could be pointed elsewhere after this look. Windows spells one
+  // name in either letter case, so only there the case may differ.
+  const same = windows ? written.toLowerCase() === real.toLowerCase() : written === real;
+  if (file && !same) return `${what} is reached through a link, or by another spelling of its path. Write the file's real, full path in the policy.`;
   return null;
 }
 
-async function judge(full, what, windows) {
-  // Windows drops a name's trailing dots and spaces, so there "Downloads." and "Downloads " are Downloads.
-  const name = (part) => (windows ? part.replace(/[. ]+$/, "") : part).toLowerCase();
-  if (full.split(/[\\/]+/).some((part) => name(part) === "downloads"))
-    return `${what} is under a Downloads folder, which sessions and other programs can reach. Put it in a folder of its own, outside any team folder and outside Downloads.`;
+/** Reads a step's key: { key } or { problem } (a sentence that names no path and holds nothing of the file). The place
+ * is judged before the file is opened and after; the bytes come from the opened file, which must be the plain,
+ * single-named file that sits at the judged path. On Linux the system says where the opened file is; elsewhere the
+ * file at the path is compared with the opened one, which leaves a program that keeps swapping the folder a moment
+ * between two looks. */
+export async function readKeyFile(path, what, opts = {}) {
+  const look = () => custodyProblem(path, what, { ...opts, file: true, present: true });
+  const before = await look();
+  if (before) return { problem: before };
+  let fh;
+  try {
+    fh = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    return { problem: `${what} can't be opened (${String(e?.code ?? "error")}).` };
+  }
+  try {
+    const held = await fh.stat({ bigint: true });
+    if (!held.isFile()) return { problem: `${what} isn't a plain file.` };
+    if (held.nlink !== 1n) return { problem: `${what} has a second name (a hard link), so it may also sit somewhere sessions reach.` };
+    if (held.size > BigInt(KEY_MAX_BYTES)) return { problem: `${what} is larger than a key should be (${KEY_MAX_BYTES} bytes at most).` };
+    const key = (await fh.readFile("utf8")).trim();
+    if (process.platform === "linux" && (await readlink(`/proc/self/fd/${fh.fd}`)) !== resolve(path)) return { problem: `${what} isn't where the policy says: the opened file sits somewhere else.` };
+    const now = await lstat(path, { bigint: true });
+    // The device number is left out on Windows, where the two looks can report it in different widths.
+    if (!now.isFile() || now.ino !== held.ino || (process.platform !== "win32" && now.dev !== held.dev)) return { problem: `${what} changed place while it was read.` };
+    const after = await look();
+    if (after) return { problem: after };
+    if (!key) return { problem: `${what} is empty.` };
+    return { key };
+  } catch (e) {
+    return { problem: `${what} can't be read (${String(e?.code ?? "error")}).` };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+async function judge(full, what, windows, closed, file) {
+  const parts = partsOf(full, windows);
+  for (const part of parts) {
+    if (USER_FOLDERS.has(part))
+      return `${what} is under a ${USER_FOLDERS.get(part)} folder, which sessions and other programs can reach. Put it in a folder of its own, outside any team folder and outside Downloads, Documents and Desktop.`;
+    if (SYNC_FOLDER.test(part)) return `${what} is under a folder that a cloud-sync program copies off this computer. Put it in a folder of its own that nothing syncs.`;
+  }
+  for (const [root, why] of closed)
+    if (root.length <= parts.length && root.every((part, i) => part === parts[i]))
+      return why === "session"
+        ? `${what} is inside a folder the policy lists as one that sessions are given (session_folders). Put it in a folder of its own.`
+        : `${what} is under a folder that a cloud-sync program copies off this computer. Put it in a folder of its own that nothing syncs.`;
   for (let d = full; ; d = dirname(d)) {
     if ((await isA(join(d, "messages"), "dir")) && (await isA(join(d, "SEALED-FILES.txt"), "file")))
       return `${what} is inside a team folder (a folder above it holds messages and SEALED-FILES.txt), which the sessions can reach. Put it in a folder of its own, outside the team folder.`;
+    // A copy of a team folder without that list, and a folder of confirmed rules, which every session is given to read.
+    if ((await isA(join(d, "messages"), "dir")) && (await isA(join(d, "AGENTS.md"), "file")))
+      return `${what} is inside a team folder (a folder above it holds messages and AGENTS.md), which the sessions can reach. Put it in a folder of its own, outside the team folder.`;
+    if ((await isA(join(d, "RULES.md"), "file")) && (await isA(join(d, "MANIFEST.txt"), "file")))
+      return `${what} is inside a rules folder (a folder above it holds RULES.md and MANIFEST.txt), which every session is given to read. Put it in a folder of its own.`;
+    if (file && ((await isA(join(d, ".git"), "dir")) || (await isA(join(d, ".git"), "file"))))
+      return `${what} is inside a git repository, which sessions work in and which can be pushed. Put it in a folder of its own.`;
     if (dirname(d) === d) return null;
   }
 }

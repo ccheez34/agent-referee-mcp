@@ -99,13 +99,22 @@ Start: `node gate/bin/agent-referee-gate.mjs` (stdio). It refuses to start, with
     "env_pass": ["USERPROFILE", "APPDATA"],
     "timeout_seconds": 300
   }
-}
+},
+"session_folders": ["C:\\work\\team-folder"]
 ```
 
 - `action` must be one of the policy's owner-only actions, so every run needs the owner's approval. `target_prefix` is the start of every target (`npm:`, `deploy:`).
 - `program` is a full path to an executable, run without a shell; `args` may hold `{file}` (the gate's copy), `{sha256}`, `{sha12}` and `{target}`.
 - `file_dir`: a step that takes a file only takes it from directly inside this folder (not a subfolder). The gate opens the folder once, without following a link, and reaches the file from that open folder, never by its name again; a link, a file with a second name (a hard link) or a folder swapped for a link is refused. It copies the file first and hashes the copy, so the bytes approved are the bytes run. Write `file_dir` as the folder's real path: on Linux a link anywhere in it makes every run refuse. On macOS a step that takes a file is refused (there is no race-free way here yet); Linux and Windows run it.
-- `key_file` must sit where no session can read it (the gate's own folder, outside every session's sandbox). The program sees the key in `key_env`, plus `PATH`, `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, `PATHEXT`, `COMSPEC` and whatever `env_pass` names; never the gate's own settings.
+- `key_file` must sit where no session can read it (the gate's own folder, outside every session's sandbox), written as the file's real, full path. The gate judges the place when it starts and again at every run, first before the approval is spent and then right where the key is read, from the opened file. It refuses:
+  - a folder the policy's `session_folders` names (needed as soon as a policy has `steps`: the full path of every folder a session can open, `[]` if there is none; the gate can't find them out by itself);
+  - a team folder (`messages` with `SEALED-FILES.txt` or `AGENTS.md`), a rules folder (`RULES.md` with `MANIFEST.txt`), a git repository;
+  - Downloads, Documents, Desktop, and a folder a cloud-sync program copies off the computer (OneDrive, Dropbox, Google Drive, iCloud, Box and others by their usual names, and OneDrive's by its own settings);
+  - a network path, a link anywhere on the path, a file with a second name (a hard link), an empty file, one over 64 KiB.
+
+  The gate's state folder is judged by the same places (a link on its path is followed and judged), except the last line's and the git repository. **It is a check of the place only.** It doesn't ask the system who may read the file, and a sync folder under a name of its own passes. On Windows and macOS a program that keeps swapping the key's folder has a moment between two looks; on Linux the system says where the opened file is.
+- The program sees the key in `key_env`, plus `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, `PATHEXT`, `COMSPEC` and whatever `env_pass` names; never the gate's own settings. `key_env` and `env_pass` can't name a variable that changes what a program loads or runs (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `GIT_...`, `npm_config_...` and the like).
+- The program's `PATH` isn't the gate's: it holds the program's own folder, the folders `path_dirs` lists (optional, full paths) and the system's. Name only folders that no session can write.
 - A refusal never gives back the file's sha256, in the answer or in the decision log a session can read: the owner takes it himself when he approves the file.
 - `target`: after the prefix, letters, digits and `@ . _ : / + -`; not a `-` first, and no part made only of dots (`..`, `.`, `...` between `/`, `:` or `@`).
 - `show_output` (default `false`): hiding the key's exact text is only a filter (base64, reversed or spaced copies get through), so the output goes back to the session only when the owner says this step's output is safe to show.

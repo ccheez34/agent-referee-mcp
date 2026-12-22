@@ -28,6 +28,10 @@ const edPow = (b, e) => {
 const edInv = (a) => edPow(a, ED_P - 2n);
 const ED_D = edMod(-121665n * edInv(121666n));
 const ED_SQRT_M1 = edPow(2n, (ED_P - 1n) / 4n);
+// Environment names a step may not be given: they change what a program loads or runs (or whether it checks who it
+// talks to), or they are the gate's own.
+const STEERS = /^(path|pathext|comspec|systemroot|windir|temp|tmp|tmpdir|shell|ifs|env|bash_env|zdotdir|psmodulepath|node_options|node_path|node_tls_reject_unauthorized|ld_.*|dyld_.*|python(path|home|startup|inspect)|perl5(lib|opt|db)|perllib|ruby(opt|lib)|(jdk_|_)?java_(tool_)?options|classpath|dotnet_startup_hooks|cor(eclr)?_.*|git_.*|npm_config_.*|gate_.*|ar_step_run)$/i;
+
 /** Decodes a 32-byte encoding: { point } or { problem }. */
 export function edDecode(bytes) {
   if (bytes.length !== 32) return { problem: "not 32 bytes" };
@@ -180,6 +184,7 @@ export function loadPolicy(text, pinnedSha256) {
   // its arguments, and where the key is. The key itself is never in the policy.
   const steps = p.steps ?? {};
   const ABS = /^(\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/;
+  const absList = (v) => Array.isArray(v) && v.every((d) => typeof d === "string" && ABS.test(d));
   if (typeof steps !== "object" || Array.isArray(steps)) problems.push("steps must map each step's name to its settings, or be left out.");
   else
     for (const [name, s] of Object.entries(steps)) {
@@ -198,10 +203,19 @@ export function loadPolicy(text, pinnedSha256) {
       if (s.file_dir !== undefined && (typeof s.file_dir !== "string" || !ABS.test(s.file_dir))) problems.push(`${at}.file_dir must be a full path, or left out for a step that takes no file.`);
       if (s.env_pass !== undefined && (!Array.isArray(s.env_pass) || !s.env_pass.every((v) => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(v))))
         problems.push(`${at}.env_pass must list environment variable names the program may also see.`);
+      // Names that decide what the program loads or runs, or that the gate sets itself. Letter case doesn't tell two
+      // names apart on Windows, so it doesn't here.
+      for (const [field, names] of [["key_env", [s.key_env]], ["env_pass", Array.isArray(s.env_pass) ? s.env_pass : []]])
+        for (const v of names) if (typeof v === "string" && STEERS.test(v)) problems.push(`${at}.${field} names ${v}, which can change what the program loads or runs, or is the gate's own; it is refused.`);
+      if (Array.isArray(s.env_pass) && typeof s.key_env === "string" && s.env_pass.some((v) => typeof v === "string" && v.toLowerCase() === s.key_env.toLowerCase())) problems.push(`${at}.env_pass names key_env's variable, which holds the key; leave it out.`);
+      if (s.path_dirs !== undefined && !(absList(s.path_dirs) && s.path_dirs.every((d) => !/[;:"]/.test(d.replace(/^[A-Za-z]:/, ""))))) problems.push(`${at}.path_dirs must list full paths of folders (one folder each), or be left out.`);
       if (s.show_output !== undefined && typeof s.show_output !== "boolean") problems.push(`${at}.show_output must be true or false (default false: the output stays in the gate's folder).`);
       const t = s.timeout_seconds ?? 300;
       if (!Number.isInteger(t) || t < 1 || t > 3600) problems.push(`${at}.timeout_seconds must be a whole number from 1 to 3600.`);
     }
+  // The gate can't see which folders sessions are given, so a policy with steps must say (an empty list says none).
+  if (p.session_folders !== undefined && !absList(p.session_folders)) problems.push("session_folders must list full paths: every folder a session can open. The gate refuses its state folder and any key file inside one.");
+  else if (p.session_folders === undefined && steps && typeof steps === "object" && Object.keys(steps).length) problems.push("steps needs session_folders: the full path of every folder a session can open, so the gate can refuse a key file inside one ([] if there is none).");
   const stale = p.lock_stale_minutes ?? 30;
   if (!Number.isInteger(stale) || stale < 1) problems.push("lock_stale_minutes must be a whole number, at least 1.");
   if (problems.length) throw new Error(`The policy has problems, so the gate won't start:\n- ${problems.join("\n- ")}`);
@@ -212,6 +226,7 @@ export function loadPolicy(text, pinnedSha256) {
     approval_max_hours: maxHours,
     canary: canary ? { decoy_dir: canary.decoy_dir, blocked_url: canary.blocked_url, max_age_hours: canary.max_age_hours ?? 24 } : null,
     lock_stale_minutes: stale,
+    session_folders: p.session_folders ?? [],
     steps: typeof steps === "object" && !Array.isArray(steps) ? steps : {},
     done,
     budgets: { daily_usd: budgets.daily_usd ?? {}, default_daily_usd: budgets.default_daily_usd ?? 0 },

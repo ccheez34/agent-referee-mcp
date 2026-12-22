@@ -2,7 +2,7 @@
 // not sit inside a team folder (one holding messages and SEALED-FILES.txt) or under a Downloads folder.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { custodyProblem } from "../src/custody.mjs";
@@ -88,7 +88,7 @@ test("a key file is judged by its own real place: a key file that is a link into
   await mkdir(join(team, "keys"));
   const inTeam = join(team, "keys", "npm.token");
   await writeFile(inTeam, "made-up\n");
-  const outside = await mkdtemp(join(tmpdir(), "custody-keys-"));
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "custody-keys-")));
   let linked = false;
   try {
     await symlink(inTeam, join(outside, "npm.token"), "file");
@@ -114,7 +114,7 @@ const posixLinks = { skip: process.platform === "win32" && "links need a privile
 test("a link that leads nowhere yet is refused, as the folder itself, on its path, or as a key file; plain paths not made yet still pass", posixLinks, async () => {
   const { symlink } = await import("node:fs/promises");
   const team = await teamFolder();
-  const outside = await mkdtemp(join(tmpdir(), "custody-dangling-"));
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "custody-dangling-")));
   await symlink(join(team, "gate-not-yet"), join(outside, "state-link"));
   assert.match(await custodyProblem(join(outside, "state-link"), "GATE_STATE_DIR"), /a link on its path that leads nowhere yet/);
   assert.match(await custodyProblem(join(outside, "state-link", "deeper"), "GATE_STATE_DIR"), /leads nowhere yet/);
