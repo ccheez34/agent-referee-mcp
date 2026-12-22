@@ -7,7 +7,8 @@ import { existsSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { custodyProblem, readKeyFile } from "../src/custody.mjs";
+import { custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem } from "../src/custody.mjs";
+import { runContained } from "../src/steprun.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { gate, approval, policyObject } from "./helpers.mjs";
@@ -120,6 +121,42 @@ test("readKeyFile gives a plain file's key, and refuses a missing, empty, oversi
   assert.equal((await read(join(root, "edge"))).key.length, 65536);
 });
 
+// How Windows PowerShell 5.1's ">" and other editors save text: UTF-16 with its mark, either byte order, or without one.
+const utf16 = (text, { be = false, mark = true } = {}) => {
+  const b = Buffer.from((mark ? "\ufeff" : "") + text, "utf16le");
+  return be ? b.swap16() : b;
+};
+test("a key file that isn't plain UTF-8 text is refused, with nothing of it in the answer; UTF-8 with its mark still reads", async () => {
+  const root = await fresh();
+  const p = join(root, "npm.token");
+  for (const [name, bytes] of [
+    ["UTF-16", utf16(KEY + "\r\n")], ["UTF-16, big end first", utf16(KEY, { be: true })], ["UTF-16 without its mark", utf16(KEY, { mark: false })], ["the same, big end first", utf16(KEY, { be: true, mark: false })],
+    ["a control character", KEY + "\u001b" + "x"], ["DEL", KEY + "\u007f" + "x"], ["a C1 control", KEY + "\u0085" + "x"], ["bytes that aren't UTF-8", Buffer.concat([Buffer.from(KEY), Buffer.from([0xe9, 0x41])])],
+  ]) {
+    await writeFile(p, bytes);
+    const r = await readKeyFile(p, "The key file", { env: {} });
+    assert.equal(r.key, undefined, name);
+    assert.match(r.problem, /isn't plain UTF-8 text/, name);
+    assert.ok(!r.problem.includes("MADEUP") && !r.problem.includes("M\u0000A"), name);
+  }
+  for (const text of ["\ufeff" + KEY + "\r\n", KEY + "\n", "\t" + KEY + " "]) {
+    await writeFile(p, text);
+    assert.deepEqual(await readKeyFile(p, "The key file", { env: {} }), { key: KEY });
+  }
+  await writeFile(p, "line one\nline two\tend\r\nclé\n");
+  assert.equal((await readKeyFile(p, "The key file", { env: {} })).key, "line one\nline two\tend\r\nclé", "a key of several lines, or with letters past ASCII, is text too");
+});
+
+test("a program that can't be started comes back as a kind of error only, never the system's message", async () => {
+  const root = await fresh();
+  const base = { args: [], cwd: root, timeoutMs: 5000, mark: "m", windows: false };
+  const spelled = KEY.split("").join("\u0000");
+  const thrown = await runContained({ ...base, program: process.execPath, env: { STEP_KEY: spelled } });
+  assert.deepEqual([thrown.error, thrown.not_started, thrown.code], ["the program couldn't be started (ERR_INVALID_ARG_VALUE)", true, null]);
+  const missing = await runContained({ ...base, program: join(root, "no-such-program"), env: { STEP_KEY: KEY } });
+  assert.deepEqual([missing.error, missing.not_started, missing.code], ["the program couldn't be started (ENOENT)", true, null]);
+});
+
 // Runs fn with `before` and `after` placed right around the one opening of the key file.
 async function whileOpening(p, { before, after }, fn) {
   const fsp = createRequire(import.meta.url)("node:fs/promises");
@@ -191,6 +228,14 @@ async function stepGate({ stepOver = {}, policyOver = {}, body } = {}) {
   const g = await gate({ policy: loadPolicy(text, sha256OfText(text)), records: [approval({ action: "publish", target: "npm:p@1.0.0", target_sha256: null })] });
   return { root, keyFile, marker, g, run: () => g.call("run_step", { step: "go", target: "npm:p@1.0.0" }) };
 }
+// The gate's own start, with a policy of one step whose key sits in a folder of its own.
+async function startWith({ session_folders, step }) {
+  const safe = await fresh();
+  const steps = { go: { action: "publish", target_prefix: "npm:", program: process.execPath, args: [], key_file: join(safe, "npm.token"), key_env: "STEP_KEY", ...step } };
+  const text = JSON.stringify(policyObject({ steps, session_folders }));
+  await writeFile(join(safe, "policy.json"), text);
+  return loadGateConfig({ GATE_POLICY: join(safe, "policy.json"), GATE_POLICY_SHA256: sha256OfText(text), GATE_MEMBER: "3.0", GATE_APPROVALS_FILE: join(safe, "approvals.json"), GATE_STATE_DIR: join(safe, "state") });
+}
 const ran = async (s) => JSON.parse(await readFile(s.marker, "utf8"));
 
 test("a key folder swapped for a link after the start runs nothing and spends nothing; put back, the same approval runs the step", async () => {
@@ -243,6 +288,82 @@ test("the start and every run use the policy's session_folders", async () => {
   await writeFile(join(safe, "policy.json"), text);
   const env = { GATE_POLICY: join(safe, "policy.json"), GATE_POLICY_SHA256: sha256OfText(text), GATE_MEMBER: "3.0", GATE_APPROVALS_FILE: join(safe, "approvals.json"), GATE_STATE_DIR: join(safe, "state") };
   await assert.rejects(loadGateConfig(env), /key file of step "go" is inside a folder the policy lists/);
+});
+
+test("a key file saved as UTF-16 runs nothing, shows nothing of the key and spends nothing; saved again as text, the same approval runs the step", async () => {
+  const s = await stepGate();
+  await writeFile(s.keyFile, utf16(KEY + "\r\n"));
+  const r = await s.run();
+  assert.equal(r.ran, false, JSON.stringify(r));
+  assert.match(r.summary, /isn't plain UTF-8 text.*No approval was spent/);
+  assert.ok(!/MADEUP|M\\?.{0,5}A\\?.{0,5}D/.test(JSON.stringify(r)), "no piece of the key, however it is spelled");
+  await writeFile(s.keyFile, KEY);
+  assert.equal((await s.run()).ran, true);
+  assert.equal((await ran(s)).key, KEY);
+});
+
+test("a step whose program isn't there says that nothing ran, that the approval is spent, and no path", { skip: WIN && "on Windows the launcher starts first" }, async () => {
+  const s = await stepGate({ stepOver: { program: "/usr/bin/no-such-program-here" } });
+  const r = await s.run();
+  assert.deepEqual([r.allowed, r.ran, r.exit_code, r.error], [true, false, null, "the program couldn't be started (ENOENT)"]);
+  assert.match(r.summary, /^Not run: the program couldn't be started \(ENOENT\)\. The approval's use is spent/);
+  assert.ok(!JSON.stringify(r).includes("no-such-program"));
+  const line = JSON.parse((await readFile(join(s.g.dir, "state", "decisions.jsonl"), "utf8")).trimEnd().split("\n").at(-1));
+  assert.deepEqual([line.ran, line.why], [false, "not started"]);
+});
+
+test("a step's program, its path_dirs and the full paths in its args may not sit where sessions reach, at the start and at every run", async () => {
+  const work = await fresh();
+  const safe = await fresh();
+  const at = (over) => ({ key_file: join(safe, "npm.token"), program: process.execPath, args: [], ...over });
+  const look = (step, opts) => stepProblem(at(step), "the step", { env: {}, sessionFolders: [work], ...opts });
+  await writeFile(join(safe, "npm.token"), KEY);
+  assert.equal(await look({ args: [join(safe, "step.mjs"), "{file}", "--flag", "plain", "https://registry.example/", "--registry=https://registry.example/"], path_dirs: [safe] }), null);
+  for (const [step, why] of [
+    [{ program: join(work, "tool") }, /^The program of the step is inside a folder the policy lists/],
+    [{ path_dirs: [safe, join(work, "bin")] }, /^A folder in the path_dirs of the step is inside a folder the policy lists/],
+    [{ args: ["-x", join(work, "step.mjs")] }, /^A path in the args of the step is inside a folder the policy lists/],
+    [{ args: ["--config=" + join(work, "tool.json")] }, /^A path in the args of the step/],
+    [{ args: [join(safe, "Downloads", "step.mjs")] }, /under a Downloads folder/],
+    [{ args: ["C:\\tools\\Documents\\step.mjs"] }, /under a Documents folder/],
+    [{ args: ["--config=\\\\server\\share\\Desktop\\tool.json"] }, /under a Desktop folder/],
+    [{ key_file: join(work, "npm.token") }, /^The key file of the step is inside a folder the policy lists/],
+  ]) {
+    const p = await look(step);
+    assert.match(p ?? "passed", why, JSON.stringify(step));
+    assert.ok(!p.includes(work) && !p.includes(safe), "no path in the answer");
+    if (!step.key_file) assert.match(p, /A session that can write there could change what gets the key\.$/);
+  }
+  assert.equal(await look({ key_file: join(work, "npm.token") }, { key: false }), null, "the key file is left to readKeyFile");
+  await symlink(work, join(safe, "linked"), "junction");
+  assert.match((await look({ args: [join(safe, "linked", "step.mjs")] })) ?? "passed", /inside a folder the policy lists/, "through a link");
+
+  const s = await stepGate({ stepOver: { args: [join(work, "step.mjs")] }, policyOver: { session_folders: [work] } });
+  await writeFile(join(work, "step.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(s.marker)}, process.env.STEP_KEY);`);
+  const r = await s.run();
+  assert.equal(r.ran, false, JSON.stringify(r));
+  assert.match(r.summary, /A path in the args of the step is inside.*No approval was spent/);
+  assert.ok(!existsSync(s.marker), "a script a session could write never got the key");
+  await assert.rejects(startWith({ session_folders: [work], step: at({ args: [join(work, "step.mjs")] }) }), /A path in the args of step "go" is inside a folder the policy lists/);
+});
+
+test("a session folder that isn't there, isn't a folder or is spelled with .. stops the start and every run, and is named by its number only", async () => {
+  const work = await fresh();
+  await writeFile(join(work, "file"), "x");
+  assert.equal(await sessionFoldersProblem([]), null);
+  assert.equal(await sessionFoldersProblem([work, work]), null);
+  for (const [folder, why] of [[join(work, "wrok"), /^Folder 2 of the policy's session_folders isn't there/], [join(work, "file"), /^Folder 2 .* isn't a folder/], [join(work, "file", "deeper"), /^Folder 2 .* isn't there/], [work + "/a/../", /^Folder 2 .* has a "\.\." part/]]) {
+    const p = await sessionFoldersProblem([work, folder]);
+    assert.match(p ?? "passed", why);
+    assert.ok(!p.includes(work), "no path in the answer");
+  }
+  await assert.rejects(startWith({ session_folders: [join(work, "wrok")] }), /Folder 1 of the policy's session_folders isn't there/);
+  await startWith({ session_folders: [work] });
+  const s = await stepGate({ policyOver: { session_folders: [work] } });
+  await rename(work, work + "-moved");
+  assert.match((await s.run()).summary, /session_folders isn't there.*No approval was spent/);
+  await rename(work + "-moved", work);
+  assert.equal((await s.run()).ran, true, "back in its place, the same approval runs the step");
 });
 
 test("the step's PATH holds its program's folder, the system's and path_dirs, never the gate's own", async () => {

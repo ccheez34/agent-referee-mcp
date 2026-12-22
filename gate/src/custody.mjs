@@ -164,6 +164,9 @@ export async function readKeyFile(path, what, opts = {}) {
     const after = await look();
     if (after) return { problem: after };
     if (!key) return { problem: `${what} is empty.` };
+    // Saved as UTF-16 (as Windows PowerShell 5.1's ">" does), a key reads here as letters with NULs between them, or
+    // with U+FFFD where the bytes weren't UTF-8. No program can start with it, and the system's error would quote it.
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd]/.test(key)) return { problem: `${what} isn't plain UTF-8 text (saved as UTF-16, perhaps). Save the key again as plain UTF-8 text.` };
     return { key };
   } catch (e) {
     return { problem: `${what} can't be read (${String(e?.code ?? "error")}).` };
@@ -171,6 +174,44 @@ export async function readKeyFile(path, what, opts = {}) {
     await fh.close().catch(() => {});
   }
 }
+
+/** Why the policy's session_folders can't be relied on (a sentence that names none of them), or null. Each has to be a
+ * folder that is there: one wrong letter would name a folder nobody uses, and the real one would go unguarded. */
+export async function sessionFoldersProblem(folders) {
+  for (const [i, folder] of (folders ?? []).entries()) {
+    const which = `Folder ${i + 1} of the policy's session_folders`;
+    if (String(folder).split(/[\\/]+/).includes("..")) return `${which} has a ".." part. Give its full path without one.`;
+    try {
+      if (!(await stat(folder)).isDirectory()) return `${which} isn't a folder. Check its spelling.`;
+    } catch (e) {
+      return ABSENT.has(e?.code) ? `${which} isn't there. Check its spelling, or take it off the list.` : `${which} can't be checked (${String(e?.code ?? "error")}).`;
+    }
+  }
+  return null;
+}
+
+/** Why a step can't be trusted with its key, or null: the key file's place, and the place of everything the policy names
+ * for the step to run (its program, its path_dirs, and every argument that is a full path or ends in one after "="). A
+ * session that can write one of those can change what gets the key. `key: false` leaves the key file out (it is read,
+ * and judged, by readKeyFile). */
+export async function stepProblem(step, what, { key = true, ...opts } = {}) {
+  if (key) {
+    const p = await custodyProblem(step.key_file, `The key file of ${what}`, { ...opts, file: true });
+    if (p) return p;
+  }
+  const places = [[step.program, "The program"], ...(step.path_dirs ?? []).map((d) => [d, "A folder in the path_dirs"])];
+  for (const arg of step.args ?? []) {
+    const path = FULL_PATH.exec(arg)?.[1];
+    if (path) places.push([path, "A path in the args"]);
+  }
+  for (const [path, which] of places) {
+    const p = await custodyProblem(path, `${which} of ${what}`, opts);
+    if (p) return `${p} A session that can write there could change what gets the key.`;
+  }
+  return null;
+}
+// An argument that is a full path, or a flag's value that is one (--config=/etc/tool.json).
+const FULL_PATH = /^(?:-[^=]*=)?((?:\/|[A-Za-z]:[\\/]|\\\\)[^]*)$/;
 
 async function judge(full, what, windows, closed, file) {
   const parts = partsOf(full, windows);

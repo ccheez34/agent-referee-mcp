@@ -5,12 +5,19 @@
 - **A step's key is guarded more closely.** `run_step` judges where the key file and the gate's state folder sit at every
   run, not only when the gate starts, and reads the key from the opened file. Before, a key folder swapped for a link
   after the start was used. A misplaced or missing key file is now refused before the approval is spent.
+- **A key file that isn't plain UTF-8 text is refused before the approval is spent.** In 0.8.4 and 0.8.5, a key saved as
+  UTF-16 (as Windows PowerShell 5.1's `>` does) made the program's start fail, and the error returned to the session held
+  part of the key. A failed start now returns the kind of error only, and says that nothing ran. If a step of yours ever
+  answered with an error about an invalid environment value, replace its key.
+- **What a step runs is judged like its key's place:** `program`, `path_dirs` and the full paths in `args` can't sit in a
+  folder sessions are given.
 - **More places are refused** for a key file and the state folder: Documents, Desktop, cloud-sync folders, a rules folder,
   a team folder's copy, and every folder the policy's new `session_folders` names. A key file is also refused in a git
   repository, on a network path and behind any link. It stays a check of the place: it doesn't ask the system who may read
   the file.
-- **To change when you update:** a policy with `steps` must now have `session_folders`, and a gate whose state folder sits
-  in one of the places above won't start until it is moved. Policies without `steps` need no change.
+- **To change when you update:** a policy with `steps` must now have `session_folders`, each a folder that exists,
+  and a gate whose state folder sits in one of the places above won't start until it is moved. Move that folder whole: it
+  holds the approvals already used. Policies without `steps` need no other change.
 - **A step's program no longer gets the gate's own `PATH`,** which can hold folders any program can write, but its own
   folder, the system's and the ones the step's new `path_dirs` lists. `key_env` and `env_pass` can't name variables that
   change what a program loads or runs.

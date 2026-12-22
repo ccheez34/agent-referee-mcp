@@ -331,12 +331,15 @@ export function hideKey(text, key, { minPiece = 4 } = {}) {
   return t;
 }
 
+// Only the kind of a start error: the system's own message can quote the environment (the key in it) or a path.
+const startError = (what, e) => `${what} (${/^[A-Z0-9_]{1,40}$/.test(String(e?.code)) ? e.code : "error"})`;
+
 export async function runContained({ program, args, env, cwd, timeoutMs, mark, scratchDir = cwd, windows = process.platform === "win32" }) {
   let launch;
   try {
     launch = windows ? await windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envNames: Object.keys(env) }) : { file: program, argv: args };
   } catch (e) {
-    return { code: null, error: `the launcher could not be written: ${String(e?.message ?? e)}`, out: "", timed_out: false };
+    return { code: null, error: startError("the launcher could not be written", e), not_started: true, out: "", timed_out: false };
   }
   return await new Promise((resolve) => {
     // Each stream kept on its own (see hideKey), each cut to its last 200,000 characters past 400,000.
@@ -362,7 +365,7 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
       // is a backstop, with two minutes more for the launcher's own start (its first compile on a cold machine is slow).
       child = spawn(launch.file, launch.argv, { env, cwd, shell: false, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
-      resolve({ code: null, error: String(e?.message ?? e), out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: false });
+      resolve({ code: null, error: startError("the program couldn't be started", e), not_started: true, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: false });
       return;
     }
     const timer = setTimeout(() => {
@@ -382,7 +385,7 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", take("stdout"));
     child.stderr.on("data", take("stderr"));
-    child.on("error", (e) => finish({ code: null, error: String(e?.message ?? e) }));
+    child.on("error", (e) => finish(child.pid ? { code: null, error: startError("the program had an error", e) } : { code: null, error: startError("the program couldn't be started", e), not_started: true }));
     child.on("exit", (code, signal) => {
       if (!windows && child.pid) {
         try {

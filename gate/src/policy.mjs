@@ -214,7 +214,7 @@ export function loadPolicy(text, pinnedSha256) {
       if (!Number.isInteger(t) || t < 1 || t > 3600) problems.push(`${at}.timeout_seconds must be a whole number from 1 to 3600.`);
     }
   // The gate can't see which folders sessions are given, so a policy with steps must say (an empty list says none).
-  if (p.session_folders !== undefined && !absList(p.session_folders)) problems.push("session_folders must list full paths: every folder a session can open. The gate refuses its state folder and any key file inside one.");
+  if (p.session_folders !== undefined && !absList(p.session_folders)) problems.push("session_folders must list full paths: every folder a session can open. The gate refuses its state folder, any key file and anything a step runs inside one.");
   else if (p.session_folders === undefined && steps && typeof steps === "object" && Object.keys(steps).length) problems.push("steps needs session_folders: the full path of every folder a session can open, so the gate can refuse a key file inside one ([] if there is none).");
   const stale = p.lock_stale_minutes ?? 30;
   if (!Number.isInteger(stale) || stale < 1) problems.push("lock_stale_minutes must be a whole number, at least 1.");

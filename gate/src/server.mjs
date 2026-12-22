@@ -2,7 +2,7 @@
 // for the steps the rules govern. It reads the owner's approvals and checks receipts offline. It holds no key that
 // can sign and no token: it can refuse or allow, never approve.
 import { readFile } from "node:fs/promises";
-import { custodyProblem } from "./custody.mjs";
+import { custodyProblem, sessionFoldersProblem, stepProblem } from "./custody.mjs";
 import { runStdio } from "../../src/protocol.mjs";
 import { loadPolicy } from "./policy.mjs";
 import { GateState } from "./state.mjs";
@@ -26,10 +26,10 @@ export async function loadGateConfig(env = process.env) {
   const file = env.GATE_APPROVALS_FILE?.trim() || null;
   if (!url && !file) throw new Error("Set GATE_APPROVALS_URL (the owner's approvals service) or GATE_APPROVALS_FILE.");
   // 0.8.4: the gate's state and the steps' keys must sit where no session reaches them (custody.mjs says how it judges).
-  // run_step judges both again at every run.
+  // So must what a step runs, since it gets the key. run_step judges all of it again at every run.
   const where = { sessionFolders: policy.session_folders, env };
-  const problems = [await custodyProblem(stateDir, "GATE_STATE_DIR", where)];
-  for (const [name, step] of Object.entries(policy.steps ?? {})) if (step?.key_file) problems.push(await custodyProblem(step.key_file, `The key file of step "${name}"`, { ...where, file: true }));
+  const problems = [await sessionFoldersProblem(policy.session_folders), await custodyProblem(stateDir, "GATE_STATE_DIR", where)];
+  for (const [name, step] of Object.entries(policy.steps ?? {})) if (step?.key_file) problems.push(await stepProblem(step, `step "${name}"`, where));
   const custody = problems.filter(Boolean);
   if (custody.length) throw new Error(custody.join(" "));
   return { policy, stateDir, member, approvalsSource: { url, file } };

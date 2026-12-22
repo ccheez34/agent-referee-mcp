@@ -177,10 +177,14 @@ test("a run whose decision-log line can't be written says so, and the approval's
   assert.match(again.summary, /used up/);
 });
 
-test("an empty key whose decision-log line can't be written says both", async () => {
+test("a key emptied after the approval is spent, with its decision-log line unwritten, says both", async () => {
   const s = await setup();
-  await writeFile(s.policy.steps.npm_publish.key_file, "\n");
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
+  const log = g.state.log;
+  g.state.log = function (...a) {
+    writeFileSync(s.policy.steps.npm_publish.key_file, "\n");
+    return log.apply(this, a);
+  };
   const letGo = await holdLog(g);
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
   await letGo();
