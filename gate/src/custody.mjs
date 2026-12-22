@@ -205,7 +205,7 @@ export async function stepProblem(step, what, { key = true, ...opts } = {}) {
     if (path) places.push([path, "A path in the args"]);
   }
   for (const [path, which] of places) {
-    const p = await custodyProblem(path, `${which} of ${what}`, opts);
+    const p = /^[\\/]{2}/.test(path) ? `${which} of ${what} is on a network path, which other computers can reach. Put it on this computer's own disk.` : await custodyProblem(path, `${which} of ${what}`, opts);
     if (p) return `${p} A session that can write there could change what gets the key.`;
   }
   return null;
