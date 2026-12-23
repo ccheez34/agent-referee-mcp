@@ -19,6 +19,9 @@
   caller picked which one ran.
 - **An argument that names a listed folder anywhere in its text is refused,** every stop of a chain of links is judged,
   and a program or script with a second name (a hard link) is refused outside the system's own folders.
+- **A clock that is set back no longer reopens an approval that had ended.** The gate keeps the newest time it has seen
+  (`clock-newest` in its state folder) and judges an approval's end by it. If the computer's clock was wrongly ahead for a
+  while, approvals look ended until then: the refusal says so, and the owner deletes that one file.
 - **The temp folder is refused** for keys, the state folder and what a step runs; on Linux and macOS so is a key file that
   other accounts can read or change.
 - **On Windows, a program that can't be started is now reported as not run,** not as "ran" with exit code 252.

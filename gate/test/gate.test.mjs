@@ -2,7 +2,7 @@
 // breaks its instructions must still be refused.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
@@ -34,6 +34,56 @@ test("policy: an L1 github_checks requirement must name the checks that matter",
     const text = JSON.stringify(policyObject({ done: { merge: { require: [{ level: "L1", check: "github_checks", required_checks, max_age_minutes: 60 }] } } }));
     assert.throws(() => loadPolicy(text, sha256OfText(text)), /required_checks/);
   }
+});
+
+test("a clock set back opens nothing that had ended, on any gate of the folder, and the refusal says what to do", async () => {
+  let t = NOW;
+  const target = { action: "publish", target: "npm:p@1.0.0" };
+  const a = approval({ ...target, target_sha256: null, expires_at: iso(NOW + 3_600_000) });
+  const g = await gate({ now: () => t, records: [a] });
+  t = NOW + 2 * 3_600_000;
+  const late = await g.call("check_action", target);
+  assert.match(late.summary, /expired at/);
+  assert.ok(!late.reasons.some((r) => /clock/.test(r)), "a clock that goes forward isn't named");
+  t = NOW + 60_000;
+  for (const h of [g, await gate({ now: () => t, dir: g.dir, records: [a] })]) {
+    for (const dry_run of [true, false]) {
+      const back = await h.call("check_action", { ...target, dry_run });
+      assert.equal(back.allowed, false, JSON.stringify(back));
+      assert.match(back.summary, /clock is behind the newest time.*clock-newest/);
+      assert.ok(back.reasons.some((r) => /expired at/.test(r)));
+    }
+  }
+  // The owner's way out, for a clock that was wrong and is right again.
+  await rm(join(g.dir, "state", "clock-newest"));
+  assert.equal((await g.call("check_action", target)).allowed, true);
+});
+
+test("a clock a little back names nothing and still allows; the newest time is never lowered", async () => {
+  let t = NOW;
+  const target = { action: "publish", target: "npm:p@1.0.0" };
+  const g = await gate({ now: () => t, records: [approval({ ...target, target_sha256: null }), approval({ ...target, target_sha256: null })] });
+  assert.equal((await g.call("check_action", target)).allowed, true);
+  t = NOW - 30_000;
+  const r = await g.call("check_action", target);
+  assert.equal(r.allowed, true, JSON.stringify(r));
+  assert.equal(await g.state.newestTime(t), NOW);
+  assert.equal(await g.state.newestTime(NOW + 5), NOW + 5);
+  assert.equal(await g.state.newestTime(NOW), NOW + 5);
+  assert.deepEqual((await readdir(join(g.dir, "state"))).filter((n) => /tmp/.test(n)), []);
+});
+
+test("a newest time that can't be read allows nothing", async () => {
+  const target = { action: "publish", target: "npm:p@1.0.0" };
+  const g = await gate({ records: [approval({ ...target, target_sha256: null })] });
+  for (const text of ["{}", '{"at":"soon"}', "not json", "null and more"]) {
+    await writeFile(join(g.dir, "state", "clock-newest"), text);
+    const r = await g.call("check_action", target);
+    assert.equal(r.allowed, false, text);
+    assert.match(r.summary, /can't read its own records/);
+  }
+  await writeFile(join(g.dir, "state", "clock-newest"), JSON.stringify({ at: iso(NOW) }));
+  assert.equal((await g.call("check_action", target)).allowed, true);
 });
 
 test("config: member, state folder and an https approvals source are required", async () => {

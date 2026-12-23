@@ -153,6 +153,20 @@ export class GateState {
     }
   }
 
+  /**
+   * The newest time any gate on this folder has seen, this one (ms) included: the later of the two is kept and returned.
+   * An approval's end is judged by it, so a clock that is set back opens nothing that had ended. A record that can't be
+   * read, or holds no time, throws: then no approval counts.
+   */
+  async newestTime(ms) {
+    const seen = await this.read("clock-newest");
+    const at = seen === null ? -Infinity : Date.parse(seen?.at);
+    if (Number.isNaN(at)) throw Object.assign(new Error("clock-newest holds no time"), { code: "EBADCLOCK" });
+    if (at >= ms) return at;
+    await this.writeAtomic("clock-newest", { at: new Date(ms).toISOString() });
+    return ms;
+  }
+
   async read(name) {
     try {
       return JSON.parse(await readFile(this.path(name), "utf8"));

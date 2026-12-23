@@ -174,13 +174,17 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     // A revocation, once seen, is remembered here, so removing it from the record later doesn't reopen the approval.
     for (const n of revoked) await state.createOnce(`revoked-${n}`, { seen_at: new Date(now()).toISOString() });
     let remembered;
+    let clock; // the newest time seen: a clock set back opens nothing that had ended
+    const read = now();
     try {
+      clock = await state.newestTime(read);
       remembered = new Set([...revoked, ...(await state.list("revoked-")).map((f) => f.slice("revoked-".length))]);
     } catch (e) {
       await state.log({ tool, ...extra, ...base, allowed: false, why: "state unreadable" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: `Not allowed: the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't rule out a revocation. Tell the owner.` };
     }
-    const reasons = [];
+    const behind = clock - read > skewMs ? `this computer's clock is behind the newest time this gate has seen (${new Date(clock).toISOString()}), and an approval's end is judged by that time; if the clock was wrong then and is right now, the owner deletes clock-newest in the gate's state folder` : null;
+    const reasons = behind ? [behind] : [];
     let otherSeats = 0;
     for (const a of approvals) {
       // Another seat's approval for this action isn't a candidate, and the answer doesn't name it (its nonce or target
@@ -189,7 +193,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
         otherSeats++;
         continue;
       }
-      const m = mismatch(a, req, { policyVersion: policy.version, now: now(), skewMs, revoked: remembered, maxLifeMs });
+      const m = mismatch(a, req, { policyVersion: policy.version, now: clock, skewMs, revoked: remembered, maxLifeMs });
       if (m === null) continue;
       if (m) {
         reasons.push(m);
