@@ -5,6 +5,10 @@
 - **`sealed_review` takes a `preset`,** the kind of work as the service names it (`code-review`, `handoff`, `fact-check`,
   `data-organization`, `writing`, `evidence`), as `advice` already did. It goes with every way a review can be paid for,
   with one output or with pieces. The receipt has to name the preset that was asked for, or its check fails.
+- **`advice` says when a suggestion came without its snippet.** Where the service marks a suggestion
+  `snippet_too_long: true` (an advisor's snippet was over the service's limit, so the service left the snippet out and
+  kept the suggestion), the tool counts those suggestions (`counts.snippets_left_out`) and says so in its summary.
+  The mark and a snippet are shown exactly as signed. An answer without the mark is as before.
 - **A step's key is guarded more closely.** `run_step` judges where the key file and the gate's state folder sit at every
   run, not only when the gate starts, and reads the key from the opened file. Before, a key folder swapped for a link
   after the start was used. A misplaced or missing key file is now refused before the approval is spent.
