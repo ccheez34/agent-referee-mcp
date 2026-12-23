@@ -6,10 +6,9 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, checksReceipt, DIFF_SHA256, hex, holdLog, iso, pinnedPolicy, policyObject, REPO, reviewReceipt, SHA } from "./helpers.mjs";
+import { gate, approval, checksReceipt, DIFF_SHA256, hex, holdLog, iso, pinnedPolicy, policyObject, REPO, reviewReceipt, SHA, testRoot } from "./helpers.mjs";
 
 const DEPLOY = { action: "deploy", target: "agent-referee-server:production", target_sha256: "a".repeat(64) };
 const DONE = () => ({ kind: "merge", subject: { repo: REPO, sha: SHA }, receipts: [checksReceipt()] });
@@ -40,7 +39,7 @@ const LATER = 3 * 60_000;
 const STEP = { step: "s", target: "npm:p@1.0.0" };
 /** A gate whose policy lists one step, "s", which runs this script, and an approval for STEP's target. */
 async function stepGate(script, { keyText = "npm_TESTKEY_" + "x".repeat(24), ...over } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "log-problem-")));
+  const root = await realpath(await mkdtemp(join(testRoot(), "log-problem-")));
   const key = join(root, "key");
   await writeFile(key, keyText);
   const prog = join(root, "prog.mjs");
@@ -50,7 +49,7 @@ async function stepGate(script, { keyText = "npm_TESTKEY_" + "x".repeat(24), ...
 }
 const CANARY_OK = { read: "failed", read_text: "EACCES", fetch: "failed", fetch_detail: "ENOTFOUND" };
 async function canaryGate(over = {}) {
-  const decoyDir = await mkdtemp(join(tmpdir(), "gate-decoy-"));
+  const decoyDir = await mkdtemp(join(testRoot(), "gate-decoy-"));
   return gate({ policy: pinnedPolicy({ canary: { decoy_dir: decoyDir, blocked_url: "https://blocked.invalid/canary" } }), records: [approval()], ...over });
 }
 
@@ -104,7 +103,7 @@ test("canary: a start and a report say what they did when their lines can't be w
 
 test("run_step: a decision whose line is missing is still named when the run's own line is written", async () => {
   // The program lets the log's holder go: its line can't be written before the run, and can be after it.
-  const go = join(await mkdtemp(join(tmpdir(), "log-problem-")), "go");
+  const go = join(await mkdtemp(join(testRoot(), "log-problem-")), "go");
   const g = await stepGate(`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(go)}, "");`, { logWaitMs: 150, mutexTimeoutMs: 5000 });
   const letGo = await holdLog(g);
   const watch = setInterval(() => existsSync(go) && (clearInterval(watch), letGo()), 10);

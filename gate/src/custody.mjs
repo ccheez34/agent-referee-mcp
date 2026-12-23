@@ -15,7 +15,8 @@
 // git repository, not on a network path. It is judged at the start and again right where the key is read (readKeyFile).
 import { constants } from "node:fs";
 import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 
 const ABSENT = new Set(["ENOENT", "ENOTDIR"]);
 const refusal = (code) => Object.assign(new Error(code), { code });
@@ -94,6 +95,8 @@ export async function custodyProblem(path, what, { file = false, present: mustEx
       const st = await stat(path);
       if (!st.isFile()) return `${what} isn't a plain file.`;
       if (st.nlink > 1) return `${what} has a second name (a hard link), so it may also sit somewhere sessions reach. Give the key a file with one name only.`;
+      // Linux and macOS say who may read a file; Windows' answer needs more than a mode, so it isn't asked there.
+      if (process.platform !== "win32" && st.mode & 0o077) return `${what} is open to other accounts of this computer (its mode is ${(st.mode & 0o777).toString(8)}). Close it: chmod 600.`;
     } catch (e) {
       if (mustExist && e?.code === "ENOENT" && !(await present(path))) return `${what} is missing.`;
       if (e?.code !== "ENOENT") return `${what} can't be checked (${String(e?.code ?? "error")}). Put it where the gate can read it, outside any team folder and outside Downloads.`;
@@ -111,7 +114,9 @@ export async function custodyProblem(path, what, { file = false, present: mustEx
   // Each named folder counts as written and where it really leads; one that can't be judged refuses the path.
   const closed = [];
   const synced = SYNC_SETTINGS.map((k) => env?.[k]?.trim()).filter(Boolean);
-  for (const [list, why] of [[sessionFolders, "session"], [synced, "sync"]])
+  // The temp folder: every program of this user writes there, sessions included, and some sandboxes leave it open.
+  const temp = [tmpdir(), env?.TEMP, env?.TMP, env?.TMPDIR].filter(Boolean);
+  for (const [list, why] of [[sessionFolders, "session"], [synced, "sync"], [temp, "temp"]])
     for (const folder of list) {
       closed.push([partsOf(resolve(folder), windows), why]);
       try {
@@ -204,14 +209,77 @@ export async function stepProblem(step, what, { key = true, ...opts } = {}) {
     const path = FULL_PATH.exec(arg)?.[1];
     if (path) places.push([path, "A path in the args"]);
   }
+  const could = "A session that can write there could change what gets the key.";
   for (const [path, which] of places) {
-    const p = /^[\\/]{2}/.test(path) ? `${which} of ${what} is on a network path, which other computers can reach. Put it on this computer's own disk.` : await custodyProblem(path, `${which} of ${what}`, opts);
-    if (p) return `${p} A session that can write there could change what gets the key.`;
+    const it = `${which} of ${what}`;
+    if (/^[\\/]{2}/.test(path)) return `${it} is on a network path, which other computers can reach. Put it on this computer's own disk. ${could}`;
+    // Every stop of a chain of links is judged, not only its two ends: whoever can write where a link lies can turn it.
+    for (const stop of [path, ...(await linkStops(path))]) {
+      const p = await custodyProblem(stop, it, opts);
+      if (p) return `${p} ${could}`;
+    }
+    if (await hasSecondName(path, opts.systemFolders)) return `${it} has a second name (a hard link), so it may also sit somewhere sessions reach, where a change to it changes it here. Copy it to a file with one name only. ${could}`;
   }
+  for (const arg of step.args ?? [])
+    if (await namesFolder(arg, opts.sessionFolders)) return `An argument of ${what} names a folder the policy lists as one that sessions are given (session_folders). Keep what a step reads out of it. ${could}`;
   return null;
 }
+
+// Where each link on a path points, one after the other (forty at most, as the system allows).
+async function linkStops(path) {
+  const stops = [];
+  for (let cur = resolve(path); stops.length < 40; ) {
+    const above = [];
+    for (let d = cur; dirname(d) !== d; d = dirname(d)) above.unshift(d);
+    let next = null;
+    for (const p of above) {
+      const to = await readlink(p).catch(() => null);
+      if (to === null) continue;
+      next = join(resolve(dirname(p), to), relative(p, cur));
+      break;
+    }
+    if (next === null) break;
+    stops.push((cur = next));
+  }
+  return stops;
+}
+
+// Whether a program or a script has a second name. The system's own programs often do, so its folders are left out.
+const SYSTEM_FOLDERS = process.platform === "win32" ? [process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows"] : ["/usr", "/bin", "/sbin", "/lib", "/System"];
+async function hasSecondName(path, systemFolders = SYSTEM_FOLDERS) {
+  try {
+    const st = await stat(path);
+    if (!st.isFile() || st.nlink < 2) return false;
+    const windows = process.platform === "win32";
+    const real = partsOf(await realpath(path), windows);
+    return !systemFolders.some((folder) => partsOf(folder, windows).every((part, i) => part === real[i]));
+  } catch {
+    return false; // not there, or not to be read: the place was judged before this
+  }
+}
+
+// Whether an argument's text holds one of the listed folders' paths anywhere: -C/folder, @/folder/x, file:///folder/x,
+// a=/x:/folder, a command line. A web address is left out, since its path isn't one of this computer.
+const pathText = (s) => {
+  let text = String(s);
+  try {
+    text = decodeURI(text);
+  } catch {}
+  return `/${text}/`.toLowerCase().replace(/["'`\s;:,&|()<>=@\\/]+/g, "/");
+};
+async function namesFolder(arg, folders = []) {
+  if (/^(?:-[^=]*=)?https?:\/\//i.test(arg)) return false;
+  const text = pathText(arg);
+  for (const folder of folders)
+    for (const f of [resolve(folder), await realOrNearest(folder)]) {
+      const name = pathText(f);
+      if (name !== "/" && text.includes(name)) return true;
+    }
+  return false;
+}
+
 // An argument that is a full path, or a flag's value that is one (--config=/etc/tool.json).
-const FULL_PATH = /^(?:-[^=]*=)?((?:\/|[A-Za-z]:[\\/]|\\\\)[^]*)$/;
+const FULL_PATH = /^(?:-[^=]*=)?((?:[\\/]|[A-Za-z]:[\\/])[^]*)$/;
 
 async function judge(full, what, windows, closed, file) {
   const parts = partsOf(full, windows);
@@ -222,9 +290,11 @@ async function judge(full, what, windows, closed, file) {
   }
   for (const [root, why] of closed)
     if (root.length <= parts.length && root.every((part, i) => part === parts[i]))
-      return why === "session"
-        ? `${what} is inside a folder the policy lists as one that sessions are given (session_folders). Put it in a folder of its own.`
-        : `${what} is under a folder that a cloud-sync program copies off this computer. Put it in a folder of its own that nothing syncs.`;
+      return {
+        session: `${what} is inside a folder the policy lists as one that sessions are given (session_folders). Put it in a folder of its own.`,
+        sync: `${what} is under a folder that a cloud-sync program copies off this computer. Put it in a folder of its own that nothing syncs.`,
+        temp: `${what} is in the temp folder, where every program of this user can write. Put it in a folder of its own.`,
+      }[why];
   for (let d = full; ; d = dirname(d)) {
     if ((await isA(join(d, "messages"), "dir")) && (await isA(join(d, "SEALED-FILES.txt"), "file")))
       return `${what} is inside a team folder (a folder above it holds messages and SEALED-FILES.txt), which the sessions can reach. Put it in a folder of its own, outside the team folder.`;

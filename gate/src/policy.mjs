@@ -213,6 +213,17 @@ export function loadPolicy(text, pinnedSha256) {
       const t = s.timeout_seconds ?? 300;
       if (!Number.isInteger(t) || t < 1 || t > 3600) problems.push(`${at}.timeout_seconds must be a whole number from 1 to 3600.`);
     }
+  // An approval names the action and the target, not the step: where two steps could both take it, the session would pick
+  // which program and which key it runs.
+  if (steps && typeof steps === "object" && !Array.isArray(steps)) {
+    const list = Object.entries(steps).filter(([, s]) => s && typeof s.target_prefix === "string" && s.target_prefix);
+    list.forEach(([a, x], i) =>
+      list.slice(i + 1).forEach(([b, y]) => {
+        if (x.action === y.action && (x.target_prefix.startsWith(y.target_prefix) || y.target_prefix.startsWith(x.target_prefix)))
+          problems.push(`steps.${a} and steps.${b} have the same action, and one's target_prefix starts with the other's, so one approval would fit both. Give each a prefix of its own, e.g. "npm:pkg-a@" and "npm:pkg-b@".`);
+      }),
+    );
+  }
   // The gate can't see which folders sessions are given, so a policy with steps must say (an empty list says none).
   if (p.session_folders !== undefined && !absList(p.session_folders)) problems.push("session_folders must list full paths: every folder a session can open. The gate refuses its state folder, any key file and anything a step runs inside one.");
   else if (p.session_folders === undefined && steps && typeof steps === "object" && Object.keys(steps).length) problems.push("steps needs session_folders: the full path of every folder a session can open, so the gate can refuse a key file inside one ([] if there is none).");

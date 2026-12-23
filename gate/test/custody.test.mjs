@@ -3,15 +3,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { custodyProblem } from "../src/custody.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { sha256OfText } from "../src/policy.mjs";
-import { policyObject } from "./helpers.mjs";
+import { policyObject, testRoot } from "./helpers.mjs";
 
 async function teamFolder() {
-  const root = await mkdtemp(join(tmpdir(), "custody-"));
+  const root = await mkdtemp(join(testRoot(), "custody-"));
   await mkdir(join(root, "messages"));
   await writeFile(join(root, "SEALED-FILES.txt"), "sealed\n");
   return root;
@@ -21,14 +20,14 @@ test("a folder inside a team folder, at any depth, is refused; a folder with onl
   const team = await teamFolder();
   assert.match(await custodyProblem(join(team, "gate", "state"), "GATE_STATE_DIR"), /inside a team folder/);
   assert.match(await custodyProblem(team, "GATE_STATE_DIR"), /inside a team folder/);
-  const onlyMessages = await mkdtemp(join(tmpdir(), "custody-"));
+  const onlyMessages = await mkdtemp(join(testRoot(), "custody-"));
   await mkdir(join(onlyMessages, "messages"));
   assert.equal(await custodyProblem(join(onlyMessages, "state"), "GATE_STATE_DIR"), null);
-  assert.equal(await custodyProblem(await mkdtemp(join(tmpdir(), "custody-")), "GATE_STATE_DIR"), null);
+  assert.equal(await custodyProblem(await mkdtemp(join(testRoot(), "custody-")), "GATE_STATE_DIR"), null);
 });
 
 test("a folder under Downloads is refused, in any letter case, and the answer names no path", async () => {
-  const root = await mkdtemp(join(tmpdir(), "custody-"));
+  const root = await mkdtemp(join(testRoot(), "custody-"));
   for (const d of ["Downloads", "downloads", "DOWNLOADS"]) {
     const p = await custodyProblem(join(root, d, "gate-state"), "GATE_STATE_DIR");
     assert.match(p, /under a Downloads folder/);
@@ -39,7 +38,7 @@ test("a folder under Downloads is refused, in any letter case, and the answer na
 
 test("the gate won't start with its state or a step's key file in a team folder", async () => {
   const team = await teamFolder();
-  const safe = await mkdtemp(join(tmpdir(), "custody-safe-"));
+  const safe = await mkdtemp(join(testRoot(), "custody-safe-"));
   const write = async (steps) => {
     const text = JSON.stringify(policyObject(steps ? { steps } : {}), null, 2);
     const file = join(safe, `policy-${Math.random().toString(36).slice(2)}.json`);
@@ -61,7 +60,7 @@ test("a link or junction outside the team folder that leads into it is refused, 
   const { symlink } = await import("node:fs/promises");
   const team = await teamFolder();
   await mkdir(join(team, "gate"));
-  const outside = await mkdtemp(join(tmpdir(), "custody-link-"));
+  const outside = await mkdtemp(join(testRoot(), "custody-link-"));
   const link = join(outside, "gate-link");
   await symlink(join(team, "gate"), link, "junction");
   assert.match(await custodyProblem(join(link, "state"), "GATE_STATE_DIR"), /inside a team folder/);
@@ -76,7 +75,7 @@ test("a link or junction outside the team folder that leads into it is refused, 
 
 test("a path whose real place can't be read (a link loop) is refused, never passed", { skip: process.platform === "win32" && "links need a privilege on Windows runners" }, async () => {
   const { symlink } = await import("node:fs/promises");
-  const root = await mkdtemp(join(tmpdir(), "custody-loop-"));
+  const root = await mkdtemp(join(testRoot(), "custody-loop-"));
   await symlink(join(root, "b"), join(root, "a"));
   await symlink(join(root, "a"), join(root, "b"));
   assert.match(await custodyProblem(join(root, "a", "state"), "GATE_STATE_DIR"), /can't be checked/);
@@ -88,7 +87,7 @@ test("a key file is judged by its own real place: a key file that is a link into
   await mkdir(join(team, "keys"));
   const inTeam = join(team, "keys", "npm.token");
   await writeFile(inTeam, "made-up\n");
-  const outside = await realpath(await mkdtemp(join(tmpdir(), "custody-keys-")));
+  const outside = await realpath(await mkdtemp(join(testRoot(), "custody-keys-")));
   let linked = false;
   try {
     await symlink(inTeam, join(outside, "npm.token"), "file");
@@ -103,7 +102,7 @@ test("a key file is judged by its own real place: a key file that is a link into
 });
 
 test("a path with a '..' part is refused outright, written as either separator", async () => {
-  const root = await mkdtemp(join(tmpdir(), "custody-dots-"));
+  const root = await mkdtemp(join(testRoot(), "custody-dots-"));
   for (const p of [join(root, "a") + "/../state", join(root, "a") + "\\..\\state"]) assert.match(await custodyProblem(p, "GATE_STATE_DIR"), /a "\.\." part/, p);
   assert.equal(await custodyProblem(join(root, "a..b", "state"), "GATE_STATE_DIR"), null, "two dots inside a name are fine");
 });
@@ -114,7 +113,7 @@ const posixLinks = { skip: process.platform === "win32" && "links need a privile
 test("a link that leads nowhere yet is refused, as the folder itself, on its path, or as a key file; plain paths not made yet still pass", posixLinks, async () => {
   const { symlink } = await import("node:fs/promises");
   const team = await teamFolder();
-  const outside = await realpath(await mkdtemp(join(tmpdir(), "custody-dangling-")));
+  const outside = await realpath(await mkdtemp(join(testRoot(), "custody-dangling-")));
   await symlink(join(team, "gate-not-yet"), join(outside, "state-link"));
   assert.match(await custodyProblem(join(outside, "state-link"), "GATE_STATE_DIR"), /a link on its path that leads nowhere yet/);
   assert.match(await custodyProblem(join(outside, "state-link", "deeper"), "GATE_STATE_DIR"), /leads nowhere yet/);
@@ -128,7 +127,7 @@ test("a link that leads nowhere yet is refused, as the folder itself, on its pat
 
 test("a team folder's mark that can't be read refuses the path instead of passing it", posixLinks, async () => {
   const { symlink } = await import("node:fs/promises");
-  const root = await mkdtemp(join(tmpdir(), "custody-marks-"));
+  const root = await mkdtemp(join(testRoot(), "custody-marks-"));
   await writeFile(join(root, "SEALED-FILES.txt"), "sealed\n");
   await symlink(join(root, "messages-b"), join(root, "messages"));
   await symlink(join(root, "messages"), join(root, "messages-b"));
@@ -137,7 +136,7 @@ test("a team folder's mark that can't be read refuses the path instead of passin
 });
 
 test("on Windows, a Downloads part with trailing dots or spaces (which Windows drops) is still Downloads", async () => {
-  const root = await mkdtemp(join(tmpdir(), "custody-"));
+  const root = await mkdtemp(join(testRoot(), "custody-"));
   for (const d of ["Downloads.", "downloads ", "DOWNLOADS. ."]) assert.match(await custodyProblem(join(root, d, "gate-state"), "GATE_STATE_DIR", { windows: true }), /under a Downloads folder/, JSON.stringify(d));
   assert.equal(await custodyProblem(join(root, "Downloads.d", "gate-state"), "GATE_STATE_DIR", { windows: true }), null);
   assert.equal(await custodyProblem(join(root, "...", "gate-state"), "GATE_STATE_DIR", { windows: true }), null, "a name of dots alone is no Downloads");

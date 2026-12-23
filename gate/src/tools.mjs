@@ -361,7 +361,12 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const system = process.platform === "win32" ? [join(root, "System32"), root, join(root, "System32", "Wbem"), join(root, "System32", "WindowsPowerShell", "v1.0")] : ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
     return [...new Set([dirname(s.program), ...(s.path_dirs ?? []), ...system])].join(delimiter);
   };
-  const PASS_ENV = ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC"];
+  const PASS_ENV = ["SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC"];
+  // The names a program finds its home and its temp folder by. A step gets folders of its own for them, new at each run:
+  // the user's own hold settings files (.npmrc and the like) that any program of the user can write, and that can send
+  // the key somewhere else. A name in env_pass still gives the step the user's own.
+  const HOME_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
+  const TEMP_ENV = ["TEMP", "TMP", "TMPDIR"];
   const SAFE_TARGET = /^[A-Za-z0-9@._:\/+-]+$/;
 
   async function runStep(args, ctx) {
@@ -416,6 +421,11 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
       await mkdir(runDir, { recursive: true });
     }
+    const own = randomBytes(4).toString("hex"); // so the approved file's own name can't be one of these
+    const home = join(runDir, `home-${own}`);
+    const temp = join(runDir, `temp-${own}`);
+    await mkdir(home);
+    await mkdir(temp);
     const cleanup = () => rm(runDir, { recursive: true, force: true }).catch(() => {});
     const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step }, shaOnRefusal: false }).catch(async (e) => {
       await cleanup();
@@ -437,13 +447,17 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, ...logNote(logProblem), summary: `Not run: ${keyProblem} The approval's use is spent; tell the owner.${logLine(logProblem)}` };
     }
     const fill = (a) => a.replaceAll("{file}", copy ?? "").replaceAll("{sha256}", fileSha ?? "").replaceAll("{sha12}", (fileSha ?? "").slice(0, 12)).replaceAll("{target}", args.target);
-    const env = {};
-    for (const k of [...PASS_ENV, ...(s.env_pass ?? [])]) if (process.env[k] !== undefined) env[k] = process.env[k];
+    const passed = [...PASS_ENV, ...(s.env_pass ?? [])].filter((k) => process.env[k] !== undefined);
+    const taken = new Set(passed.map((k) => k.toLowerCase())); // on Windows letter case doesn't tell two names apart
+    const env = Object.fromEntries([...HOME_ENV.map((k) => [k, home]), ...TEMP_ENV.map((k) => [k, temp])].filter(([k]) => !taken.has(k.toLowerCase())));
+    for (const k of passed) env[k] = process.env[k];
     env.PATH = stepPath(s);
     env[s.key_env] = key;
     const mark = randomBytes(16).toString("hex");
     env[RUN_MARK] = mark;
-    const hide = (text) => hideKey(text, key);
+    // A key file of several lines: each line is hidden too, since a program may print one alone.
+    const pieces = [key, ...key.split(/[\r\n]+/).map((l) => l.trim()).filter((l) => l.length >= 8 && l !== key)];
+    const hide = (text) => pieces.reduce((t, piece) => hideKey(t, piece), text);
     const started = Date.now();
     // The step and everything it starts end together: a job object on Windows, a process group elsewhere.
     const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, mark });

@@ -3,7 +3,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
@@ -12,8 +11,7 @@ import { ToolError } from "../../src/protocol.mjs";
 import { lockFileName } from "../src/state.mjs";
 import {
   gate, approval, revocation, owner, referee, forger, keypair, signDoc, NOW, iso, hex, REPO, SHA, DIFF_SHA256,
-  policyObject, pinnedPolicy, checksReceipt, stampReceipt, reviewReceipt,
-} from "./helpers.mjs";
+  policyObject, pinnedPolicy, checksReceipt, stampReceipt, reviewReceipt, testRoot } from "./helpers.mjs";
 
 const DEPLOY = { action: "deploy", target: "agent-referee-server:production", target_sha256: "a".repeat(64) };
 
@@ -39,7 +37,7 @@ test("policy: an L1 github_checks requirement must name the checks that matter",
 });
 
 test("config: member, state folder and an https approvals source are required", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "gate-cfg-"));
+  const dir = await mkdtemp(join(testRoot(), "gate-cfg-"));
   const text = JSON.stringify(policyObject());
   const pf = join(dir, "policy.json");
   await writeFile(pf, text);
@@ -234,7 +232,7 @@ test("an unsigned 'owner approved' record, or one edited after signing, is ignor
 });
 
 test("when the approvals record can't be read, owner-only steps wait (fail closed)", async () => {
-  const g = await gate({ approvalsFile: join(tmpdir(), `missing-${hex(6)}.json`) });
+  const g = await gate({ approvalsFile: join(testRoot(), `missing-${hex(6)}.json`) });
   const r = await g.call("check_action", DEPLOY);
   assert.equal(r.allowed, false);
   assert.match(r.summary, /can't be read/);
@@ -537,7 +535,7 @@ test("the state folder failing to list (not just missing) throws, so callers fai
   const g = await gate();
   const notAFolder = new GateState(g.file); // a file, not a folder: readdir gives ENOTDIR
   await assert.rejects(notAFolder.list("revoked-"), /ENOTDIR/);
-  const missing = new GateState(join(tmpdir(), `nope-${hex(6)}`));
+  const missing = new GateState(join(testRoot(), `nope-${hex(6)}`));
   assert.deepEqual(await missing.list("x"), []);
 });
 
@@ -625,7 +623,7 @@ test("check command: exit 0 only when allowed (spending one use), 1 when not, 2 
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
   const bin = fileURLToPath(new URL("../bin/agent-referee-gate.mjs", import.meta.url));
-  const dir = await mkdtemp(join(tmpdir(), "gate-cli-"));
+  const dir = await mkdtemp(join(testRoot(), "gate-cli-"));
   const text = JSON.stringify(policyObject());
   await writeFile(join(dir, "policy.json"), text);
   const now = Date.now();
@@ -725,7 +723,7 @@ test("B2 fail closed: a policy leaving a baseline action out or open, or listing
 
 test("B2 fail closed: a GATE_MEMBER the policy doesn't list doesn't start the gate", async () => {
   await assert.rejects(gate({ member: "7.0" }), /isn't on the policy's members list/);
-  const dir = await mkdtemp(join(tmpdir(), "gate-cfg2-"));
+  const dir = await mkdtemp(join(testRoot(), "gate-cfg2-"));
   const text = JSON.stringify(policyObject());
   await writeFile(join(dir, "policy.json"), text);
   const { buildGateTools } = await import("../src/server.mjs");
@@ -735,7 +733,7 @@ test("B2 fail closed: a GATE_MEMBER the policy doesn't list doesn't start the ga
 });
 
 async function canaryGate({ records = [approval()], member = "3.0", age, nowRef = { t: NOW }, dir, mutexTimeoutMs } = {}) {
-  const decoyDir = await mkdtemp(join(tmpdir(), "gate-decoy-"));
+  const decoyDir = await mkdtemp(join(testRoot(), "gate-decoy-"));
   const policy = pinnedPolicy({ canary: { decoy_dir: decoyDir, blocked_url: "https://blocked.invalid/canary", ...(age ? { max_age_hours: age } : {}) } });
   const g = await gate({ records, member, policy, now: () => nowRef.t, mutexTimeoutMs, ...(dir ? { dir: dir.dir, approvalsFile: dir.file } : {}) });
   return { ...g, decoyDir, nowRef };
@@ -893,7 +891,7 @@ test("canary: two starts at once can't both open a run; a report echoing the val
 });
 
 test("canary: a seat named like another seat's failure key can't block it (distinct prefixes for status and failure)", async () => {
-  const policy = pinnedPolicy({ members: ["A", "failed-A"], canary: { decoy_dir: await mkdtemp(join(tmpdir(), "gate-decoy-")), blocked_url: "https://blocked.invalid/canary" } });
+  const policy = pinnedPolicy({ members: ["A", "failed-A"], canary: { decoy_dir: await mkdtemp(join(testRoot(), "gate-decoy-")), blocked_url: "https://blocked.invalid/canary" } });
   const other = await gate({ records: [approval({ member: "failed-A" })], member: "failed-A", policy });
   const s = await other.call("canary", { step: "start" });
   assert.equal((await other.call("canary", { step: "report", run_id: s.run_id, read: "failed", fetch: "failed" })).passed, true);
@@ -922,7 +920,7 @@ test("canary: a policy canary needs an absolute decoy folder and an https addres
     const text = JSON.stringify(policyObject({ canary }));
     assert.throws(() => loadPolicy(text, sha256OfText(text)), /canary\./);
   }
-  const g = await gate({ policy: pinnedPolicy({ canary: { decoy_dir: join(tmpdir(), `missing-${hex(6)}`), blocked_url: "https://x.invalid" } }) });
+  const g = await gate({ policy: pinnedPolicy({ canary: { decoy_dir: join(testRoot(), `missing-${hex(6)}`), blocked_url: "https://x.invalid" } }) });
   await assert.rejects(g.call("canary", { step: "start" }), /can't write the decoy/);
 });
 

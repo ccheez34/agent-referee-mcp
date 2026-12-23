@@ -1,6 +1,6 @@
 // run_step's two risky parts (0.8.4): reading a session's file without being raced into
 // reading another, and running the step so that nothing it starts outlives it holding the key.
-import { open, readdir, readFile, writeFile, readlink } from "node:fs/promises";
+import { open, readdir, readFile, writeFile, readlink, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join, win32, posix } from "node:path";
 import { spawn } from "node:child_process";
@@ -233,7 +233,7 @@ public static class ArGateJob {
     sb.Append('\0');
     return Marshal.StringToHGlobalUni(sb.ToString());
   }
-  public static int Run(string program, string[] args, string dir, uint timeoutMs, string[] envNames) {
+  public static int Run(string program, string[] args, string dir, uint timeoutMs, string[] envNames, string started) {
     IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
     if (job == IntPtr.Zero) return 250;
     var info = new EXTENDED_LIMIT();
@@ -253,6 +253,7 @@ public static class ArGateJob {
     finally { Marshal.FreeHGlobal(env); }
     if (!made) return 252;
     if (!AssignProcessToJobObject(job, pi.hProcess)) { TerminateProcess(pi.hProcess, 253); return 253; }
+    System.IO.File.WriteAllText(started, ""); // from here on an exit code is the program's own
     ResumeThread(pi.hThread);
     uint w = WaitForSingleObject(pi.hProcess, timeoutMs);
     uint code = 254;
@@ -267,7 +268,8 @@ public static class ArGateJob {
 // The launcher is written into the run's own folder (in the gate's folder) and run with -File: an -EncodedCommand of
 // this size passes Windows' 32,767-character command line.
 async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envNames = [] }) {
-  const spec = Buffer.from(JSON.stringify({ program, args, cwd, timeoutMs, envNames })).toString("base64");
+  const started = join(scratchDir, "ar-gate-started"); // made by the launcher once the program is there
+  const spec = Buffer.from(JSON.stringify({ program, args, cwd, timeoutMs, envNames, started })).toString("base64");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${spec}')) | ConvertFrom-Json`,
@@ -276,14 +278,14 @@ async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envN
     "'@",
     "$a = [string[]]@($s.args)",
     "$n = [string[]]@($s.envNames)",
-    "$code = [ArGateJob]::Run([string]$s.program, $a, [string]$s.cwd, [uint32]$s.timeoutMs, $n)",
+    "$code = [ArGateJob]::Run([string]$s.program, $a, [string]$s.cwd, [uint32]$s.timeoutMs, $n, [string]$s.started)",
     "exit $code",
     "",
   ].join("\r\n");
   const file = join(scratchDir, "ar-gate-launch.ps1");
   await writeFile(file, "\ufeff" + script, { encoding: "utf8", flag: "wx" });
   const root = process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows";
-  return { file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file] };
+  return { started, file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file] };
 }
 
 // Linux only: kill the processes that carry this run's own mark in their environment (a detached child the group kill
@@ -386,6 +388,12 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
     child.stdout.on("data", take("stdout"));
     child.stderr.on("data", take("stderr"));
     child.on("error", (e) => finish(child.pid ? { code: null, error: startError("the program had an error", e) } : { code: null, error: startError("the program couldn't be started", e), not_started: true }));
+    // On Windows the launcher starts first: until it has started the program, an exit code is the launcher's (250 to 253,
+    // or 1 if Windows PowerShell itself failed), and the program never ran.
+    const ended = async (code, signal) => {
+      if (windows && !timedOut && !(await stat(launch.started).then(() => true, () => false))) return finish({ code: null, error: `the program couldn't be started (launcher ${code})`, not_started: true });
+      return finish({ code: windows && code === 124 ? null : code, signal });
+    };
     child.on("exit", (code, signal) => {
       if (!windows && child.pid) {
         try {
@@ -396,11 +404,11 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
       const t = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
-        finish({ code: windows && code === 124 ? null : code, signal });
+        ended(code, signal);
       }, 2000);
       child.on("close", () => {
         clearTimeout(t);
-        finish({ code: windows && code === 124 ? null : code, signal });
+        ended(code, signal);
       });
       if (windows && code === 124) timedOut = true;
     });

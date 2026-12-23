@@ -6,11 +6,10 @@ import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir, symlink, link, 
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, policyObject, holdLog, NOW, iso, owner } from "./helpers.mjs";
+import { gate, approval, policyObject, holdLog, NOW, iso, owner, testRoot } from "./helpers.mjs";
 
 const KEY = "npm_TESTKEY_" + "x".repeat(24);
 process.env.GATE_TEST_SETTING = "a setting of the gate's own"; // must not reach the step's program
@@ -18,7 +17,7 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 // A stand-in for the real program: records that it ran, and what it was given, in a marker file the test reads.
 async function setup({ printKey = false, stepOver = {} } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "runstep-"))); // the real path: a key file is refused behind a short name
+  const root = await realpath(await mkdtemp(join(testRoot(), "runstep-"))); // the real path: a key file is refused behind a short name
   const outbox = join(root, "outbox");
   const keys = join(root, "keys");
   await mkdir(outbox);

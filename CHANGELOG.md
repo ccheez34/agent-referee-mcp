@@ -11,13 +11,25 @@
   answered with an error about an invalid environment value, replace its key.
 - **What a step runs is judged like its key's place:** `program`, `path_dirs` and the full paths in `args` can't sit in a
   folder sessions are given.
+- **A step gets a home and a temp folder of its own,** new at each run. Until now `env_pass` was the way to give npm its
+  folders, and the README's example did: npm then read the user's `.npmrc`, which any program of the user can write, and
+  which can name another address for the key. If your step has `USERPROFILE` or `APPDATA` in `env_pass`, take them out
+  unless the tool needs them.
+- **Two steps of one action whose prefixes overlap don't start the gate:** one approval would have fitted both, and the
+  caller picked which one ran.
+- **An argument that names a listed folder anywhere in its text is refused,** every stop of a chain of links is judged,
+  and a program or script with a second name (a hard link) is refused outside the system's own folders.
+- **The temp folder is refused** for keys, the state folder and what a step runs; on Linux and macOS so is a key file that
+  other accounts can read or change.
+- **On Windows, a program that can't be started is now reported as not run,** not as "ran" with exit code 252.
 - **More places are refused** for a key file and the state folder: Documents, Desktop, cloud-sync folders, a rules folder,
   a team folder's copy, and every folder the policy's new `session_folders` names. A key file is also refused in a git
   repository, on a network path and behind any link. It stays a check of the place: it doesn't ask the system who may read
   the file.
 - **To change when you update:** a policy with `steps` must now have `session_folders`, each a folder that exists,
   and a gate whose state folder sits in one of the places above won't start until it is moved. Move that folder whole: it
-  holds the approvals already used. Policies without `steps` need no other change.
+  holds the approvals already used. A key file on Linux or macOS needs `chmod 600`. Policies
+  without `steps` need no other change.
 - **A step's program no longer gets the gate's own `PATH`,** which can hold folders any program can write, but its own
   folder, the system's and the ones the step's new `path_dirs` lists. `key_env` and `env_pass` can't name variables that
   change what a program loads or runs.

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { GENESIS, checkChain, chainedLines, mayBePreChain, isChainPrev, appendRegular } from "../src/state.mjs";
-import { gate } from "./helpers.mjs";
+import { gate, testRoot } from "./helpers.mjs";
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 const logPath = (g) => join(g.dir, "state", "decisions.jsonl");
@@ -521,8 +521,7 @@ test("a symbolic link in the live log's place isn't followed: decisions fail clo
 test("appendRegular (build 5): appends to a regular file or creates one; a pipe or a link fails closed, never hangs", { skip: process.platform === "win32" }, async () => {
   const { execFileSync } = await import("node:child_process");
   const { mkdtemp, symlink } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const dir = await mkdtemp(join(tmpdir(), "append-"));
+  const dir = await mkdtemp(join(testRoot(), "append-"));
   await appendRegular(join(dir, "new.jsonl"), "a\n");
   await appendRegular(join(dir, "new.jsonl"), "b\n");
   assert.equal(await readFile(join(dir, "new.jsonl"), "utf8"), "a\nb\n");

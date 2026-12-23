@@ -2,21 +2,20 @@
 // can be moved or linked elsewhere before the key is read. Every key here is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem } from "../src/custody.mjs";
 import { runContained } from "../src/steprun.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, policyObject } from "./helpers.mjs";
+import { gate, approval, policyObject, testRoot } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
 const KEY = "npm_MADEUP_" + "k".repeat(24);
 const OTHER = "npm_ANOTHER_" + "z".repeat(24);
-const fresh = async (name = "key-custody-") => realpath(await mkdtemp(join(tmpdir(), name)));
+const fresh = async (name = "key-custody-") => realpath(await mkdtemp(join(testRoot(), name)));
 const key = (p, opts) => custodyProblem(p, "The key file", { file: true, env: {}, ...opts });
 const folder = (p, opts) => custodyProblem(p, "The state folder", { env: {}, ...opts });
 async function put(...parts) {
@@ -302,11 +301,12 @@ test("a key file saved as UTF-16 runs nothing, shows nothing of the key and spen
   assert.equal((await ran(s)).key, KEY);
 });
 
-test("a step whose program isn't there says that nothing ran, that the approval is spent, and no path", { skip: WIN && "on Windows the launcher starts first" }, async () => {
-  const s = await stepGate({ stepOver: { program: "/usr/bin/no-such-program-here" } });
+test("a step whose program isn't there says that nothing ran, that the approval is spent, and no path", async () => {
+  const s = await stepGate({ stepOver: { program: WIN ? "C:\\ar-test\\no-such-program-here.exe" : "/usr/bin/no-such-program-here" } });
   const r = await s.run();
-  assert.deepEqual([r.allowed, r.ran, r.exit_code, r.error], [true, false, null, "the program couldn't be started (ENOENT)"]);
-  assert.match(r.summary, /^Not run: the program couldn't be started \(ENOENT\)\. The approval's use is spent/);
+  // On Windows the launcher starts first, and says 252 when the program can't be started.
+  assert.deepEqual([r.allowed, r.ran, r.exit_code, r.error], [true, false, null, `the program couldn't be started (${WIN ? "launcher 252" : "ENOENT"})`]);
+  assert.match(r.summary, /^Not run: the program couldn't be started \((ENOENT|launcher 252)\)\. The approval's use is spent/);
   assert.ok(!JSON.stringify(r).includes("no-such-program"));
   const line = JSON.parse((await readFile(join(s.g.dir, "state", "decisions.jsonl"), "utf8")).trimEnd().split("\n").at(-1));
   assert.deepEqual([line.ran, line.why], [false, "not started"]);
@@ -346,6 +346,122 @@ test("a step's program, its path_dirs and the full paths in its args may not sit
   assert.match(r.summary, /A path in the args of the step is inside.*No approval was spent/);
   assert.ok(!existsSync(s.marker), "a script a session could write never got the key");
   await assert.rejects(startWith({ session_folders: [work], step: at({ args: [join(work, "step.mjs")] }) }), /A path in the args of step "go" is inside a folder the policy lists/);
+});
+
+test("a program's own exit code is its own, whatever the number", async () => {
+  const s = await stepGate({ body: "process.exit(252);" });
+  const r = await s.run();
+  assert.deepEqual([r.ran, r.exit_code, r.error], [true, 252, undefined]);
+});
+
+test("a listed folder anywhere in an argument is refused, however it is written; a web address and other folders pass", async () => {
+  const work = await fresh("key custody ");
+  const safe = await fresh();
+  const slashed = work.replaceAll("\\", "/");
+  const look = (arg, sessionFolders = [work]) => stepProblem({ program: process.execPath, args: [arg], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders, key: false });
+  for (const arg of [`-C${work}`, `-r${join(work, "x.mjs")}`, `@${join(work, "x")}`, `file://${slashed.startsWith("/") ? "" : "/"}${slashed}/x.mjs`, `--import=file:///${slashed}/x.mjs`, `config=${work}`, `a:${work}:b`, `"${work}"`, `cd ${work} && ./x`, `file://${encodeURI(slashed)}`, `-C${work.toUpperCase()}`])
+    assert.match((await look(arg)) ?? "passed", /session_folders/, arg);
+  for (const arg of [`https://example.com${slashed}/x`, `--registry=https://example.com${slashed}`, "plain", "-C" + safe, `-C${work}-beside`, "100%", "{file}"]) assert.equal(await look(arg), null, arg);
+  await symlink(work, join(safe, "to-work"), "junction");
+  assert.match((await look(`-C${work}`, [join(safe, "to-work")])) ?? "passed", /session_folders/, "the listed folder's real path counts too");
+});
+
+test("every stop of a chain of links is judged, not only its ends", async () => {
+  const [work, safe, tool] = [await fresh(), await fresh(), await fresh()];
+  await writeFile(join(tool, "x.mjs"), "");
+  await symlink(tool, join(work, "middle"), "junction");
+  await symlink(join(work, "middle"), join(safe, "first"), "junction");
+  const look = (path) => stepProblem({ program: process.execPath, args: [path], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders: [work], key: false });
+  assert.match((await look(join(safe, "first", "x.mjs"))) ?? "passed", /^A path in the args of the step is inside a folder the policy lists/);
+  const chain = await fresh();
+  await symlink(join(safe, "first"), join(chain, "zeroth"), "junction");
+  assert.match((await look(join(chain, "zeroth", "x.mjs"))) ?? "passed", /inside a folder the policy lists/, "two links before it");
+  await symlink(dirname(work), join(chain, "above"), "junction");
+  assert.match((await look(join(chain, "above", basename(work), "middle", "x.mjs"))) ?? "passed", /inside a folder the policy lists/, "a link above it, and one inside it");
+  await symlink(tool, join(safe, "direct"), "junction");
+  assert.equal(await look(join(safe, "direct", "x.mjs")), null, "a chain that stays outside passes");
+});
+
+test("a program or a script with a second name is refused; the system's own may have one", async () => {
+  const [work, safe] = [await fresh(), await fresh()];
+  await writeFile(join(work, "x.mjs"), "");
+  await link(join(work, "x.mjs"), join(safe, "x.mjs"));
+  const look = (step) => stepProblem({ program: process.execPath, args: [], key_file: join(safe, "k"), ...step }, "the step", { env: {}, sessionFolders: [], key: false });
+  assert.match((await look({ args: [join(safe, "x.mjs")] })) ?? "passed", /^A path in the args of the step has a second name.*A session that can write there/);
+  assert.match((await look({ program: join(safe, "x.mjs") })) ?? "passed", /^The program of the step has a second name/);
+  assert.equal(await look({ path_dirs: [safe] }), null, "a folder isn't a file");
+  const system = (step, folder) => stepProblem({ program: process.execPath, args: [], ...step }, "the step", { env: {}, key: false, systemFolders: [folder] });
+  assert.equal(await system({ program: join(safe, "x.mjs") }, safe), null, "inside a system folder");
+  assert.match((await system({ program: join(safe, "x.mjs") }, join(safe, "deeper"))) ?? "passed", /second name/);
+});
+
+test("the temp folder is no place for a key, the state folder or a program", async () => {
+  const at = join(process.env.TMPDIR, "sub");
+  await mkdir(at, { recursive: true });
+  await writeFile(join(at, "k"), KEY);
+  for (const file of [true, false]) assert.match((await custodyProblem(join(at, "k"), "It", { file, env: {} })) ?? "passed", /^It is in the temp folder/);
+  assert.match((await readKeyFile(join(at, "k"), "It", { env: {} })).problem ?? "passed", /in the temp folder/);
+  const [other, safe] = [await fresh(), await fresh()];
+  for (const name of ["TEMP", "TMP", "TMPDIR"]) assert.match((await custodyProblem(join(other, "k"), "It", { env: { [name]: other } })) ?? "passed", /in the temp folder/, name);
+  assert.equal(await custodyProblem(join(safe, "k"), "It", { env: { TEMP: " ", TMP: other } }), null);
+});
+
+test("a key file that other accounts can read or change is refused", { skip: WIN && "Windows' modes don't say who may read a file" }, async () => {
+  const p = await put(await fresh(), "keys", "npm.token");
+  for (const mode of [0o644, 0o640, 0o604, 0o620, 0o601]) {
+    await chmod(p, mode);
+    assert.match((await readKeyFile(p, "The key file", { env: {} })).problem ?? "passed", new RegExp(`^The key file is open to other accounts of this computer \\(its mode is ${mode.toString(8)}\\)`));
+  }
+  for (const mode of [0o600, 0o400, 0o700]) {
+    await chmod(p, mode);
+    assert.deepEqual(await readKeyFile(p, "The key file", { env: {} }), { key: KEY });
+  }
+});
+
+test("a step's home and temp folders are its own, new at each run and gone after it; a name in env_pass gives the user's", async () => {
+  const names = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TEMP", "TMP", "TMPDIR"];
+  const body = `import os from "node:os"; import { existsSync, readdirSync } from "node:fs"; const e = Object.fromEntries(${JSON.stringify(names)}.map((n) => [n, process.env[n]])); console.log("OWN " + JSON.stringify({ e, home: os.homedir(), tmp: os.tmpdir(), cwd: process.cwd(), there: existsSync(os.homedir()) && existsSync(os.tmpdir()), empty: readdirSync(os.homedir()).length === 0 }));`;
+  const own = (r) => JSON.parse(r.output.split(/\r?\n/).find((l) => l.startsWith("OWN ")).slice(4));
+  const s = await stepGate({ body, stepOver: { show_output: true } });
+  const r = await s.run();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  const o = own(r);
+  const runs = join(s.g.dir, "state", "runs");
+  assert.ok(o.there && o.empty && o.home !== o.tmp, JSON.stringify(o));
+  for (const n of names) assert.ok(o.e[n].startsWith(runs), `${n}: ${o.e[n]}`);
+  assert.ok(o.home.startsWith(runs) && o.tmp.startsWith(runs), "what the program asks the system for is its own too");
+  assert.ok(!existsSync(o.home) && !existsSync(o.tmp), "nothing is left after the run");
+
+  const old = process.env.APPDATA;
+  process.env.APPDATA = "the user's own";
+  try {
+    const t = await stepGate({ body, stepOver: { show_output: true, env_pass: ["APPDATA"] } });
+    const p = own(await t.run());
+    assert.equal(p.e.APPDATA, "the user's own");
+    assert.ok(p.e.HOME.startsWith(join(t.g.dir, "state", "runs")), "the other names stay the step's own");
+  } finally {
+    if (old === undefined) delete process.env.APPDATA;
+    else process.env.APPDATA = old;
+  }
+});
+
+test("each line of a key file is hidden in the output, not only the whole", async () => {
+  const s = await stepGate({ body: `for (const l of process.env.STEP_KEY.split(/\\r?\\n/)) console.log("line: " + l);`, stepOver: { show_output: true } });
+  await writeFile(s.keyFile, "# note\n" + KEY + "\nshort\n");
+  const r = await s.run();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  assert.ok(!r.output.includes(KEY), r.output);
+  assert.match(r.output, /line: short/, "a line too short to be a key is left alone");
+});
+
+test("two steps that one approval could fit don't start the gate", () => {
+  const load = (a, b) => {
+    const step = (o) => ({ program: process.execPath, args: [], key_file: join(testRoot(), "k"), key_env: "STEP_KEY", action: "publish", target_prefix: "npm:", ...o });
+    const text = JSON.stringify(policyObject({ steps: { a: step(a), b: step(b) } }));
+    return loadPolicy(text, sha256OfText(text));
+  };
+  for (const [a, b] of [[{}, {}], [{ target_prefix: "npm:x" }, {}], [{}, { target_prefix: "npm:x" }]]) assert.throws(() => load(a, b), /steps\.a and steps\.b have the same action/);
+  for (const [a, b] of [[{ target_prefix: "npm:x@" }, { target_prefix: "npm:y@" }], [{}, { action: "deploy" }], [{}, { target_prefix: "pypi:" }]]) assert.ok(load(a, b));
 });
 
 test("a session folder that isn't there, isn't a folder or is spelled with .. stops the start and every run, and is named by its number only", async () => {
