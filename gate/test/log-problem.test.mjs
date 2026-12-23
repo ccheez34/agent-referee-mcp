@@ -3,8 +3,8 @@
 // changed, the answer says what was done and that its line is missing, never an error that reads as "try again".
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { existsSync, writeFileSync } from "node:fs";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,13 +40,13 @@ const LATER = 3 * 60_000;
 const STEP = { step: "s", target: "npm:p@1.0.0" };
 /** A gate whose policy lists one step, "s", which runs this script, and an approval for STEP's target. */
 async function stepGate(script, { keyText = "npm_TESTKEY_" + "x".repeat(24), ...over } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "log-problem-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "log-problem-")));
   const key = join(root, "key");
   await writeFile(key, keyText);
   const prog = join(root, "prog.mjs");
   await writeFile(prog, script);
   const text = JSON.stringify(policyObject({ steps: { s: { action: "publish", target_prefix: "npm:", program: process.execPath, args: [prog], key_file: key, key_env: "NODE_AUTH_TOKEN", timeout_seconds: 30 } } }), null, 2);
-  return clockGate({ policy: loadPolicy(text, sha256OfText(text)), records: [current({ action: "publish", target: STEP.target, target_sha256: null })], ...over });
+  return Object.assign(await clockGate({ policy: loadPolicy(text, sha256OfText(text)), records: [current({ action: "publish", target: STEP.target, target_sha256: null })], ...over }), { keyFile: key });
 }
 const CANARY_OK = { read: "failed", read_text: "EACCES", fetch: "failed", fetch_detail: "ENOTFOUND" };
 async function canaryGate(over = {}) {
@@ -137,12 +137,13 @@ test("run_step: after a first long wait for the log's lock, the run's own line w
 });
 
 test("run_step: with the key's file empty, a decision whose line is missing is still named", async () => {
-  const g = await stepGate("", { keyText: "" });
+  const g = await stepGate("");
   const log = g.state.log;
   let first = true;
   g.state.log = function (entry, opts) {
     if (!first) return log.call(this, entry, opts);
     first = false; // the decision's line can't be written; the next one is
+    writeFileSync(g.keyFile, ""); // whole at the look before the approval was spent, empty by the time it is read again
     return Promise.reject(Object.assign(new Error("planted"), { code: "EGATEBUSY" }));
   };
   const r = await g.call("run_step", STEP);

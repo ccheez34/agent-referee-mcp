@@ -54,6 +54,7 @@ export function policyObject(over = {}) {
     },
     budgets: { daily_usd: { "3.0": 1.0 }, default_daily_usd: 0.5 },
     lock_stale_minutes: 30,
+    ...(over.steps ? { session_folders: [] } : {}),
     ...over,
   };
 }

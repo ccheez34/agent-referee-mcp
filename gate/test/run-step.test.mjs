@@ -2,7 +2,7 @@
 // The session never sees the key, so it has nothing to run the step with outside the gate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, readdir, mkdir, symlink, link, rm, rename } from "node:fs/promises";
+import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir, symlink, link, rm, rename } from "node:fs/promises";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -18,7 +18,7 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 // A stand-in for the real program: records that it ran, and what it was given, in a marker file the test reads.
 async function setup({ printKey = false, stepOver = {} } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "runstep-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "runstep-"))); // the real path: a key file is refused behind a short name
   const outbox = join(root, "outbox");
   const keys = join(root, "keys");
   await mkdir(outbox);
@@ -159,7 +159,7 @@ test("an unreadable key runs nothing and says so", async () => {
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
   assert.equal(r.ran, false);
-  assert.match(r.summary, /key file/);
+  assert.match(r.summary, /key file is missing\. No approval was spent/);
   assert.ok(!existsSync(s.marker));
 });
 
@@ -177,9 +177,14 @@ test("a run whose decision-log line can't be written says so, and the approval's
   assert.match(again.summary, /used up/);
 });
 
-test("an unreadable key whose decision-log line can't be written says both", async () => {
-  const s = await setup({ stepOver: { key_file: "/no/such/key" } });
+test("a key emptied after the approval is spent, with its decision-log line unwritten, says both", async () => {
+  const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
+  const log = g.state.log;
+  g.state.log = function (...a) {
+    writeFileSync(s.policy.steps.npm_publish.key_file, "\n");
+    return log.apply(this, a);
+  };
   const letGo = await holdLog(g);
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
   await letGo();

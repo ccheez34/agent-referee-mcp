@@ -4,7 +4,7 @@
 // path; the step's program gets only the minimal environment.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, readdir, mkdir } from "node:fs/promises";
+import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -29,7 +29,7 @@ const pinned = (over) => {
 };
 
 async function stepSetup({ body = "console.log('published');", stepOver = {}, policyOver = {}, keyText = KEY } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "authz-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "authz-")));
   const outbox = join(root, "outbox");
   const keys = join(root, "keys");
   await mkdir(outbox);
