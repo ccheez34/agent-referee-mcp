@@ -5,9 +5,11 @@
 import { createMcpServer, SUPPORTED_PROTOCOL_VERSIONS } from "../../src/protocol.mjs";
 import { buildTools, SCOPE_NOTE } from "./tools.mjs";
 
+import { errorKind, KIND } from "./job.mjs";
 export { ReviewJob } from "./job.mjs";
 
 export const VERSION = "0.1.2";
+const LOG_LINE = new RegExp(`^(?:tool [a-z_]{1,40} failed unexpectedly|internal error)(?:: ${KIND}(?=:|\\s|$))?`);
 const MAX_BODY = 65_536; // bytes
 // Browsers may only call from these pages (DNS-rebinding protection). Server-to-server calls send no Origin.
 const DEFAULT_ORIGINS = ["https://chatgpt.com", "https://chat.openai.com"];
@@ -121,15 +123,16 @@ export default {
       instructions: INSTRUCTIONS,
       tools: buildTools({ env, subject: subjectOf(msg), countryHint: countryHintOf(msg, env) }),
       write: (line) => out.push(line),
-      // Only the first line, cut short: protocol.mjs logs an error's stack, never a request's content.
-      log: (m) => console.error(String(m).split("\n")[0].slice(0, 200)),
+      // protocol.mjs logs "tool <name> failed unexpectedly: <stack>", or what was thrown where it has no stack. Only what
+      // failed and the error's kind are kept: its message can quote what the person sent, and so can a thrown string.
+      log: (m) => console.error(LOG_LINE.exec(String(m))?.[0] ?? "an error"),
       heartbeatMs: 3_600_000, // no progress stream over plain JSON answers
     });
     try {
       await server.receive(text);
     } catch (e) {
       // receive() already turns errors into JSON-RPC errors; this is a second net so the Worker never crashes.
-      console.error(`mcp receive failed: ${String(e?.message ?? e).split("\n")[0].slice(0, 200)}`);
+      console.error(`mcp receive failed: ${errorKind(e)}`);
       return json(500, { jsonrpc: "2.0", id: null, error: { code: -32603, message: "Internal error." } }, cors);
     }
     // receive() writes exactly once per request (a batch's answers go out as one array), or not at all when the

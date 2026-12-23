@@ -12,7 +12,10 @@ const JOB_ID = /^[0-9a-f]{32}$/;
 const PRIVACY =
   "The task and output are sent to Agent Referee and from there to the AI providers of the reviewers (Anthropic directly; OpenAI, Google and others through OpenRouter). Don't send secrets or personal data. This server deletes the text once the review is done and keeps the result for 24 hours.";
 
-const modelId = { type: "string", minLength: 1, maxLength: 80 };
+// A model's id as Agent Referee writes them: letters, digits and . _ : / - with no spaces, at most 80 characters.
+// When Agent Referee refuses a model it names the ones asked for, so nothing that isn't shaped like an id is sent on.
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
+const modelId = { type: "string", minLength: 1, maxLength: 80, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$" };
 const reviewSchema = {
   type: "object",
   required: ["task", "output"],
@@ -46,8 +49,8 @@ function checkReviewArgs(a) {
   if (a.title !== undefined && (typeof a.title !== "string" || a.title.length > 200)) bad("title must be a string of up to 200 characters.");
   if (a.panel !== undefined && a.panel !== "rotate") {
     const need = a.tier === "review-3" ? 3 : 1;
-    if (!Array.isArray(a.panel) || a.panel.length !== need || !a.panel.every((m) => typeof m === "string" && m.length >= 1 && m.length <= 80) || new Set(a.panel).size !== a.panel.length)
-      bad(`panel must be "rotate" or ${need === 3 ? "3 different model ids for review-3" : "1 model id for review"}.`);
+    if (!Array.isArray(a.panel) || a.panel.length !== need || !a.panel.every((m) => typeof m === "string" && MODEL_ID.test(m)) || new Set(a.panel).size !== a.panel.length)
+      bad(`panel must be "rotate" or ${need === 3 ? "3 different model ids for review-3" : "1 model id for review"}. A model id has letters, digits and . _ : / - only, and at most 80 characters.`);
   }
 }
 
