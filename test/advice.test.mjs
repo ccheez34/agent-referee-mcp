@@ -71,6 +71,18 @@ test("advice is listed only with the team allowance", async () => {
   assert.ok(!(await tools({ team: null })).list.some((t) => t.name === "advice"));
 });
 
+test("advice describes a preset in its own words: advisors, and no criteria; the pattern is sealed_review's", async () => {
+  const { list } = await tools();
+  const mine = list.find((t) => t.name === "advice").inputSchema.properties.preset;
+  const reviews = list.find((t) => t.name === "sealed_review").inputSchema.properties.preset;
+  assert.match(mine.description, /The advisors get that preset's points to look at; the receipt names it\.$/);
+  assert.doesNotMatch(mine.description, /criteria|reviewers get/);
+  assert.match(reviews.description, /The reviewers get that preset's points to look at, and its criteria when you give none/);
+  assert.equal(mine.type, reviews.type);
+  assert.equal(mine.pattern, reviews.pattern);
+  assert.ok(mine.pattern);
+});
+
 test("advice: sent to /team/advice-3 with the task, output, title and preset; the receipt is checked; the signed advice is shown and saved", async () => {
   const t = await tools();
   const r = await t.call("advice", { task, output, title: "add()", preset: "code-review" });

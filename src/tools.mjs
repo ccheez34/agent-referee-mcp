@@ -638,7 +638,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       task: reviewSchema.properties.task,
       output: { type: "string", minLength: 1, maxLength: 12000, description: "The exact work to get advice on (up to 12,000 characters). The receipt is tied to this exact text, and every suggestion quotes it." },
       title: reviewSchema.properties.title,
-      preset: reviewSchema.properties.preset,
+      // Advice has advisors and takes no criteria, so a preset gets a sentence of its own here.
+      preset: { ...reviewSchema.properties.preset, description: "Optional: the kind of work, as the service's presets name it (GET /reviewers lists them; at this release code-review, handoff, fact-check, data-organization, writing, evidence). The advisors get that preset's points to look at; the receipt names it." },
       panel: reviewSchema.properties.panel,
       pool: reviewSchema.properties.pool,
       wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "How long this call waits for the advice (default 45). Advice takes longer than a review; if it isn't done by then, this call returns status \"running\" and a job_id for review_result, and nothing more is charged." },
