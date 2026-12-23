@@ -3,7 +3,7 @@
 // verify_receipt accepts type "advice".
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { generateKeyPairSync, sign, createHash, randomBytes } from "node:crypto";
 import { canonicalJson } from "agent-referee-client";
@@ -141,6 +141,47 @@ test("verify_receipt accepts type advice: valid with its task and output, not va
   const forged = await t.call("verify_receipt", { receipt: answerFor({ task, output }, { key: forger }).receipt, task, output });
   assert.equal(forged.ok, false);
   assert.equal(forged.signature_valid, false);
+});
+
+test("advice: a suggestion's snippet, and the mark that says a snippet was left out, pass through as signed; the mark is counted and said", async () => {
+  const marked = [
+    { ...ADVICE[0], suggestions: [suggestion({ snippet_too_long: true }), suggestion({ title: "Use the sum", snippet: "return a + b;" })] },
+    { ...ADVICE[1], suggestions: [suggestion({ priority: "consider", snippet_too_long: true })] },
+    ADVICE[2],
+  ];
+  const t = await tools({ answer: (body) => answerFor(body, { over: { format_version: "agent-referee-advice-v2", advice: marked } }) });
+  const r = await t.call("advice", { task, output });
+  assert.equal(r.check.ok, true, JSON.stringify(r.check.problems));
+  assert.deepEqual(r.advice, marked); // nothing added, nothing taken away
+  assert.deepEqual(r.counts, { advisors: 3, suggestions: 3, must_fix: 2, dropped: 1, snippets_left_out: 2 });
+  assert.match(r.summary, /^3 suggestion\(s\) from 3 advisor\(s\), 2 marked must_fix; the service dropped 1 that failed its checks; 2 came without the advisor's snippet, which was over the service's limit\. Team allowance/);
+  const saved = JSON.parse(readFileSync(r.receipt_file, "utf8"));
+  assert.deepEqual(saved.advice, marked);
+  assert.deepEqual(saved.receipt.payload.advice, marked);
+  // The mark is under the signature: a receipt with it taken off, or put on, no longer checks out.
+  const v = await t.call("verify_receipt", { receipt: r.receipt, task, output });
+  assert.equal(v.ok, true, JSON.stringify(v.problems));
+  assert.equal(v.counts.snippets_left_out, 2);
+  for (const change of [(s) => delete s.snippet_too_long, (s) => (s.snippet_too_long = false), (s) => (s.snippet = "added later")]) {
+    const altered = structuredClone(r.receipt);
+    change(altered.payload.advice[0].suggestions[0]);
+    const bad = await t.call("verify_receipt", { receipt: altered, task, output });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.signature_valid, false);
+  }
+});
+
+test("advice: without the mark the answer is as before, and only the service's own true counts as one", async () => {
+  const plain = await (await tools()).call("advice", { task, output });
+  assert.ok(!("snippets_left_out" in plain.counts));
+  assert.doesNotMatch(plain.summary, /snippet/);
+  const odd = [{ ...ADVICE[0], suggestions: ["yes", 1, "true", {}, null, false].map((mark) => suggestion({ snippet_too_long: mark })) }, ADVICE[1], ADVICE[2]];
+  const t = await tools({ answer: (body) => answerFor(body, { over: { advice: odd } }) });
+  const r = await t.call("advice", { task, output });
+  assert.equal(r.check.ok, true, JSON.stringify(r.check.problems));
+  assert.ok(!("snippets_left_out" in r.counts));
+  assert.doesNotMatch(r.summary, /snippet/);
+  assert.deepEqual(r.advice, odd);
 });
 
 test("advice: a receipt in format agent-referee-advice-v2 (the service after its boundary-token deploy) is accepted too", async () => {

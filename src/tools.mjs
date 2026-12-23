@@ -658,7 +658,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     const suggestions = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.length : 0), 0);
     const mustFix = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.filter((x) => x?.priority === "must_fix").length : 0), 0);
     const dropped = list.reduce((n, a) => n + (Number.isInteger(a?.dropped) ? a.dropped : 0), 0);
-    return { advisors: list.length, suggestions, must_fix: mustFix, dropped };
+    // A suggestion whose snippet was over the service's limit comes without it, marked snippet_too_long: true.
+    const snippetsLeftOut = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.filter((x) => x?.snippet_too_long === true).length : 0), 0);
+    return { advisors: list.length, suggestions, must_fix: mustFix, dropped, ...(snippetsLeftOut ? { snippets_left_out: snippetsLeftOut } : {}) };
   };
 
   async function runAdvice(args, progress, beforeSend) {
@@ -695,7 +697,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     let callsFile = null;
     if (calls) callsFile = await receipts.save("calls", id, { summary: `advisor calls of advice ${id}`, advice_id: id, tier: "advice-3", calls }).catch(() => null);
     return {
-      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this advice. "}${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s), ${counts.must_fix} marked must_fix${counts.dropped ? `; the service dropped ${counts.dropped} that failed its checks` : ""}. Team allowance (member ${member}).`,
+      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this advice. "}${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s), ${counts.must_fix} marked must_fix${counts.dropped ? `; the service dropped ${counts.dropped} that failed its checks` : ""}${counts.snippets_left_out ? `; ${counts.snippets_left_out} came without the advisor's snippet, which was over the service's limit` : ""}. Team allowance (member ${member}).`,
       advice_id: id,
       tier: "advice-3",
       counts,
@@ -1383,7 +1385,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
             name: "advice",
             title: "Get advice on your own output (team allowance)",
             description:
-              "Team allowance only: three advisors read the task and your output and each give up to five concrete suggestions (a title, where, an exact quote from the output, why, the suggestion, how to check it, must_fix or consider, and their confidence). Advice scores nothing and is no verdict. Waits like sealed_review: past wait_seconds you get a job_id for review_result, and nothing more is charged. The signed receipt holds the task's and output's SHA-256; verify_receipt checks it offline.",
+              "Team allowance only: three advisors read the task and your output and each give up to five concrete suggestions (a title, where, an exact quote from the output, why, the suggestion, how to check it, must_fix or consider, and their confidence; some add a short snippet, and one whose snippet was over the service's limit comes without it and says snippet_too_long). Advice scores nothing and is no verdict. Waits like sealed_review: past wait_seconds you get a job_id for review_result, and nothing more is charged. The signed receipt holds the task's and output's SHA-256; verify_receipt checks it offline.",
             inputSchema: adviceSchema,
             annotations: { title: "Advice", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
             handler: adviceTool,
