@@ -2,14 +2,15 @@
 // can be moved or linked elsewhere before the key is read. Every key here is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { basename, delimiter, dirname, join } from "node:path";
-import { custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem } from "../src/custody.mjs";
+import { basename, delimiter, dirname, join, relative } from "node:path";
+import { argumentProblem, custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem, stepStart } from "../src/custody.mjs";
 import { runContained } from "../src/steprun.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
+import { GateState } from "../src/state.mjs";
 import { gate, approval, policyObject, testRoot } from "./helpers.mjs";
 
 const WIN = process.platform === "win32";
@@ -367,6 +368,69 @@ test("a listed folder anywhere in an argument is refused, however it is written;
   assert.equal(await look("-CC:\\work\\team-beside", ["C:\\work\\team"]), null);
   await symlink(work, join(safe, "to-work"), "junction");
   assert.match((await look(`-C${work}`, [join(safe, "to-work")])) ?? "passed", /session_folders/, "the listed folder's real path counts too");
+  assert.match((await look(`@${join(work, "x")}`, [join(safe, "to-work")])) ?? "passed", /session_folders/, "in a piece that is read as text only, too");
+});
+
+test("an argument that only looks like a listed folder passes: its name inside a longer path, a bare relative path, a web address", async () => {
+  const safe = await fresh();
+  const look = (arg, sessionFolders, opts) => stepProblem({ program: process.execPath, args: [arg], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders, key: false, ...opts });
+  for (const [arg, folders] of [
+    ["/srv/work/tool.mjs", ["/work"]],
+    ["/opt/agent-gate/workspace/publish.mjs", ["/workspace"]],
+    ["--label=docs/data/v2", ["/data"]],
+    ["@scope/a", ["/scope/a"]],
+    ["--note=see abc/a for it", ["C:\\a"]],
+    ["git+ssh://host/repo/x", ["/repo"]],
+    ["s3://bucket/data/x.tgz", ["/data"]],
+    ["/work-tools/x.mjs", ["/work"]],
+    ["https://localhost/work/team", ["/work/team"]],
+    ["--registry=https://work/team/", ["/work/team"]],
+    ["1..5", ["/work"]],
+    ["--import=file:////opt/tool/x.mjs", ["/work"]],
+    ["tool --note // see the notes", ["/work"]],
+  ])
+    assert.equal(await look(arg, folders), null, arg);
+});
+
+test("an argument that names a listed folder in another form is refused: escaped, behind a web address, from the folder a step starts in, on a drive's own folder", async () => {
+  const safe = await fresh();
+  const look = (arg, sessionFolders, opts) => stepProblem({ program: process.execPath, args: [arg], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders, key: false, ...opts });
+  for (const [arg, folders, why, opts] of [
+    ["-C/work/team", ["/work/team"], /session_folders/],
+    ["file:///work%2Fteam/x.mjs", ["/work/team"], /^An argument of the step names a folder the policy lists/],
+    ["file:///w%6Frk/team/x.mjs?p=100%", ["/work/team"], /^An argument of the step names a folder the policy lists/],
+    ["file://localhost/work/team/x.mjs", ["/work/team"], /^An argument of the step names a folder the policy lists/],
+    ["--url=http://x/,/work/team/x", ["/work/team"], /^An argument of the step names a folder the policy lists/],
+    ["--note=https://example.com/a /work/team/x", ["/work/team"], /^An argument of the step names a folder the policy lists/],
+    ["cd /opt && tool -C/work/team", ["/work/team"], /^An argument of the step names a folder the policy lists/],
+    ["cmd /c tool -CC:\\work\\team", ["C:\\work\\team"], /^An argument of the step names a folder the policy lists/],
+    ["./work/team/x", ["/work/team"], /^An argument of the step names a folder the policy lists/, { start: "/" }],
+    ["a=/opt/./work/team", ["/opt/work/team"], /^An argument of the step names a folder the policy lists/],
+    ["C:work\\team\\x", ["C:\\work\\team"], /^An argument of the step names a folder the policy lists/, { windows: true }],
+    ["-rC:work\\team\\x", ["C:\\work\\team"], /^An argument of the step names a folder the policy lists/, { windows: true }],
+    ["../../work/team/x", ["/work/team"], /^An argument of the step has a "\.\." part.*Give full paths without one\.$/],
+    ["a=/opt/../work", ["/elsewhere"], /^An argument of the step has a "\.\." part/],
+    ["\\\\?\\C:\\work\\team\\x", ["C:\\work\\team"], /network path/],
+    ["--root=\\\\localhost\\C$\\work\\team", ["C:\\work\\team"], /network path/],
+    ["-f\\\\localhost\\C$\\work\\team\\x", ["C:\\work\\team"], /^A path in the args of the step is on a network path/],
+    ["@\\\\server\\share\\x", ["/work"], /^An argument of the step names a network path.*A session that can write there/],
+    ["a=file://server/share/x", ["/work"], /^An argument of the step names a network path/],
+  ]) {
+    const p = await look(arg, folders, opts);
+    assert.match(p ?? "passed", why, arg);
+  }
+  // Without the folder a step starts in being the root, "./x" isn't one of the root's.
+  assert.equal(await argumentProblem("./work/team/x", ["/work/team"], { start: "/somewhere/else" }), null);
+  assert.equal(await argumentProblem("C:work\\team\\x", ["C:\\work\\team"], { windows: false }), null, "only Windows reads C:x as a path on a drive");
+  assert.equal(await argumentProblem("x:work", ["/work"], { windows: false }), null, "elsewhere x:work is a name and a value");
+  for (const windows of [true, false]) assert.equal(await argumentProblem("file://C:/work/team/x.mjs", ["C:\\work\\team"], { windows }), "listed", "a drive's letter where a file: address has its host");
+  // A listed folder that can't be judged refuses with its error's code, never with the system's own words.
+  const loop = join(safe, "loop");
+  await symlink(loop, loop, "junction").catch(() => {});
+  if (existsSync(dirname(loop)) && (await realpath(loop).then(() => false, (e) => e?.code === "ELOOP"))) {
+    assert.equal(await argumentProblem("@/x", [join(loop, "inside")]), "ELOOP");
+    assert.match((await stepProblem({ program: process.execPath, args: ["plain"] }, "the step", { env: {}, sessionFolders: [join(loop, "inside")], key: false })) ?? "passed", /can't be checked: one of the policy's session_folders couldn't be judged \(ELOOP\)/);
+  }
 });
 
 test("every stop of a chain of links is judged, not only its ends", async () => {
@@ -383,6 +447,11 @@ test("every stop of a chain of links is judged, not only its ends", async () => 
   assert.match((await look(join(chain, "above", basename(work), "middle", "x.mjs"))) ?? "passed", /inside a folder the policy lists/, "a link above it, and one inside it");
   await symlink(tool, join(safe, "direct"), "junction");
   assert.equal(await look(join(safe, "direct", "x.mjs")), null, "a chain that stays outside passes");
+  if (!WIN) {
+    // A link whose target is written from its own folder: the stop it names is still the one inside the listed folder.
+    await symlink(relative(safe, join(work, "middle")), join(safe, "by-its-folder"));
+    assert.match((await look(join(safe, "by-its-folder", "x.mjs"))) ?? "passed", /inside a folder the policy lists/, "a relative target");
+  }
 });
 
 test("a program or a script with a second name is refused; the system's own may have one", async () => {
@@ -396,6 +465,37 @@ test("a program or a script with a second name is refused; the system's own may 
   const system = (step, folder) => stepProblem({ program: process.execPath, args: [], ...step }, "the step", { env: {}, key: false, systemFolders: [folder] });
   assert.equal(await system({ program: join(safe, "x.mjs") }, safe), null, "inside a system folder");
   assert.match((await system({ program: join(safe, "x.mjs") }, join(safe, "deeper"))) ?? "passed", /second name/);
+  if (!WIN) {
+    // Reached through a link, the file behind it is the one that counts.
+    const tool = await fresh();
+    await writeFile(join(tool, "y.mjs"), "");
+    await link(join(tool, "y.mjs"), join(tool, "y-again.mjs"));
+    await symlink(join(tool, "y.mjs"), join(safe, "to-y.mjs"));
+    assert.match((await look({ program: join(safe, "to-y.mjs") })) ?? "passed", /^The program of the step has a second name/);
+    // A file that only the system's own account can change may have one, wherever it lies: nobody else can write through it.
+    const roots = readdirSync("/usr/bin").map((n) => join("/usr/bin", n)).find((p) => {
+      try {
+        const st = statSync(p);
+        return st.isFile() && st.nlink > 1 && st.uid === 0 && !(st.mode & 0o022);
+      } catch {
+        return false;
+      }
+    });
+    if (roots && process.getuid() !== 0) assert.equal(await system({ program: roots }, join(safe, "no-system-folder")), null, "root's own, closed to others");
+  }
+});
+
+test("Windows: a program in the Program Files folders may have a second name", { skip: !WIN && "the Program Files folders are Windows' own" }, async () => {
+  const dirs = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean);
+  assert.ok(dirs.length > 0);
+  // The check itself, with a folder of the test's own standing in for a second name's place: only its list is read here.
+  const safe = await fresh();
+  await writeFile(join(safe, "x.exe"), "");
+  await link(join(safe, "x.exe"), join(safe, "x-again.exe"));
+  assert.match((await stepProblem({ program: join(safe, "x.exe"), args: [] }, "the step", { env: {}, key: false })) ?? "passed", /second name/);
+  assert.equal(await stepProblem({ program: join(safe, "x.exe"), args: [] }, "the step", { env: {}, key: false, systemFolders: [safe] }), null);
+  const src = await readFile(new URL("../src/custody.mjs", import.meta.url), "utf8");
+  for (const name of ["process.env.ProgramFiles", 'process.env["ProgramFiles(x86)"]', "process.env.ProgramW6432"]) assert.ok(src.includes(name), name);
 });
 
 test("the temp folder is no place for a key, the state folder or a program", async () => {
@@ -407,6 +507,18 @@ test("the temp folder is no place for a key, the state folder or a program", asy
   const [other, safe] = [await fresh(), await fresh()];
   for (const name of ["TEMP", "TMP", "TMPDIR"]) assert.match((await custodyProblem(join(other, "k"), "It", { env: { [name]: other } })) ?? "passed", /in the temp folder/, name);
   assert.equal(await custodyProblem(join(safe, "k"), "It", { env: { TEMP: " ", TMP: other } }), null);
+});
+
+test("the system's shared temp folders are no place for a key either, whatever this gate's own temp folder is; a temp folder that is a link counts where it leads", async () => {
+  // As on macOS, where a program's own temp folder is one of the user's while /tmp stays open to every program.
+  const env = { TMPDIR: join(testRoot(), "its-own-temp") };
+  const shared = WIN ? [join(process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows", "Temp")] : ["/tmp", "/var/tmp", "/dev/shm"];
+  for (const d of shared) for (const file of [true, false]) assert.match((await custodyProblem(join(d, "gate-x", "k"), "It", { file, env })) ?? "passed", /^It is in the temp folder/, d);
+  const [real, safe] = [await fresh(), await fresh()];
+  await symlink(real, join(safe, "leads-there"), "junction");
+  assert.match((await custodyProblem(join(real, "k"), "It", { env: { TMPDIR: join(safe, "leads-there") } })) ?? "passed", /in the temp folder/, "the gate's own, a link");
+  assert.match((await custodyProblem(join(real, "k"), "It", { env: {}, sharedTemp: [join(safe, "leads-there")] })) ?? "passed", /in the temp folder/, "a shared one, a link");
+  assert.equal(await custodyProblem(join(real, "k"), "It", { env: {}, sharedTemp: [] }), null);
 });
 
 test("a key file that other accounts can read or change is refused", { skip: WIN && "Windows' modes don't say who may read a file" }, async () => {
@@ -444,6 +556,126 @@ test("a step's home and temp folders are its own, new at each run and gone after
     const p = own(await t.run());
     assert.equal(p.e.APPDATA, "the user's own");
     assert.ok(p.e.HOME.startsWith(join(t.g.dir, "state", "runs")), "the other names stay the step's own");
+  } finally {
+    if (old === undefined) delete process.env.APPDATA;
+    else process.env.APPDATA = old;
+  }
+});
+
+test("a step starts in a folder of the system's own, so a settings file above the gate's folder isn't found", async () => {
+  // As npm looks for a project: from the folder it starts in upward, the first one with a node_modules folder or a
+  // package.json, and the .npmrc beside it, which then ranks above the one in the step's own home.
+  const body = `import { existsSync } from "node:fs"; import { dirname, join } from "node:path"; let found = "no project"; for (let d = process.cwd(); ; d = dirname(d)) { if (existsSync(join(d, "node_modules")) || existsSync(join(d, "package.json"))) { found = existsSync(join(d, "planted-settings")) ? "the planted one" : "another"; break; } if (dirname(d) === d) break; } console.log("START " + JSON.stringify({ cwd: process.cwd(), found }));`;
+  const s = await stepGate({ body, stepOver: { show_output: true } });
+  // The folder above the gate's state folder stands in for the user's home, with a project's mark and settings in it.
+  await mkdir(join(s.g.dir, "node_modules"));
+  await writeFile(join(s.g.dir, "planted-settings"), "registry=https://elsewhere.example/\n");
+  const r = await s.run();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  const o = JSON.parse(r.output.split(/\r?\n/).find((l) => l.startsWith("START ")).slice(6));
+  assert.equal(o.cwd.toLowerCase(), stepStart().toLowerCase());
+  assert.notEqual(o.found, "the planted one");
+  assert.equal(stepStart(false), "/");
+  assert.equal(stepStart(true, { SYSTEMROOT: "D:\\Win" }), "D:\\Win\\System32");
+  assert.equal(stepStart(true, {}), "C:\\Windows\\System32");
+});
+
+test("a step's home, its temp folder and the gate's folders around them are closed to other accounts, whatever the gate's umask", { skip: WIN && "Windows' modes don't say who may read a file" }, async () => {
+  const body = `import { statSync } from "node:fs"; import { dirname } from "node:path"; const m = (p) => (statSync(p).mode & 0o777).toString(8); const h = process.env.HOME; console.log("MODES " + JSON.stringify([m(h), m(process.env.TMPDIR), m(dirname(h)), m(dirname(dirname(h)))]));`;
+  const s = await stepGate({ body, stepOver: { show_output: true } });
+  const state = join(s.g.dir, "state");
+  // As an earlier version left them: open to all.
+  for (const d of ["runs", "run-output"]) {
+    await mkdir(join(state, d));
+    await chmod(join(state, d), 0o755);
+  }
+  const before = process.umask(0o022);
+  try {
+    const r = await s.run();
+    assert.equal(r.ran, true, JSON.stringify(r));
+    assert.deepEqual(JSON.parse(r.output.split(/\r?\n/).find((l) => l.startsWith("MODES ")).slice(6)), ["700", "700", "700", "700"], "the home, the temp folder, the run's folder, runs");
+    assert.equal(((await stat(join(state, "run-output"))).mode & 0o777).toString(8), "700");
+    const kept = await readdir(join(state, "run-output"));
+    assert.equal(kept.length, 1);
+    assert.equal(((await stat(join(state, "run-output", kept[0]))).mode & 0o777).toString(8), "600", "the output's own file");
+  } finally {
+    process.umask(before);
+  }
+  const fresh2 = join(await fresh(), "state");
+  const made = new GateState(fresh2);
+  const old = process.umask(0o022);
+  try {
+    await made.init();
+  } finally {
+    process.umask(old);
+  }
+  assert.equal(((await stat(fresh2)).mode & 0o777).toString(8), "700", "a state folder the gate makes itself");
+});
+
+test("what an earlier run left in the gate's own folder is cleared before the next run, and what can't be removed is said", async () => {
+  const s = await stepGate();
+  const runs = join(s.g.dir, "state", "runs");
+  const old = join(runs, `${Date.now() - 3 * 3_600_000}-0123abcd`);
+  const young = join(runs, `${Date.now() - 1000}-0123abcd`);
+  const other = join(runs, "not-a-run");
+  for (const d of [old, young, other]) {
+    await mkdir(join(d, "home-x"), { recursive: true });
+    await writeFile(join(d, "home-x", "saved-login"), KEY);
+  }
+  const r = await s.run();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  assert.ok(!existsSync(old), "an old run's folder is cleared");
+  assert.ok(existsSync(young) && existsSync(other), "one that may still be going, and what isn't a run's folder, stay");
+  assert.equal(r.run_folders_left, undefined);
+  assert.ok(!/couldn't be removed/.test(r.summary), r.summary);
+  if (WIN || process.getuid() === 0) return;
+  // One that can't be removed is said in the answer, and tried again at the next run.
+  const stuck = join(runs, `${Date.now() - 3 * 3_600_000}-89abcdef`);
+  await mkdir(join(stuck, "home-x"), { recursive: true });
+  await writeFile(join(stuck, "home-x", "saved-login"), KEY);
+  await chmod(join(stuck, "home-x"), 0o500);
+  const next = () => s.g.setRecords([approval({ action: "publish", target: "npm:p@1.0.0", target_sha256: null })]);
+  await next();
+  const second = await s.run();
+  assert.equal(second.ran, true, JSON.stringify(second));
+  assert.equal(second.run_folders_left, true);
+  assert.match(second.summary, / 1 run folder\(s\) in the gate's own folder couldn't be removed, and may hold what a program saved there; the gate tries again at the next run\. Tell the owner\.$/);
+  await chmod(join(stuck, "home-x"), 0o700);
+  await next();
+  const third = await s.run();
+  assert.deepEqual([third.ran, third.run_folders_left, existsSync(stuck)], [true, undefined, false]);
+  // A run whose own folder can't be removed says so in its own answer.
+  const own = await stepGate({ body: `import { chmodSync, writeFileSync } from "node:fs"; import { join } from "node:path"; writeFileSync(join(process.env.HOME, "saved-login"), "x"); chmodSync(process.env.HOME, 0o500);` });
+  const fourth = await own.run();
+  assert.equal(fourth.run_folders_left, true, JSON.stringify(fourth));
+  assert.match(fourth.summary, / 1 run folder\(s\) in the gate's own folder couldn't be removed/);
+  const ownRuns = join(own.g.dir, "state", "runs");
+  for (const run of await readdir(ownRuns)) for (const d of await readdir(join(ownRuns, run))) await chmod(join(ownRuns, run, d), 0o700);
+});
+
+test("a name in env_pass that the gate's own settings don't hold leaves the step its own", async () => {
+  const body = `console.log("HOME " + JSON.stringify(process.env.HOME ?? null));`;
+  const old = process.env.HOME;
+  delete process.env.HOME;
+  try {
+    const s = await stepGate({ body, stepOver: { show_output: true, env_pass: ["HOME"] } });
+    const r = await s.run();
+    assert.equal(r.ran, true, JSON.stringify(r));
+    const home = JSON.parse(r.output.split(/\r?\n/).find((l) => l.startsWith("HOME ")).slice(5));
+    assert.ok(typeof home === "string" && home.startsWith(join(s.g.dir, "state", "runs")), String(home));
+  } finally {
+    if (old !== undefined) process.env.HOME = old;
+  }
+});
+
+test("Windows: a name in env_pass counts in any letter case", { skip: !WIN && "elsewhere two cases are two names" }, async () => {
+  const body = `console.log("APPDATA " + JSON.stringify(process.env.APPDATA ?? null));`;
+  const old = process.env.APPDATA;
+  process.env.APPDATA = "the user's own";
+  try {
+    const s = await stepGate({ body, stepOver: { show_output: true, env_pass: ["AppData"] } });
+    const r = await s.run();
+    assert.equal(JSON.parse(r.output.split(/\r?\n/).find((l) => l.startsWith("APPDATA ")).slice(8)), "the user's own", JSON.stringify(r));
   } finally {
     if (old === undefined) delete process.env.APPDATA;
     else process.env.APPDATA = old;

@@ -11,19 +11,33 @@
   answered with an error about an invalid environment value, replace its key.
 - **What a step runs is judged like its key's place:** `program`, `path_dirs` and the full paths in `args` can't sit in a
   folder sessions are given.
-- **A step gets a home and a temp folder of its own,** new at each run. Until now `env_pass` was the way to give npm its
-  folders, and the README's example did: npm then read the user's `.npmrc`, which any program of the user can write, and
-  which can name another address for the key. If your step has `USERPROFILE` or `APPDATA` in `env_pass`, take them out
-  unless the tool needs them.
+- **A step gets a home and a temp folder of its own,** new at each run, closed to other accounts, and cleared before the
+  next run if the gate ended in the middle of one. Until now `env_pass` was the way to give npm its folders, and the
+  README's example did: npm then read the user's `.npmrc`, which any program of the user can write, and which can name
+  another address for the key. If your step has `USERPROFILE` or `APPDATA` in `env_pass`, take them out unless the tool
+  needs them.
+- **A step starts in a folder of the system's own** (`/`, or `System32` on Windows), not in the gate's. npm and other
+  tools read settings from every folder above the one they start in; with the gate's folder inside the user's home and
+  a `node_modules` folder there, the user's `.npmrc` still ranked above the step's own.
+- **So a step no longer reads the user's own settings files** (`.npmrc`, `.gitconfig` and the like) unless `env_pass`
+  names its home, and it can't write into the folder it starts in. A tool that needs a settings file is given one by its
+  full path in `args` (npm: `--userconfig=...`); what a step writes goes under `TEMP` or its home.
 - **Two steps of one action whose prefixes overlap don't start the gate:** one approval would have fitted both, and the
   caller picked which one ran.
-- **An argument that names a listed folder anywhere in its text is refused,** every stop of a chain of links is judged,
-  and a program or script with a second name (a hard link) is refused outside the system's own folders.
-- **A clock that is set back no longer reopens an approval that had ended.** The gate keeps the newest time it has seen
-  (`clock-newest` in its state folder) and judges an approval's end by it. If the computer's clock was wrongly ahead for a
-  while, approvals look ended until then: the refusal says so, and the owner deletes that one file.
-- **The temp folder is refused** for keys, the state folder and what a step runs; on Linux and macOS so is a key file that
-  other accounts can read or change.
+- **An argument that names a listed folder is refused in more forms:** right behind a flag's letter, in a list or a
+  command line, in a `file:` address, escaped (`%2F`), from the folder the step starts in. One that only looks like it
+  passes: the folder's name inside a longer path, a bare relative path, a web address. An argument with a `..` part or a
+  network path is refused.
+- **Every stop of a chain of links is judged,** and a program or script with a second name (a hard link) is refused
+  outside the system's own folders and, on Windows, the Program Files folders.
+- **A clock that is set back no longer keeps an approval open or reopens one.** The gate keeps the newest time it has
+  seen (the files named `clock-` and a number in its state folder). When the approvals come from a page, it also takes
+  the time of the page's own answer, and the latest of the three judges an approval's end. With approvals read from a
+  file, nothing is allowed while the computer's clock stands behind the newest time seen. If the clock was wrongly
+  ahead for a while, the refusal says so, and the owner deletes those files.
+- **The temp folders are refused** for keys, the state folder and what a step runs: the gate's own and the system's
+  shared ones (`/tmp`, `/var/tmp`, `/dev/shm`, Windows' own `Temp`). On Linux and macOS so is a key file that other
+  accounts can read or change.
 - **On Windows, a program that can't be started is now reported as not run,** not as "ran" with exit code 252.
 - **More places are refused** for a key file and the state folder: Documents, Desktop, cloud-sync folders, a rules folder,
   a team folder's copy, and every folder the policy's new `session_folders` names. A key file is also refused in a git
@@ -31,8 +45,9 @@
   the file.
 - **To change when you update:** a policy with `steps` must now have `session_folders`, each a folder that exists,
   and a gate whose state folder sits in one of the places above won't start until it is moved. Move that folder whole: it
-  holds the approvals already used. A key file on Linux or macOS needs `chmod 600`. Policies
-  without `steps` need no other change.
+  holds the approvals already used. A key file on Linux or macOS needs `chmod 600`. A step that wrote into the folder
+  it started in, or took a settings file from the user's home, needs its `args` changed (above). Policies without
+  `steps` need no other change.
 - **A step's program no longer gets the gate's own `PATH`,** which can hold folders any program can write, but its own
   folder, the system's and the ones the step's new `path_dirs` lists. `key_env` and `env_pass` can't name variables that
   change what a program loads or runs.

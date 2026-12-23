@@ -16,7 +16,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, win32 } from "node:path";
 
 const ABSENT = new Set(["ENOENT", "ENOTDIR"]);
 const refusal = (code) => Object.assign(new Error(code), { code });
@@ -82,11 +82,18 @@ const SYNC_FOLDER = /^(onedrive( ?- ?.+)?|dropbox( \(.+\))?|google ?drive( .+)?|
 // OneDrive's own settings name its folders, whatever they are called.
 const SYNC_SETTINGS = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
 const KEY_MAX_BYTES = 65536;
+// The folders for temporary files that every program of this user can write, whatever this gate's own settings name as
+// its temp folder (on macOS that is a folder of the user's own, while /tmp stays open to all).
+const SHARED_TEMP = process.platform === "win32" ? [win32.join(process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows", "Temp")] : ["/tmp", "/var/tmp", "/dev/shm"];
+
+/** Where a step's program starts: a folder of the system's own. npm, yarn, pnpm, git, uv, cargo and others read settings
+ * from every folder above the one they start in, and the folders above the gate's own may be the user's. */
+export const stepStart = (windows = process.platform === "win32", env = process.env) => (windows ? win32.join(env.SYSTEMROOT || env.WINDIR || "C:\\Windows", "System32") : "/");
 
 /** Why `path` is a place sessions can reach (a sentence naming `what`), or null. With `file`, the path is a key file,
  * judged more strictly (above); with `present`, one that isn't there is refused too. `sessionFolders`: the folders the owner says sessions are given. `windows` judges names
  * as Windows reads them (trailing dots and spaces dropped). */
-export async function custodyProblem(path, what, { file = false, present: mustExist = false, windows = process.platform === "win32", sessionFolders = [], env = process.env } = {}) {
+export async function custodyProblem(path, what, { file = false, present: mustExist = false, windows = process.platform === "win32", sessionFolders = [], env = process.env, sharedTemp = SHARED_TEMP } = {}) {
   // A ".." after a link goes up from where the link leads, while resolve() would drop it as text: refused outright.
   if (String(path).split(/[\\/]+/).includes("..")) return `${what} has a ".." part, which a link before it could send anywhere. Give the full path without one.`;
   if (file) {
@@ -114,8 +121,8 @@ export async function custodyProblem(path, what, { file = false, present: mustEx
   // Each named folder counts as written and where it really leads; one that can't be judged refuses the path.
   const closed = [];
   const synced = SYNC_SETTINGS.map((k) => env?.[k]?.trim()).filter(Boolean);
-  // The temp folder: every program of this user writes there, sessions included, and some sandboxes leave it open.
-  const temp = [tmpdir(), env?.TEMP, env?.TMP, env?.TMPDIR].filter(Boolean);
+  // The temp folders: every program of this user writes there, sessions included, and some sandboxes leave them open.
+  const temp = [tmpdir(), env?.TEMP, env?.TMP, env?.TMPDIR, ...sharedTemp].filter(Boolean);
   for (const [list, why] of [[sessionFolders, "session"], [synced, "sync"], [temp, "temp"]])
     for (const folder of list) {
       closed.push([partsOf(resolve(folder), windows), why]);
@@ -197,8 +204,9 @@ export async function sessionFoldersProblem(folders) {
 
 /** Why a step can't be trusted with its key, or null: the key file's place, and the place of everything the policy names
  * for the step to run (its program, its path_dirs, and every argument that is a full path or ends in one after "="). A
- * session that can write one of those can change what gets the key. `key: false` leaves the key file out (it is read,
- * and judged, by readKeyFile). */
+ * session that can write one of those can change what gets the key. Every argument's text is then read for a listed
+ * folder in any other form (argumentProblem). `key: false` leaves the key file out (it is read, and judged, by
+ * readKeyFile). */
 export async function stepProblem(step, what, { key = true, ...opts } = {}) {
   if (key) {
     const p = await custodyProblem(step.key_file, `The key file of ${what}`, { ...opts, file: true });
@@ -220,8 +228,13 @@ export async function stepProblem(step, what, { key = true, ...opts } = {}) {
     }
     if (await hasSecondName(path, opts.systemFolders)) return `${it} has a second name (a hard link), so it may also sit somewhere sessions reach, where a change to it changes it here. Copy it to a file with one name only. ${could}`;
   }
-  for (const arg of step.args ?? [])
-    if (await namesFolder(arg, opts.sessionFolders)) return `An argument of ${what} names a folder the policy lists as one that sessions are given (session_folders). Keep what a step reads out of it. ${could}`;
+  for (const arg of step.args ?? []) {
+    const p = await argumentProblem(arg, opts.sessionFolders, opts);
+    if (p === "listed") return `An argument of ${what} names a folder the policy lists as one that sessions are given (session_folders). Keep what a step reads out of it. ${could}`;
+    if (p === "network") return `An argument of ${what} names a network path, which other computers can reach. Keep what a step reads on this computer's own disk. ${could}`;
+    if (p === "dots") return `An argument of ${what} has a ".." part, which goes up from wherever the path before it leads, so where it leads can't be judged. Give full paths without one.`;
+    if (p) return `An argument of ${what} can't be checked: one of the policy's session_folders couldn't be judged (${p}). Name each by its real path.`;
+  }
   return null;
 }
 
@@ -244,12 +257,19 @@ async function linkStops(path) {
   return stops;
 }
 
-// Whether a program or a script has a second name. The system's own programs often do, so its folders are left out.
-const SYSTEM_FOLDERS = process.platform === "win32" ? [process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows"] : ["/usr", "/bin", "/sbin", "/lib", "/System"];
+// Whether a program or a script has a second name. The system's own programs often do, so its folders are left out
+// (on Windows the Program Files folders too, which only an administrator can write). So is a file that only the
+// system's own account can change (root's, closed to group and others), when the gate itself isn't that account:
+// whoever holds another name for such a file still can't write through it.
+const SYSTEM_FOLDERS =
+  process.platform === "win32"
+    ? [process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows", process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramW6432].filter(Boolean)
+    : ["/usr", "/bin", "/sbin", "/lib", "/System"];
 async function hasSecondName(path, systemFolders = SYSTEM_FOLDERS) {
   try {
     const st = await stat(path);
     if (!st.isFile() || st.nlink < 2) return false;
+    if (process.platform !== "win32" && st.uid === 0 && !(st.mode & 0o022) && process.getuid() !== 0) return false;
     const windows = process.platform === "win32";
     const real = partsOf(await realpath(path), windows);
     return !systemFolders.some((folder) => partsOf(folder, windows).every((part, i) => part === real[i]));
@@ -258,29 +278,68 @@ async function hasSecondName(path, systemFolders = SYSTEM_FOLDERS) {
   }
 }
 
-// Whether an argument's text holds one of the listed folders' paths anywhere: -C/folder, @/folder/x, file:///folder/x,
-// a=/x:/folder, a command line. A web address is left out, since its path isn't one of this computer.
-const pathText = (s) => {
-  let text = String(s);
-  try {
-    text = decodeURI(text);
-  } catch {}
-  return `/${text}/`.toLowerCase().replace(/["'`\s;:,&|()<>=@\\/]+/g, "/");
-};
-async function namesFolder(arg, folders = []) {
-  if (/^(?:-[^=]*=)?https?:\/\//i.test(arg)) return false;
-  const text = pathText(arg);
-  for (const folder of folders)
-    for (const f of [folder, resolve(folder), await realOrNearest(folder)]) {
-      // A drive's letter can stand right behind a flag's (-CC:\work), so nothing is asked of what comes before it.
-      const name = /^[A-Za-z]:/.test(f) ? pathText(f).slice(1) : pathText(f);
-      if (name !== "/" && text.includes(name)) return true;
+// How an argument's text reads as paths of this computer. A program can take a path anywhere in an argument: behind a
+// flag's letter (-C/folder), behind "=", ":" or "@", in a list, in a command line, in a file: address. So the text is
+// cut at the characters that end a path there, and a listed folder counts where its own path, cut the same way, starts
+// at such a cut (or right behind one flag letter). What doesn't count: the folder's name inside a longer path
+// (/opt/tool/work isn't /work), a bare relative path (docs/work), and a web address, whose path isn't this computer's.
+const CUTS = "\"'`\\s;:,&|()<>=@";
+const CUT_RUN = new RegExp(`[${CUTS}\\\\/]+`, "g");
+const UNC = new RegExp(`(?:^|[${CUTS}]|^-[A-Za-z])[\\\\/]{2}[^\\\\/\\s]`);
+const DRIVE_OWN_FOLDER = new RegExp(`(^|[${CUTS}]|^-[A-Za-z])([A-Za-z]):(?![\\\\/])`, "g");
+function readable(s) {
+  // %2F and the like, as a program that reads a file: address would; what isn't an escape stays as it is.
+  const text = String(s).replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
     }
-  return false;
+  });
+  // A web address's host isn't a folder of this computer: its "//" stops being the start of a path. file: stays one,
+  // with its host left out where that is this computer or a drive's letter (file://localhost/x, file://C:/x).
+  return text.replace(/\bfile:\/\/(?:localhost(?=[\\/])|(?=[A-Za-z]:[\\/]))/gi, "file:///").replace(/\b(?!file:)([A-Za-z][A-Za-z0-9+.-]*):\/\//g, "$1:\u0001");
+}
+function pathText(s, windows) {
+  let text = readable(s);
+  // On Windows "C:x" is x in the drive's own current folder; it is judged as if that were the drive's root.
+  if (windows) text = text.replace(DRIVE_OWN_FOLDER, "$1$2:\\");
+  // A run of cuts and slashes: a slash alone stays one; a cut starts a new piece, rooted if the run ends in a slash.
+  return text.toLowerCase().replace(CUT_RUN, (run) => (/^[\\/]+$/.test(run) ? "/" : /[\\/]$/.test(run) ? "\n/" : "\n"));
+}
+const quoted = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** What in an argument's text can't be let through: "listed" (it names a folder of `folders`, the policy's
+ * session_folders), "network" (a path that starts with two slashes), "dots" (a ".." part, which goes up from wherever
+ * the path before it leads), or the code of the error that kept a listed folder from being judged. Otherwise null. */
+export async function argumentProblem(arg, folders = [], { windows = process.platform === "win32", start = stepStart(windows) } = {}) {
+  if (UNC.test(readable(arg))) return "network";
+  let text = pathText(arg, windows);
+  if (text.split(/[\n/]/).includes("..")) return "dots";
+  // "./x" is x in the folder the step starts in; where that is the root, it is /x.
+  if (start === "/") text = text.replace(/(^|\n)(?:\.\/)+/g, "$1/");
+  text = text.replace(/\/(?:\.\/)+/g, "/");
+  for (const folder of folders) {
+    let real;
+    try {
+      real = await realOrNearest(folder);
+    } catch (e) {
+      return /^[A-Z0-9_]{1,40}$/.test(String(e?.code)) ? e.code : "error"; // the kind of error only, never the system's own words
+    }
+    for (const f of [folder, resolve(folder), real]) {
+      const name = pathText(f, windows).replace(/[\n/]+$/, "");
+      // A drive's letter can stand right behind a flag's (-CC:\work) or a file: address's slash (file:///C:/work).
+      const drive = /^[a-z]\n\//.test(name);
+      if (!drive && !name.startsWith("/")) continue;
+      if (new RegExp(`(?:^|\\n)(?:${drive ? "/|" : ""}-[a-z])?${quoted(name)}(?=/|\\n|$)`).test(text)) return "listed";
+    }
+  }
+  return null;
 }
 
-// An argument that is a full path, or a flag's value that is one (--config=/etc/tool.json).
-const FULL_PATH = /^(?:-[^=]*=)?((?:[\\/]|[A-Za-z]:[\\/])[^]*)$/;
+// An argument that is a full path, a flag's value that is one (--config=/etc/tool.json), or one right behind a flag's
+// single letter (-C/work, -CC:\work).
+const FULL_PATH = /^(?:-[^=]*=|-[A-Za-z](?=[\\/]|[A-Za-z]:[\\/]))?((?:[\\/]|[A-Za-z]:[\\/])[^]*)$/;
 
 async function judge(full, what, windows, closed, file) {
   const parts = partsOf(full, windows);

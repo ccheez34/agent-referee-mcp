@@ -1,8 +1,8 @@
 // The gate's tools. Who is calling comes from the gate's own settings (GATE_MEMBER, set by the owner per session's
 // entry), never from an argument, so a session can't act as another member.
-import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
+import { chmod, readFile, readdir, writeFile, mkdir, rm, stat } from "node:fs/promises";
 import { delimiter, join, dirname } from "node:path";
-import { custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem } from "./custody.mjs";
+import { custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem, stepStart } from "./custody.mjs";
 import { readInsideFolder, StepFileError, runContained, RUN_MARK, hideKey } from "./steprun.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
@@ -174,16 +174,39 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     // A revocation, once seen, is remembered here, so removing it from the record later doesn't reopen the approval.
     for (const n of revoked) await state.createOnce(`revoked-${n}`, { seen_at: new Date(now()).toISOString() });
     let remembered;
-    let clock; // the newest time seen: a clock set back opens nothing that had ended
+    let newest; // the newest time a gate on this folder has seen, this reading included
     const read = now();
     try {
-      clock = await state.newestTime(read);
+      newest = await state.newestTime(read);
+    } catch (e) {
+      await state.log({ tool, ...extra, ...base, allowed: false, why: "clock unreadable" }).catch(() => {});
+      return { ...base, allowed: false, owner_only: true, summary: `Not allowed: the gate can't read or keep the newest time it has seen (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), which it holds as the files named clock- in its state folder, so it can't tell whether an approval has ended. Tell the owner.` };
+    }
+    try {
       remembered = new Set([...revoked, ...(await state.list("revoked-")).map((f) => f.slice("revoked-".length))]);
     } catch (e) {
       await state.log({ tool, ...extra, ...base, allowed: false, why: "state unreadable" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: `Not allowed: the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't rule out a revocation. Tell the owner.` };
     }
-    const behind = clock - read > skewMs ? `this computer's clock is behind the newest time this gate has seen (${new Date(clock).toISOString()}), and an approval's end is judged by that time; if the clock was wrong then and is right now, the owner deletes clock-newest in the gate's state folder` : null;
+    // The newest time seen says how late it has been, not how late it is: a clock that is set back, or that lost its
+    // time, stands still there. The approvals page's own time (its answer's Date) says how late it is, so the later of
+    // the two judges an approval's end. A page can't turn time back this way: this computer's clock and the newest
+    // time still count. Without a page's time (approvals read from a file, or an answer with no Date), nothing is
+    // allowed while this computer's clock stands behind the newest time seen.
+    const served = Number.isFinite(records.servedAt) ? records.servedAt : null;
+    const clock = Math.max(newest, served ?? -Infinity);
+    const wayOut = "if the clock was wrong then and is right now, the owner deletes the files named clock- in the gate's state folder";
+    if (served === null && newest - read > skewMs) {
+      await state.log({ tool, ...extra, ...base, allowed: false, why: "clock behind" }).catch(() => {});
+      return { ...base, allowed: false, owner_only: true, clock: "behind", summary: `Not allowed: this computer's clock stands behind the newest time this gate has seen (${new Date(newest).toISOString()}), and the approvals record carries no time of its own, so the gate can't tell whether an approval has ended. Set the clock; ${wayOut}.` };
+    }
+    const behind =
+      clock - read <= skewMs
+        ? null
+        : served !== null && served >= newest
+          ? `this computer's clock is behind the approvals page's (${new Date(served).toISOString()}), and an approval's end is judged by the page's time; set the clock`
+          : `this computer's clock is behind the newest time this gate has seen (${new Date(newest).toISOString()}), and an approval's end is judged by that time; ${wayOut}`;
+    const clockNote = behind ? { clock: "behind", clock_note: behind } : {};
     const reasons = behind ? [behind] : [];
     let otherSeats = 0;
     for (const a of approvals) {
@@ -208,7 +231,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       if (dryRun) {
         // 0.8.3: an allowed dry run is logged too, as refused ones are.
         await state.log({ tool, ...extra, ...base, target_sha256: req.target_sha256, allowed: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used });
-        return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used, expires_at: a.expires_at, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
+        return { ...base, allowed: true, owner_only: true, dry_run: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - used, expires_at: a.expires_at, ...clockNote, summary: `Would be allowed by the owner's approval ${a.nonce.slice(0, 8)} (${a.max_uses - used} use(s) left). Nothing was spent.` };
       }
       // A log that can't take this decision's line refuses before the use is spent.
       const noLog = await state.logReady().then(() => null, errorWord);
@@ -261,7 +284,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
                     ? `Rules batch ${batch} was already active for ${member}, with these bytes; nothing changed.`
                     : `Rules batch ${batch} is now active for ${member}.`
                   : `The approval's use is spent, but rules batch ${batch} is not the active one for ${member}${active ? `: batch ${active.version} (${active.sha256.slice(0, 12)}) is` : ""}. Tell the owner.`;
-          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: shownBatch(active) }), batch_activated: isMine } : {}), ...logNote(logProblem), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}${logLine(logProblem)}` };
+          return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...clockNote, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: shownBatch(active) }), batch_activated: isMine } : {}), ...logNote(logProblem), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}${logLine(logProblem)}` };
         }
       }
       reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
@@ -371,6 +394,32 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   // the key somewhere else. A name in env_pass still gives the step the user's own.
   const HOME_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"];
   const TEMP_ENV = ["TEMP", "TMP", "TMPDIR"];
+  // Where a step's program starts: a folder of the system's own, never one inside the gate's. Many programs read
+  // settings from every folder above the one they start in, and the folders above the gate's own may be the user's.
+  const STEP_START = stepStart();
+  // The gate's folders that a step's files go into are for this account only: a step's home can hold the key, and its
+  // output can carry it in another form. One that an earlier version made with a wider mode is closed here.
+  const ownFolder = async (dir) => {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") await chmod(dir, 0o700);
+  };
+  // What an earlier run left behind (the gate ended in the middle, or a folder couldn't be removed) may hold what a
+  // program saved in its home, a login among it. Run folders older than the longest a step may take are cleared before
+  // the next run; the number that couldn't be cleared goes into the answer.
+  const RUN_NAME = /^(\d{13})-[0-9a-f]{8}$/;
+  const longestRunMs = Math.max(...Object.values(steps).map((x) => x.timeout_seconds ?? 300), 300) * 1000 + 600_000;
+  const gone = (p) => stat(p).then(() => false, (e) => e?.code === "ENOENT");
+  async function clearOldRuns() {
+    const runs = join(state.dir, "runs");
+    let left = 0;
+    for (const name of await readdir(runs).catch(() => [])) {
+      const made = RUN_NAME.exec(name);
+      if (!made || Date.now() - Number(made[1]) < longestRunMs) continue; // not a run's folder, or one that may still be going
+      await rm(join(runs, name), { recursive: true, force: true }).catch(() => {});
+      if (!(await gone(join(runs, name)))) left++;
+    }
+    return left;
+  }
   const SAFE_TARGET = /^[A-Za-z0-9@._:\/+-]+$/;
 
   async function runStep(args, ctx) {
@@ -399,6 +448,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     let copy = null;
     let fileSha = null;
     let runDir = null;
+    const leftBefore = await clearOldRuns();
+    await ownFolder(join(state.dir, "runs"));
     const usesFile = s.args.some((a) => a.includes("{file}")) || s.file_dir !== undefined;
     if (usesFile) {
       if (!s.file_dir) return refuse("config", "this step uses {file} but the owner named no folder for its files (file_dir).");
@@ -406,7 +457,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       // One handle, three looks at the same file, then the gate's own copy from those bytes: the program
       // runs on bytes that were inside the folder when read, whatever happens to the path afterwards.
       runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
-      await mkdir(runDir, { recursive: true });
+      await mkdir(runDir, { mode: 0o700 });
       let got;
       try {
         got = await readInsideFolder(args.file, s.file_dir, { scratchDir: runDir });
@@ -423,14 +474,19 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     else {
       // The program's folder is made before the approval is spent, so a folder that can't be made spends nothing.
       runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
-      await mkdir(runDir, { recursive: true });
+      await mkdir(runDir, { mode: 0o700 });
     }
     const own = randomBytes(4).toString("hex"); // so the approved file's own name can't be one of these
     const home = join(runDir, `home-${own}`);
     const temp = join(runDir, `temp-${own}`);
-    await mkdir(home);
-    await mkdir(temp);
+    await mkdir(home, { mode: 0o700 });
+    await mkdir(temp, { mode: 0o700 });
     const cleanup = () => rm(runDir, { recursive: true, force: true }).catch(() => {});
+    // What stays of run folders after this run, its own included, as a sentence for the answer.
+    const leftLine = async () => {
+      const left = leftBefore + ((await gone(runDir)) ? 0 : 1);
+      return left ? ` ${left} run folder(s) in the gate's own folder couldn't be removed, and may hold what a program saved there; the gate tries again at the next run. Tell the owner.` : "";
+    };
     const d = await decide({ action: s.action, target: args.target, target_sha256: fileSha, member }, { tool: "run_step", extra: { step: args.step }, shaOnRefusal: false }).catch(async (e) => {
       await cleanup();
       throw e;
@@ -448,7 +504,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     if (!key) {
       await cleanup();
       const logProblem = (await logDone({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce, approval_key: d.approval_key }, waitMs)) ?? d.log_problem ?? null;
-      return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, ...logNote(logProblem), summary: `Not run: ${keyProblem} The approval's use is spent; tell the owner.${logLine(logProblem)}` };
+      return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, ...logNote(logProblem), summary: `Not run: ${keyProblem} The approval's use is spent; tell the owner.${logLine(logProblem)}${await leftLine()}` };
     }
     const fill = (a) => a.replaceAll("{file}", copy ?? "").replaceAll("{sha256}", fileSha ?? "").replaceAll("{sha12}", (fileSha ?? "").slice(0, 12)).replaceAll("{target}", args.target);
     const passed = [...PASS_ENV, ...(s.env_pass ?? [])].filter((k) => process.env[k] !== undefined);
@@ -464,8 +520,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const hide = (text) => pieces.reduce((t, piece) => hideKey(t, piece), text);
     const started = Date.now();
     // The step and everything it starts end together: a job object on Windows, a process group elsewhere.
-    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: runDir, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, mark });
+    const result = await runContained({ program: s.program, args: s.args.map(fill), env, cwd: STEP_START, scratchDir: runDir, timeoutMs: (s.timeout_seconds ?? 300) * 1000, mark });
     await cleanup();
+    const left = await leftLine();
     // The output stays on the owner's side unless the step says to show it: hiding the key's exact text is
     // only a filter, and a program's output can carry the key in another form.
     // Each stream hidden on its own, then joined, stderr after stdout (hideKey says why).
@@ -473,8 +530,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const out2 = hide(result.stderr ?? "");
     const shown = out2 ? `${out1}${out1 && !out1.endsWith("\n") ? "\n" : ""}--- stderr ---\n${out2}` : out1;
     const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
-    await mkdir(dirname(outFile), { recursive: true }).catch(() => {});
-    await writeFile(outFile, shown, { flag: "wx" }).catch(() => {});
+    await ownFolder(dirname(outFile)).catch(() => {});
+    await writeFile(outFile, shown, { flag: "wx", mode: 0o600 }).catch(() => {});
     const logProblem = (await logDone({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: !result.not_started, ...(result.not_started ? { why: "not started" } : {}), approval_nonce: d.approval_nonce, approval_key: d.approval_key, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started }, waitMs)) ?? d.log_problem ?? null;
     return {
       ...base,
@@ -488,7 +545,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       ...(result.error ? { error: hide(result.error).slice(0, 300) } : {}),
       ...(s.show_output ? { output: shown.slice(-8000) } : { output_bytes: Buffer.byteLength(shown), output_kept: "in the gate's own folder (run-output), for the owner" }),
       ...logNote(logProblem),
-      summary: result.not_started ? `Not run: ${result.error}. The approval's use is spent; tell the owner.${logLine(logProblem)}` : `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. ${s.show_output ? "The key's exact text is hidden in the output here; another form of it (encoded, or in pieces) would not be." : "The key went only to that program, and none of its output is shown here."} What the program did with the key, the gate can't see.${logLine(logProblem)}`,
+      ...(left ? { run_folders_left: true } : {}),
+      summary: result.not_started ? `Not run: ${result.error}. The approval's use is spent; tell the owner.${logLine(logProblem)}${left}` : `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. ${s.show_output ? "The key's exact text is hidden in the output here; another form of it (encoded, or in pieces) would not be." : "The key went only to that program, and none of its output is shown here."} What the program did with the key, the gate can't see.${logLine(logProblem)}${left}`,
     };
   }
 

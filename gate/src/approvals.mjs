@@ -39,9 +39,11 @@ function shapeProblem(p) {
   return null;
 }
 
-/** Fetches the approvals record: an owner-run service (URL) or a file. Throws if it can't be read: callers fail closed. */
+/** Fetches the approvals record: an owner-run service (URL) or a file. Throws if it can't be read: callers fail closed.
+ * The list it gives back carries `servedAt`: the time of the page's own answer in milliseconds, or null. */
 export async function loadApprovalRecords({ file, url, fetchImpl = fetch, readText }) {
   let data;
+  let at = NaN; // the time by the page itself
   if (url) {
     if (!/^https:\/\//i.test(url)) throw new Error("The approvals record's address must be https."); // the settings check this too; both fail closed
     const res = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000) });
@@ -52,12 +54,15 @@ export async function loadApprovalRecords({ file, url, fetchImpl = fetch, readTe
     }
     if (!res.ok) throw new Error(`The approvals record answered ${res.status}.`);
     data = await res.json();
+    at = Date.parse(res.headers?.get?.("date") ?? "");
   } else if (file) {
     data = JSON.parse(await readText(file));
   } else return [];
   const list = Array.isArray(data) ? data : Array.isArray(data?.approvals) ? data.approvals : null;
   if (!list) throw new Error('The approvals record must be a list of signed records, or {"approvals": [...]}.');
-  return list;
+  // servedAt is no record: it is the page's own clock (its answer's Date), for the reader that judges an approval's end.
+  // A file has none.
+  return Object.assign([...list], { servedAt: Number.isNaN(at) ? null : at });
 }
 
 /**

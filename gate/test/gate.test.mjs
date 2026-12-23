@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { ToolError } from "../../src/protocol.mjs";
-import { lockFileName } from "../src/state.mjs";
+import { GateState, lockFileName } from "../src/state.mjs";
 import {
   gate, approval, revocation, owner, referee, forger, keypair, signDoc, NOW, iso, hex, REPO, SHA, DIFF_SHA256,
   policyObject, pinnedPolicy, checksReceipt, stampReceipt, reviewReceipt, testRoot } from "./helpers.mjs";
@@ -36,27 +36,77 @@ test("policy: an L1 github_checks requirement must name the checks that matter",
   }
 });
 
-test("a clock set back opens nothing that had ended, on any gate of the folder, and the refusal says what to do", async () => {
+test("a clock set back opens nothing, on any gate of the folder: with approvals from a file nothing is allowed while it stands behind, and the refusal says what to do", async () => {
   let t = NOW;
   const target = { action: "publish", target: "npm:p@1.0.0" };
   const a = approval({ ...target, target_sha256: null, expires_at: iso(NOW + 3_600_000) });
+  // One that hasn't ended by the newest time seen either: how late it really is, the gate can't tell.
+  const longer = approval({ ...target, target_sha256: null, expires_at: iso(NOW + 9 * 3_600_000), issued_at: iso(NOW) });
   const g = await gate({ now: () => t, records: [a] });
   t = NOW + 2 * 3_600_000;
   const late = await g.call("check_action", target);
   assert.match(late.summary, /expired at/);
   assert.ok(!late.reasons.some((r) => /clock/.test(r)), "a clock that goes forward isn't named");
+  assert.equal(late.clock, undefined);
   t = NOW + 60_000;
-  for (const h of [g, await gate({ now: () => t, dir: g.dir, records: [a] })]) {
+  for (const h of [g, await gate({ now: () => t, dir: g.dir, records: [a, longer] })]) {
     for (const dry_run of [true, false]) {
       const back = await h.call("check_action", { ...target, dry_run });
       assert.equal(back.allowed, false, JSON.stringify(back));
-      assert.match(back.summary, /clock is behind the newest time.*clock-newest/);
-      assert.ok(back.reasons.some((r) => /expired at/.test(r)));
+      assert.equal(back.clock, "behind");
+      assert.match(back.summary, /clock stands behind the newest time this gate has seen \(2026-10-31T19:00:00\.000Z\).*Set the clock.*the owner deletes the files named clock- in the gate's state folder/);
     }
   }
+  assert.match((await g.call("decision_log", {})).lines.at(-1), /"why":"clock behind"/);
   // The owner's way out, for a clock that was wrong and is right again.
-  await rm(join(g.dir, "state", "clock-newest"));
+  for (const n of await readdir(join(g.dir, "state"))) if (n.startsWith("clock-")) await rm(join(g.dir, "state", n));
   assert.equal((await g.call("check_action", target)).allowed, true);
+});
+
+test("the approvals page's own time judges an approval's end when this computer's clock stands behind; a page can't turn time back", async () => {
+  let t = NOW;
+  let served = NOW;
+  const target = { action: "publish", target: "npm:p@1.0.0" };
+  const records = [approval({ ...target, target_sha256: null, expires_at: iso(NOW + 3_600_000) })];
+  const fetchImpl = async () => ({ ok: true, status: 200, headers: new Headers(served === null ? {} : { date: new Date(served).toUTCString() }), json: async () => ({ approvals: records }) });
+  const page = (now) => gate({ now, approvalsUrl: "https://approvals.example/records", fetchImpl });
+  const dry = (g) => g.call("check_action", { ...target, dry_run: true });
+  const g = await page(() => t);
+  // The approval ends in an hour. Half an hour in, this computer's clock goes back ten hours; the page's goes on.
+  t = served = NOW + 1_800_000;
+  assert.deepEqual([(await dry(g)).allowed, (await dry(g)).clock], [true, undefined]);
+  t -= 10 * 3_600_000;
+  served = NOW + 1_800_000 + 60_000;
+  const open = await dry(g);
+  assert.equal(open.allowed, true, JSON.stringify(open));
+  assert.equal(open.clock, "behind");
+  assert.match(open.clock_note, /clock is behind the approvals page's \(2026-10-31T17:31:00\.000Z\).*set the clock/);
+  served = NOW + 3_600_000 + 1000;
+  const over = await dry(g);
+  assert.equal(over.allowed, false, "its hour is over by the page's time, whatever this computer's clock says");
+  assert.match(over.summary, /clock is behind the approvals page's/);
+  assert.ok(over.reasons.some((r) => /expired at/.test(r)));
+  // A page whose own time stands behind the newest time this gate has seen: that newest time judges, and is named.
+  served = NOW - 9 * 3_600_000;
+  const own = await dry(g);
+  assert.equal(own.allowed, true, JSON.stringify(own));
+  assert.match(own.clock_note, /clock is behind the newest time this gate has seen \(2026-10-31T17:30:00\.000Z\).*the owner deletes the files named clock-/);
+  // One that ended while nobody asked: a gate that never saw the end, its clock set back to before it.
+  const never = await page(() => NOW + 600_000);
+  served = NOW + 2 * 3_600_000;
+  assert.ok((await dry(never)).reasons.some((r) => /expired at/.test(r)));
+  // A page that names an earlier time turns nothing back: this computer's clock and the newest time seen still count.
+  served = NOW;
+  assert.ok((await dry(await page(() => NOW + 2 * 3_600_000))).reasons.some((r) => /expired at/.test(r)));
+  // The page's time is used for the answer it came with and never written down as the gate's own newest time: one wrong
+  // answer from the page can't close every approval until someone clears the gate's folder.
+  assert.equal((await dry(never)).allowed, true);
+  // An answer with no time of its own is as a file: nothing while the clock stands behind.
+  t = NOW + 1_800_000;
+  assert.equal((await dry(g)).allowed, true);
+  t -= 10 * 3_600_000;
+  served = null;
+  assert.match((await dry(g)).summary, /clock stands behind the newest time this gate has seen/);
 });
 
 test("a clock a little back names nothing and still allows; the newest time is never lowered", async () => {
@@ -67,22 +117,45 @@ test("a clock a little back names nothing and still allows; the newest time is n
   t = NOW - 30_000;
   const r = await g.call("check_action", target);
   assert.equal(r.allowed, true, JSON.stringify(r));
+  assert.equal(r.clock, undefined);
   assert.equal(await g.state.newestTime(t), NOW);
   assert.equal(await g.state.newestTime(NOW + 5), NOW + 5);
   assert.equal(await g.state.newestTime(NOW), NOW + 5);
   assert.deepEqual((await readdir(join(g.dir, "state"))).filter((n) => /tmp/.test(n)), []);
 });
 
-test("a newest time that can't be read allows nothing", async () => {
+test("the newest time is kept as file names: two gates at once never lower it, old names go, and nothing in a file can spoil it; unreadable, nothing is allowed", async () => {
   const target = { action: "publish", target: "npm:p@1.0.0" };
   const g = await gate({ records: [approval({ ...target, target_sha256: null })] });
-  for (const text of ["{}", '{"at":"soon"}', "not json", "null and more"]) {
-    await writeFile(join(g.dir, "state", "clock-newest"), text);
-    const r = await g.call("check_action", target);
-    assert.equal(r.allowed, false, text);
-    assert.match(r.summary, /can't read its own records/);
+  const dir = join(g.dir, "state");
+  const names = async () => (await readdir(dir)).filter((n) => n.startsWith("clock-")).sort();
+  assert.equal(await g.state.newestTime(NOW), NOW);
+  assert.deepEqual(await names(), [`clock-00${NOW}`]);
+  // Two gates at the same moment: whichever writes last, the earlier time never stands over the later.
+  for (let i = 1; i <= 20; i++) {
+    const other = new GateState(dir);
+    const [later, earlier] = await Promise.all(i % 2 ? [g.state.newestTime(NOW + 100 * i), other.newestTime(NOW + 100 * i - 50)] : [other.newestTime(NOW + 100 * i), g.state.newestTime(NOW + 100 * i - 50)]);
+    assert.equal(later, NOW + 100 * i);
+    assert.ok(earlier === NOW + 100 * i || earlier === NOW + 100 * i - 50);
+    assert.equal(await g.state.newestTime(0), NOW + 100 * i, `round ${i}`);
   }
-  await writeFile(join(g.dir, "state", "clock-newest"), JSON.stringify({ at: iso(NOW) }));
+  assert.ok((await names()).length <= 4, "older names are removed");
+  // A file with nothing in it (a computer that went off in the middle) and a name that is no time change nothing.
+  for (const n of await names()) await writeFile(join(dir, n), "");
+  await writeFile(join(dir, "clock-newest"), "not a time");
+  await writeFile(join(dir, "clock-999999999999999x"), "");
+  assert.equal(await g.state.newestTime(NOW), NOW + 2000);
+  for (const bad of [NaN, -1, Infinity]) await assert.rejects(g.state.newestTime(bad), /no time/);
+  assert.equal((await g.call("check_action", { ...target, dry_run: true })).allowed, true);
+  const realList = g.state.list.bind(g.state);
+  g.state.list = async (prefix) => {
+    if (prefix === "clock-") throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return realList(prefix);
+  };
+  const r = await g.call("check_action", target);
+  assert.equal(r.allowed, false);
+  assert.match(r.summary, /can't read or keep the newest time it has seen \(EACCES\), which it holds as the files named clock- in its state folder/);
+  g.state.list = realList;
   assert.equal((await g.call("check_action", target)).allowed, true);
 });
 
@@ -521,10 +594,13 @@ test("F4: a revocation in the record counts even when the state folder can't be 
   g.state.list = async (prefix) => (prefix === "revoked-" ? [] : realList(prefix));
   g.state.createOnce = (orig => async (name, rec) => (name.startsWith("revoked-") ? false : orig(name, rec)))(g.state.createOnce.bind(g.state));
   assert.equal((await g.call("check_action", DEPLOY)).allowed, false);
-  g.state.list = async () => { const e = new Error("denied"); e.code = "EACCES"; throw e; };
+  const denied = () => { const e = new Error("denied"); e.code = "EACCES"; throw e; };
+  g.state.list = async (prefix) => (prefix === "revoked-" ? denied() : realList(prefix));
   const r = await g.call("check_action", DEPLOY);
   assert.equal(r.allowed, false);
-  assert.match(r.summary, /can't read its own records/);
+  assert.match(r.summary, /can't read its own records \(EACCES\), so it can't rule out a revocation/);
+  g.state.list = async () => denied();
+  assert.match((await g.call("check_action", DEPLOY)).summary, /can't read or keep the newest time it has seen/);
 });
 
 test("F6: a required check run by another app doesn't count", async () => {
