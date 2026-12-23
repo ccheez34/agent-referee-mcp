@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`sealed_review` takes a `preset`,** the kind of work as the service names it (`code-review`, `handoff`, `fact-check`,
+  `data-organization`, `writing`, `evidence`), as `advice` already did. It goes with every way a review can be paid for,
+  with one output or with pieces. The receipt has to name the preset that was asked for, or its check fails.
 - **The hosted server (for ChatGPT) keeps only the kind of a failure.** A failed review's record, kept for 24 hours, and
   the server's log lines no longer hold an error's own text, which could quote the text under review. A kind is a name
   that ends in Error or Exception; anything else is written as plain Error. A refusal in Agent Referee's own words is
