@@ -365,6 +365,9 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
     try {
       // The Windows launcher kills the job itself at the timeout, counted from when the program starts; the outer timer
       // is a backstop, with two minutes more for the launcher's own start (its first compile on a cold machine is slow).
+      // Never through a shell: a step's arguments are checked as they are written (argumentProblem in custody.mjs), and a
+      // shell would expand a "~", a brace or a "*" into a path after that check. If that ever changes, the check has to
+      // read those forms first.
       child = spawn(launch.file, launch.argv, { env, cwd, shell: false, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
       resolve({ code: null, error: startError("the program couldn't be started", e), not_started: true, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: false });

@@ -324,17 +324,17 @@ function readable(s) {
   return text.replace(FILE_HERE, "$1:///");
 }
 /** An argument's text as pieces, one a line: a piece that starts with "/" is rooted, and a drive's letter is a piece of
- * its own before one. Letter case is kept. */
-function cutText(s, windows) {
+ * its own before one. Letter case is kept, and so are the dots that a name ends in (see dropDots). */
+function cutPieces(s, windows) {
   let text = String(s);
   // On Windows "C:x" is x in the drive's own current folder; it is judged as if that were the drive's root.
   if (windows) text = text.replace(NT_PREFIX, "$1").replace(DRIVE_OWN_FOLDER, "$1$2:\\");
   // A run of cuts and slashes: a slash alone stays one; a cut starts a new piece, rooted if the run ends in a slash.
-  text = text.replace(CUT_RUN, (run) => (/^[\\/]+$/.test(run) ? "/" : /[\\/]$/.test(run) ? "\n/" : "\n"));
-  // Windows drops a name's trailing dots ("team." is team); a part made only of dots stays what it is.
-  if (windows) text = text.replace(/([^./\n])\.+(?=\/|\n|$)/g, "$1");
-  return text;
+  return text.replace(CUT_RUN, (run) => (/^[\\/]+$/.test(run) ? "/" : /[\\/]$/.test(run) ? "\n/" : "\n"));
 }
+// Windows drops a name's trailing dots ("team." is team); a part made only of dots stays what it is.
+const dropDots = (text) => text.replace(/([^./\n])\.+(?=\/|\n|$)/g, "$1");
+const cutText = (s, windows) => (windows ? dropDots(cutPieces(s, windows)) : cutPieces(s, windows));
 const pathText = (s, windows) => cutText(readable(s), windows).toLowerCase();
 const quoted = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether a path is a network path: \\host\share, or Windows' \\?\ and \\.\ forms. */
@@ -360,8 +360,12 @@ export async function argumentProblem(arg, folders = [], { windows = process.pla
   // A ".." part. In a full path it is refused: a link before it could send it anywhere. In a relative path it is taken
   // from the folder the step starts in, as text; that holds unless the name before it is there and may be a link.
   const climbed = [];
-  for (const piece of cased.split("\n")) {
-    const body = piece.replace(/^-[A-Za-z0-9]+(?=\.{0,2}\/)/, ""); // a flag's letters right before a path
+  const unflagged = (piece) => piece.replace(/^-[A-Za-z0-9]+(?=\.{0,2}(?:\/|$))/, ""); // a flag's letters right before a path
+  const bodies = cased.split("\n").map(unflagged);
+  // On Windows the ".." of "-C..\team" looks like the dots that a name ends in, and those are dropped above. So there each
+  // piece is read a second time, with the flag's letters taken off before the dots are dropped.
+  if (windows) bodies.push(...cutPieces(local, windows).split("\n").map((piece) => dropDots(unflagged(piece))));
+  for (const body of new Set(bodies)) {
     const parts = body.split("/").filter(Boolean);
     if (!parts.includes("..")) continue;
     if (body.startsWith("/")) return "dots";

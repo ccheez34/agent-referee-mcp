@@ -356,6 +356,17 @@ test("a program's own exit code is its own, whatever the number", async () => {
   assert.deepEqual([r.ran, r.exit_code, r.error], [true, 252, undefined]);
 });
 
+test("a step's arguments reach its program as they are written: no shell reads them", async () => {
+  const root = await fresh();
+  const [prog, marker] = [join(root, "args.mjs"), join(root, "args.json")];
+  await writeFile(prog, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));`);
+  const args = ["~/x", "*", "?", "{a,b}", "$HOME/x", "${HOME}", "$(echo x)", "`echo x`", "%PATH%", "%USERPROFILE%\\x", "#x", "a;b", "a|b", "a&b", "a>b", "a b", 'say "x"', "it's", "x\\", "^x", "!x"];
+  const s = await stepGate({ stepOver: { args: [prog, ...args] } });
+  const r = await s.run();
+  assert.deepEqual([r.ran, r.exit_code, r.error], [true, 0, undefined], JSON.stringify(r));
+  assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), args);
+});
+
 test("a listed folder anywhere in an argument is refused, however it is written; a web address and other folders pass", async () => {
   const work = await fresh("key custody ");
   const safe = await fresh();
@@ -512,7 +523,9 @@ test('a ".." part: refused in a full path and behind a folder that is there; fro
   await mkdir(join(start, "sub"), { recursive: true });
   await mkdir(join(start, "sub.d"));
   const listed = [join(root, "a", "team")];
-  for (const [arg, want] of [
+  // Each is read by this system's rules and by Windows', so a form that only Windows reads another way shows on every system.
+  const readings = new Set([WIN, true]);
+  const table = [
     ["../team/x", "listed"], // up from the folder the step starts in
     ["-C../team", "listed"],
     ["--dir=../team/x", "listed"],
@@ -531,12 +544,40 @@ test('a ".." part: refused in a full path and behind a folder that is there; fro
     ["-Cnosuchname/../x", "dots"], // letters and a slash: read as a flag's letters before a full path
     ["-Cno.such.name/../x", null],
     ["-Csub.d/../x", "dots"], // the name behind a flag's letter is there
-    [`${"n".repeat(300)}/../x`, "dots"], // a name that can't even be looked for
     [[root, "a", "..", "x"].join(sep), "dots"],
     [`--config=${[root, "a", "..", "a", "team"].join(sep)}`, "dots"],
     [`-C${[root, "a", "b", "..", "team"].join(sep)}`, "dots"],
+  ];
+  for (const windows of readings) for (const [arg, want] of table) assert.equal(await argumentProblem(arg, listed, { start, windows }), want, `${arg} (windows: ${windows})`);
+  // The folder above the start itself, with nothing behind the dots.
+  for (const windows of readings) for (const arg of ["..", "../", "-C..", "-C../", "-xvf..", "tool -C.. x"]) assert.equal(await argumentProblem(arg, [join(root, "a")], { start, windows }), "listed", `${arg} (windows: ${windows})`);
+  assert.equal(await argumentProblem("-C..", listed, { start }), null);
+  assert.equal(await argumentProblem("../team./x", listed, { start, windows: false }), null, "elsewhere a name's trailing dot is part of the name");
+  // A name that can't even be looked for is refused. Which names those are is the system's: one that it says isn't there
+  // can't be a link.
+  const long = "n".repeat(300);
+  const looked = await stat(join(start, long)).then(() => "there", (e) => e.code);
+  assert.equal(await argumentProblem(`${long}/../x`, listed, { start }), looked === "ENOENT" ? null : "dots", looked);
+  // As Windows spells them, from a folder on its drive. Windows drops the dots a name ends in, but the two right behind a
+  // flag's letters are the path's own.
+  for (const [arg, want] of [
+    ["..\\team", "listed"],
+    ["-C..\\team", "listed"],
+    ["-C../team/x", "listed"],
+    ["-xvf..\\team\\a.tar", "listed"],
+    ["tool -C..\\team", "listed"],
+    ["--opt=-C..\\team", "listed"],
+    ["-C..\\.\\team", "listed"],
+    ["-C..\\team.\\x", "listed"], // the dots another name ends in are dropped there too
+    ["-C..\\other", null],
+    ["-C..\\team-beside", null],
+    // Letters and dots can be a name of their own as well, and ".." behind a name is refused.
+    ["-C..\\..\\work\\team", "dots"],
+    ["-C.\\..\\team", "dots"],
+    ["-Kdrivers.\\..\\..\\team", "dots"],
+    ["-CC:..\\team", "dots"],
   ])
-    assert.equal(await argumentProblem(arg, listed, { start }), want, arg);
+    assert.equal(await argumentProblem(arg, ["C:\\work\\team"], { windows: true, start: "C:\\work\\start" }), want, arg);
   // In the step's own check a full path with ".." is refused as a place, with its own sentence.
   const safe = await fresh();
   assert.match((await stepProblem({ program: process.execPath, args: [[root, "a", "..", "x"].join(sep)], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders: listed, key: false })) ?? "passed", /^A path in the args of the step has a "\.\." part/);
