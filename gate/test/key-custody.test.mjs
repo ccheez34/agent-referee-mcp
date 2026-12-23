@@ -432,7 +432,7 @@ test("a step's home and temp folders are its own, new at each run and gone after
   const runs = join(s.g.dir, "state", "runs");
   assert.ok(o.there && o.home !== o.tmp, JSON.stringify(o));
   // On Windows the program is started by Windows PowerShell, which may leave a cache of its own there.
-  assert.deepEqual(WIN ? o.inside.filter((n) => n !== "Microsoft") : o.inside, []);
+  assert.deepEqual(WIN ? o.inside.filter((n) => !["AppData", "Microsoft"].includes(n)) : o.inside, []);
   for (const n of names) assert.ok(o.e[n].startsWith(runs), `${n}: ${o.e[n]}`);
   assert.ok(o.home.startsWith(runs) && o.tmp.startsWith(runs), "what the program asks the system for is its own too");
   assert.ok(!existsSync(o.home) && !existsSync(o.tmp), "nothing is left after the run");
