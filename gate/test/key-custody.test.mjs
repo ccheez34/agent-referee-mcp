@@ -363,6 +363,8 @@ test("a listed folder anywhere in an argument is refused, however it is written;
   for (const arg of [`-C${work}`, `-r${join(work, "x.mjs")}`, `@${join(work, "x")}`, `file://${slashed.startsWith("/") ? "" : "/"}${slashed}/x.mjs`, `--import=file:///${slashed}/x.mjs`, `config=${work}`, `a:${work}:b`, `"${work}"`, `cd ${work} && ./x`, `file://${encodeURI(slashed)}`, `-C${work.toUpperCase()}`])
     assert.match((await look(arg)) ?? "passed", /session_folders/, arg);
   for (const arg of [`https://example.com${slashed}/x`, `--registry=https://example.com${slashed}`, "plain", "-C" + safe, `-C${work}-beside`, "100%", "{file}"]) assert.equal(await look(arg), null, arg);
+  for (const arg of ["-CC:\\work\\team", "@c:/work/team/x", "file:///C:/work/team/x.mjs", "a=C:\\Work\\Team"]) assert.match((await look(arg, ["C:\\work\\team"])) ?? "passed", /session_folders/, arg);
+  assert.equal(await look("-CC:\\work\\team-beside", ["C:\\work\\team"]), null);
   await symlink(work, join(safe, "to-work"), "junction");
   assert.match((await look(`-C${work}`, [join(safe, "to-work")])) ?? "passed", /session_folders/, "the listed folder's real path counts too");
 });
@@ -421,14 +423,16 @@ test("a key file that other accounts can read or change is refused", { skip: WIN
 
 test("a step's home and temp folders are its own, new at each run and gone after it; a name in env_pass gives the user's", async () => {
   const names = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TEMP", "TMP", "TMPDIR"];
-  const body = `import os from "node:os"; import { existsSync, readdirSync } from "node:fs"; const e = Object.fromEntries(${JSON.stringify(names)}.map((n) => [n, process.env[n]])); console.log("OWN " + JSON.stringify({ e, home: os.homedir(), tmp: os.tmpdir(), cwd: process.cwd(), there: existsSync(os.homedir()) && existsSync(os.tmpdir()), empty: readdirSync(os.homedir()).length === 0 }));`;
+  const body = `import os from "node:os"; import { existsSync, readdirSync } from "node:fs"; const e = Object.fromEntries(${JSON.stringify(names)}.map((n) => [n, process.env[n]])); console.log("OWN " + JSON.stringify({ e, home: os.homedir(), tmp: os.tmpdir(), cwd: process.cwd(), there: existsSync(os.homedir()) && existsSync(os.tmpdir()), inside: readdirSync(os.homedir()) }));`;
   const own = (r) => JSON.parse(r.output.split(/\r?\n/).find((l) => l.startsWith("OWN ")).slice(4));
   const s = await stepGate({ body, stepOver: { show_output: true } });
   const r = await s.run();
   assert.equal(r.ran, true, JSON.stringify(r));
   const o = own(r);
   const runs = join(s.g.dir, "state", "runs");
-  assert.ok(o.there && o.empty && o.home !== o.tmp, JSON.stringify(o));
+  assert.ok(o.there && o.home !== o.tmp, JSON.stringify(o));
+  // On Windows the program is started by Windows PowerShell, which may leave a cache of its own there.
+  assert.deepEqual(WIN ? o.inside.filter((n) => n !== "Microsoft") : o.inside, []);
   for (const n of names) assert.ok(o.e[n].startsWith(runs), `${n}: ${o.e[n]}`);
   assert.ok(o.home.startsWith(runs) && o.tmp.startsWith(runs), "what the program asks the system for is its own too");
   assert.ok(!existsSync(o.home) && !existsSync(o.tmp), "nothing is left after the run");

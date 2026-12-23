@@ -271,8 +271,9 @@ async function namesFolder(arg, folders = []) {
   if (/^(?:-[^=]*=)?https?:\/\//i.test(arg)) return false;
   const text = pathText(arg);
   for (const folder of folders)
-    for (const f of [resolve(folder), await realOrNearest(folder)]) {
-      const name = pathText(f);
+    for (const f of [folder, resolve(folder), await realOrNearest(folder)]) {
+      // A drive's letter can stand right behind a flag's (-CC:\work), so nothing is asked of what comes before it.
+      const name = /^[A-Za-z]:/.test(f) ? pathText(f).slice(1) : pathText(f);
       if (name !== "/" && text.includes(name)) return true;
     }
   return false;
