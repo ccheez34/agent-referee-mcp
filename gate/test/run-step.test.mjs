@@ -275,12 +275,15 @@ test("a file flipped between a plain file and a link to the key never gets the k
   // an approval for the key's own bytes: if the gate ever read the key file, the step would run
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: secretSha })] });
   const target = join(s.outbox, "flip.tgz");
+  // One flip in twenty leaves the plain file for up to two milliseconds, so that some tries can read it on any computer.
+  // The others go as fast as they can: those are the race.
   const flipper = spawn(process.execPath, ["-e", `
     const fs = require("node:fs");
     const t = ${JSON.stringify(target)}, k = ${JSON.stringify(secret)};
     const end = Date.now() + 90000;
     while (Date.now() < end) {
       try { fs.rmSync(t, { force: true }); fs.writeFileSync(t, "harmless"); } catch {}
+      if (Math.random() < 0.05) for (const until = performance.now() + Math.random() * 2; performance.now() < until; );
       try { fs.rmSync(t, { force: true }); fs.symlinkSync(k, t); } catch {}
     }`], { stdio: "ignore" });
   try {
