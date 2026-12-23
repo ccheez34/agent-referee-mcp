@@ -208,6 +208,55 @@ test("refusals and busy answers come back as clear failures; the free review isn
   assert.match((await call(down, "start_review", work)).data.error, /couldn.t be reached or didn.t answer in time/);
 });
 
+test("a failure keeps its kind only: text quoted by an AI company's error reaches no answer, no record and no log line", async () => {
+  const MARK = "MARKER-7f3a-of-the-person's-text";
+  const marked = { task: `${MARK} task`, output: `${MARK} output` };
+  const lines = [];
+  const real = console.error;
+  console.error = (...a) => lines.push(a.join(" "));
+  try {
+    const answers = [
+      [async () => new Response(JSON.stringify({ error: `The reviewer said: can't read "${MARK}". Your free review wasn't used.` }), { status: 502 }), /couldn't complete the review \(server error 502\)\. Your free review wasn't used\.$/, "no"],
+      [async () => new Response(JSON.stringify({ error: `upstream: ${MARK}` }), { status: 500 }), /server error 500\)\. It may have used/, "maybe"],
+      [async () => new Response(JSON.stringify({ error: `upstream: ${MARK}`, busy: true }), { status: 503 }), /reviewers are busy\. It may have used/, "maybe"],
+      [async () => { throw new TypeError(`bad header value ${MARK}`); }, /in time \(TypeError\)/, "maybe"],
+      [async () => { throw Object.assign(new Error(MARK), { name: MARK }); }, /in time \(Error\)/, "maybe"],
+    ];
+    for (const [answer, says, used] of answers) {
+      const env = makeEnv({}, answer);
+      const r = await call(env, "start_review", marked, "u");
+      assert.match(r.data.error, says);
+      assert.equal(r.data.free_review_used, used);
+      const kept = JSON.stringify([...env.JOBS.objs.values()].map((o) => [...o.data]));
+      assert.ok(!JSON.stringify(r).includes("MARKER") && !kept.includes("MARKER"), kept);
+    }
+    // A failure of this server's own, in the job and in a tool.
+    const env = makeEnv({ START_WAIT_MS: "0" });
+    const s = await call(env, "start_review", marked);
+    const obj = env.JOBS.objs.get(s.data.job_id);
+    await new Promise((r) => setTimeout(r, 20));
+    obj.job.state.storage.get = async () => { throw new RangeError(MARK); };
+    await obj.job.alarm();
+    const broken = makeEnv();
+    broken.JOBS.get = () => ({ fetch: async () => { throw new SyntaxError(MARK); } });
+    await call(broken, "start_review", marked); // the person who sent the text gets the message back; the log doesn't
+  } finally {
+    console.error = real;
+  }
+  assert.deepEqual(lines, ["review job alarm: RangeError", "tool start_review failed unexpectedly: SyntaxError"]);
+});
+
+test("the id sent on for a person changes with the day (UTC), stays within it, and is never the raw id", async () => {
+  const env = { INTERNAL_TOKEN: "t".repeat(40) };
+  const at = (iso, who = "person-1") => callerIdFor(env, who, Date.parse(iso));
+  const a = await at("2026-12-23T00:00:00Z");
+  assert.equal(a, await at("2026-12-23T23:59:59Z"));
+  assert.notEqual(a, await at("2026-12-24T00:00:00Z"));
+  assert.notEqual(a, await at("2026-12-23T12:00:00Z", "person-2"));
+  assert.match(a, /^[0-9a-f]{40}$/);
+  assert.equal(await callerIdFor(env, null), null);
+});
+
 test("a review interrupted mid-way is never sent twice", async () => {
   const env = makeEnv({ START_WAIT_MS: "0" });
   const s = await call(env, "start_review", work);

@@ -22,10 +22,13 @@ async function keyedHash(env, label, value) {
   return [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The id sent to Agent Referee for the person: a keyed hash of ChatGPT's id, so the raw id is never stored. */
-export async function callerIdFor(env, subject) {
-  return subject ? (await keyedHash(env, "caller", subject)).slice(0, 40) : null;
+/** The id sent to Agent Referee for the person: a keyed hash of ChatGPT's id and the day (UTC, as the free allowance
+ *  counts), so the raw id is never stored and one day's id can't be joined to another's in anybody's request log. */
+export async function callerIdFor(env, subject, now = Date.now()) {
+  return subject ? (await keyedHash(env, "caller", `${new Date(now).toISOString().slice(0, 10)}|${subject}`)).slice(0, 40) : null;
 }
+/** The kind of an error, for a log line or an answer: its name, never its message, which can quote the text under review. */
+export const errorKind = (e) => (/^[A-Za-z]{1,40}$/.test(String(e?.name)) ? e.name : "Error");
 const ownerFor = (env, subject) => keyedHash(env, "owner", subject);
 const interrupted = () => ({ status: "failed", error: `The review was interrupted before it finished. ${MAYBE_USED} Start a new one with start_review.`, free_review_used: "maybe" });
 const notSent = () => ({ status: "failed", error: `The review couldn't be started. ${NOT_USED} Start a new one with start_review.`, free_review_used: "no" });
@@ -58,7 +61,7 @@ export class ReviewJob {
       if (!this.env.INTERNAL_TOKEN) return json(503, { error: "Not connected to Agent Referee." }); // the hashes need the key
       // Only keyed hashes of the person's id are kept: one to check who reads the result, one sent as the caller.
       const owner = b.subject ? await ownerFor(this.env, b.subject) : null;
-      const caller = await callerIdFor(this.env, b.subject);
+      const caller = await callerIdFor(this.env, b.subject, this.now());
       if (await st.get("job")) return json(409, { error: "This job already exists." });
       const created = this.now();
       // One write for both records, so a start never leaves half a job behind. The input is kept only until the
@@ -105,7 +108,7 @@ export class ReviewJob {
       // Never rethrown, so the platform doesn't retry it. The job is marked failed and its text deleted now; if even
       // that fails, /status does it later. The attempted flag (written before any review is sent) means nothing is
       // ever sent twice.
-      console.error(`review job alarm: ${String(e?.message ?? e).slice(0, 200)}`);
+      console.error(`review job alarm: ${errorKind(e)}`);
       try {
         const job = await this.state.storage.get("job");
         if (job && job.status !== "done" && job.status !== "failed") await this.finish(job, job.attempted ? interrupted() : notSent());
@@ -141,7 +144,7 @@ export class ReviewJob {
     try {
       outcome = input ? await this.run(job.tier, input) : { status: "failed", error: `The review's input is missing. ${NOT_USED} Start a new one.`, free_review_used: "no" };
     } catch (e) {
-      outcome = { status: "failed", error: `The review couldn't be completed (${String(e?.message ?? e).slice(0, 200)}). ${MAYBE_USED}`, free_review_used: "maybe" };
+      outcome = { status: "failed", error: `The review couldn't be completed (${errorKind(e)}). ${MAYBE_USED}`, free_review_used: "maybe" };
     }
     await this.finish(job, outcome);
   }
@@ -173,7 +176,7 @@ export class ReviewJob {
       });
     } catch (e) {
       // The service gives the allowance back when a review doesn't complete, but it may still have been running.
-      return { status: "failed", error: `Agent Referee couldn't be reached or didn't answer in time (${String(e?.message ?? e).slice(0, 120)}). ${MAYBE_USED} Try again later.`, free_review_used: "maybe" };
+      return { status: "failed", error: `Agent Referee couldn't be reached or didn't answer in time (${errorKind(e)}). ${MAYBE_USED} Try again later.`, free_review_used: "maybe" };
     }
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -182,17 +185,21 @@ export class ReviewJob {
       // "Not used" only when the service says so, or refused the request (4xx). Any other server error may have
       // come after a review ran.
       const notUsed = res.status < 500 || /wasn't used/.test(said);
+      // A refusal (4xx) is the service's own sentence: a limit reached, a text too long. A server error can carry an AI
+      // company's words, and those can quote the text under review, so only the kind is kept, for 24 hours as the rest.
+      const busy = res.status === 503 && !!data?.busy;
+      const kind = busy ? "Agent Referee's reviewers are busy." : `Agent Referee couldn't complete the review (server error ${res.status}).`;
       return {
         status: "failed",
         http_status: res.status,
-        busy: res.status === 503 && !!data?.busy,
+        busy,
         ...(retry ? { retry_after_seconds: retry } : {}),
         error:
           res.status === 401 || res.status === 404
             ? `The hosted server isn't connected to Agent Referee correctly (an operator problem). ${NOT_USED}`
-            : /wasn't used/.test(said)
+            : res.status < 500 && /wasn't used/.test(said)
               ? said
-              : `${said} ${notUsed ? NOT_USED : MAYBE_USED}`,
+              : `${res.status < 500 ? said : kind} ${notUsed ? NOT_USED : MAYBE_USED}`,
         free_review_used: notUsed ? "no" : "maybe",
       };
     }

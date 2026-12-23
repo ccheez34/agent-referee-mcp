@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The hosted server (for ChatGPT) keeps only the kind of a failure.** A failed review's record, kept for 24 hours, and
+  the server's log lines no longer hold an error's own text, which could quote the text under review. The hashed id it
+  sends on for a person now changes every day.
 - **A step's key is guarded more closely.** `run_step` judges where the key file and the gate's state folder sit at every
   run, not only when the gate starts, and reads the key from the opened file. Before, a key folder swapped for a link
   after the start was used. A misplaced or missing key file is now refused before the approval is spent.

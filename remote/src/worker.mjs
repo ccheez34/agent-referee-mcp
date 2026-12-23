@@ -5,6 +5,7 @@
 import { createMcpServer, SUPPORTED_PROTOCOL_VERSIONS } from "../../src/protocol.mjs";
 import { buildTools, SCOPE_NOTE } from "./tools.mjs";
 
+import { errorKind } from "./job.mjs";
 export { ReviewJob } from "./job.mjs";
 
 export const VERSION = "0.1.2";
@@ -121,15 +122,16 @@ export default {
       instructions: INSTRUCTIONS,
       tools: buildTools({ env, subject: subjectOf(msg), countryHint: countryHintOf(msg, env) }),
       write: (line) => out.push(line),
-      // Only the first line, cut short: protocol.mjs logs an error's stack, never a request's content.
-      log: (m) => console.error(String(m).split("\n")[0].slice(0, 200)),
+      // protocol.mjs logs "tool <name> failed unexpectedly: <stack>". Only what failed and the error's name are kept: its
+      // message can quote what the person sent.
+      log: (m) => console.error(/^(?:tool [a-z_]{1,40} failed unexpectedly|internal error)(?:: [A-Za-z]{1,40}(?=:|\s|$))?/.exec(String(m))?.[0] ?? "an error"),
       heartbeatMs: 3_600_000, // no progress stream over plain JSON answers
     });
     try {
       await server.receive(text);
     } catch (e) {
       // receive() already turns errors into JSON-RPC errors; this is a second net so the Worker never crashes.
-      console.error(`mcp receive failed: ${String(e?.message ?? e).split("\n")[0].slice(0, 200)}`);
+      console.error(`mcp receive failed: ${errorKind(e)}`);
       return json(500, { jsonrpc: "2.0", id: null, error: { code: -32603, message: "Internal error." } }, cors);
     }
     // receive() writes exactly once per request (a batch's answers go out as one array), or not at all when the
