@@ -27,8 +27,19 @@ async function keyedHash(env, label, value) {
 export async function callerIdFor(env, subject, now = Date.now()) {
   return subject ? (await keyedHash(env, "caller", `${new Date(now).toISOString().slice(0, 10)}|${subject}`)).slice(0, 40) : null;
 }
+/** How a failure's kind is spelled: a name that ends in Error or Exception, as error classes are named. Any other
+ *  word could be the person's own (a name set from a message, the first word of a thrown string). */
+export const KIND = "[A-Za-z]{0,31}(?:Error|Exception)";
+const KIND_ONLY = new RegExp(`^${KIND}$`);
 /** The kind of an error, for a log line or an answer: its name, never its message, which can quote the text under review. */
-export const errorKind = (e) => (/^[A-Za-z]{1,40}$/.test(String(e?.name)) ? e.name : "Error");
+export const errorKind = (e) => {
+  try {
+    const name = String(e?.name);
+    return KIND_ONLY.test(name) ? name : "Error";
+  } catch {
+    return "Error"; // a name that can't be read
+  }
+};
 const ownerFor = (env, subject) => keyedHash(env, "owner", subject);
 const interrupted = () => ({ status: "failed", error: `The review was interrupted before it finished. ${MAYBE_USED} Start a new one with start_review.`, free_review_used: "maybe" });
 const notSent = () => ({ status: "failed", error: `The review couldn't be started. ${NOT_USED} Start a new one with start_review.`, free_review_used: "no" });
