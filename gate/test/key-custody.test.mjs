@@ -326,6 +326,7 @@ test("a step's program, its path_dirs and the full paths in its args may not sit
     [{ args: ["--config=" + join(work, "tool.json")] }, /^A path in the args of the step/],
     [{ args: [join(safe, "Downloads", "step.mjs")] }, /under a Downloads folder/],
     [{ args: ["C:\\tools\\Documents\\step.mjs"] }, /under a Documents folder/],
+    [{ args: ["\\tools\\Documents\\step.mjs"] }, /under a Documents folder/],
     [{ args: ["--config=\\\\server\\share\\Desktop\\tool.json"] }, /^A path in the args of the step is on a network path/],
     [{ program: "//server/share/tool" }, /^The program of the step is on a network path/],
     [{ key_file: join(work, "npm.token") }, /^The key file of the step is inside a folder the policy lists/],
