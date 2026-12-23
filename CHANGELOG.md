@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`sealed_review` takes a `preset`,** the kind of work as the service names it (`code-review`, `handoff`, `fact-check`,
+  `data-organization`, `writing`, `evidence`), as `advice` already did. It goes with every way a review can be paid for,
+  with one output or with pieces. The receipt has to name the preset that was asked for, or its check fails.
 - **`advice` says when a suggestion came without its snippet.** Where the service marks a suggestion
   `snippet_too_long: true` (an advisor's snippet was over the service's limit, so the service left the snippet out and
   kept the suggestion), the tool counts those suggestions (`counts.snippets_left_out`) and says so in its summary.
