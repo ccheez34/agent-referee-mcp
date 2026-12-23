@@ -6,7 +6,7 @@ import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir, symlink, link, 
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { gate, approval, policyObject, holdLog, NOW, iso, owner, testRoot } from "./helpers.mjs";
@@ -16,7 +16,7 @@ process.env.GATE_TEST_SETTING = "a setting of the gate's own"; // must not reach
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 // A stand-in for the real program: records that it ran, and what it was given, in a marker file the test reads.
-async function setup({ printKey = false, stepOver = {} } = {}) {
+async function setup({ printKey = false, stepOver = {}, moreArgs = [] } = {}) {
   const root = await realpath(await mkdtemp(join(testRoot(), "runstep-"))); // the real path: a key file is refused behind a short name
   const outbox = join(root, "outbox");
   const keys = join(root, "keys");
@@ -28,9 +28,9 @@ async function setup({ printKey = false, stepOver = {} } = {}) {
   await writeFile(
     prog,
     `import { writeFileSync, readFileSync } from "node:fs";
-const [file, sha12, target] = process.argv.slice(2);
+const [file, sha12, target, ...more] = process.argv.slice(2);
 const key = process.env.NODE_AUTH_TOKEN ?? "";
-writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ file, sha12, target, key_len: key.length, key_ok: key === ${JSON.stringify(KEY)}, bytes: readFileSync(file).length, gate_env: Object.keys(process.env).filter((k) => k.startsWith("GATE_")) }));
+writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ file, sha12, target, more, key_len: key.length, key_ok: key === ${JSON.stringify(KEY)}, bytes: readFileSync(file).length, gate_env: Object.keys(process.env).filter((k) => k.startsWith("GATE_")) }));
 ${printKey ? "console.log('the key is ' + key);" : "console.log('published ' + target);"}
 `,
   );
@@ -39,7 +39,7 @@ ${printKey ? "console.log('the key is ' + key);" : "console.log('published ' + t
       action: "publish",
       target_prefix: "npm:",
       program: process.execPath,
-      args: [prog, "{file}", "{sha12}", "{target}"],
+      args: [prog, "{file}", "{sha12}", "{target}", ...moreArgs],
       key_file: join(keys, "npm.token"),
       key_env: "NODE_AUTH_TOKEN",
       file_dir: outbox,
@@ -97,6 +97,22 @@ test("a fitting approval runs the step once with the key; the output hides it; a
   const runLine = (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l)).find((l) => l.tool === "run_step" && l.ran === true);
   assert.equal(runLine?.approval_key, fp);
   assert.equal(r.approval_key, fp);
+});
+
+test("a file whose own name holds a placeholder, or a replacement's own sign, reaches the program as the gate's copy, under that name", async () => {
+  for (const name of ["x{target}.tgz", "x{sha256}-{sha12}-{file}.tgz", "x$&y.tgz"]) { // "$&" in a text put in by replace() means what was found
+    const s = await setup({ moreArgs: ["{sha256}={target}={sha12}={target}"] });
+    const file = join(s.outbox, name);
+    await writeFile(file, "the package bytes");
+    const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+    const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file });
+    assert.equal(r.exit_code, 0, `${name}: ${JSON.stringify(r)}`);
+    const ran = JSON.parse(await readFile(s.marker, "utf8"));
+    assert.equal(basename(ran.file), name);
+    assert.notEqual(ran.file, file, "the gate's own copy, not the session's file");
+    assert.deepEqual([ran.bytes, ran.sha12, ran.target], [17, s.pkgSha.slice(0, 12), "npm:pkg@1.0.0"], "the other placeholders are filled as always");
+    assert.deepEqual(ran.more, [`${s.pkgSha}=npm:pkg@1.0.0=${s.pkgSha.slice(0, 12)}=npm:pkg@1.0.0`], "each of several in one argument");
+  }
 });
 
 test("an approval for another target, or for other bytes, runs nothing", async () => {

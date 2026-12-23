@@ -41,7 +41,11 @@
   escaped (`%2F`), and as a relative path from the folder the step starts in (on Linux and macOS the root). One that only
   looks like it passes: the folder's name inside a longer path, a single word, a package's `@scope/name`, an address with
   a host. A `..` part is refused in a full path and behind a folder that exists; an argument or a value that starts with
-  a network path is refused. The target a session gives is read the same way where a step hands it to its program.
+  a network path is refused. The target a session gives is read the same way where a step hands it to its program, by
+  itself and as a part of the whole argument (`--dir=/srv/{target}`).
+- **A file's own name can't change what a step's program is given.** The placeholders in `args` are now filled in one
+  pass. Before, the text `{target}`, `{sha256}` or `{sha12}` in the name of the file was filled in too, so the program
+  got a path that isn't there, after the approval was spent.
 - **Every stop of a chain of links is judged,** and a program or script with a second name (a hard link) is refused
   outside the system's own folders and, on Windows, the Program Files folders.
 - **A clock that is set back no longer keeps an approval open or reopens one.** The gate keeps the newest time it has

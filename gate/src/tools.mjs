@@ -447,13 +447,18 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     if (misplaced) return refuse("custody", `${misplaced} No approval was spent; tell the owner.`);
     // The target is the session's own text. Where the step hands it to its program ({target}), it is read as the step's
     // own arguments are: it can't name a folder sessions are given, whatever the approval says.
-    if (s.args.some((a) => a.includes("{target}"))) {
+    const handed = s.args.filter((a) => a.includes("{target}"));
+    if (handed.length) {
       const named = await argumentProblem(args.target, where.sessionFolders);
       if (named)
         return refuse(
           "target",
           `${named === "listed" ? "the target names a folder the policy lists as one that sessions are given (session_folders)" : named === "network" ? "the target names a network path" : named === "dots" ? 'the target has a ".." part' : `the target can't be checked: one of the policy's session_folders couldn't be judged (${named})`}, and this step hands its target to its program. No approval was spent.`,
         );
+      // And as the program gets it, inside the whole argument: "--dir=/srv/{target}" can lead into a listed folder that
+      // neither the argument nor the target names alone.
+      const whole = await stepProblem({ program: s.program, args: handed.map((a) => a.replaceAll("{target}", args.target)) }, "the step", { ...where, key: false });
+      if (whole) return refuse("target", `with this target filled in: ${whole} No approval was spent.`);
     }
     let copy = null;
     let fileSha = null;
@@ -516,7 +521,10 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       const logProblem = (await logDone({ tool: "run_step", ...base, allowed: true, ran: false, why: "key unreadable", approval_nonce: d.approval_nonce, approval_key: d.approval_key }, waitMs)) ?? d.log_problem ?? null;
       return { ...base, allowed: true, ran: false, approval_nonce: d.approval_nonce, ...logNote(logProblem), summary: `Not run: ${keyProblem} The approval's use is spent; tell the owner.${logLine(logProblem)}${await leftLine()}` };
     }
-    const fill = (a) => a.replaceAll("{file}", copy ?? "").replaceAll("{sha256}", fileSha ?? "").replaceAll("{sha12}", (fileSha ?? "").slice(0, 12)).replaceAll("{target}", args.target);
+    // In one pass: the file's own name is the session's text too, and a placeholder's text in it ("x{target}.tgz") is part
+    // of the name. Filled in turn, the program would get a path that isn't the gate's copy.
+    const filling = { file: copy ?? "", sha256: fileSha ?? "", sha12: (fileSha ?? "").slice(0, 12), target: args.target };
+    const fill = (a) => a.replace(/\{(file|sha256|sha12|target)\}/g, (_, name) => filling[name]);
     const passed = [...PASS_ENV, ...(s.env_pass ?? [])].filter((k) => process.env[k] !== undefined);
     const taken = new Set(passed.map((k) => k.toLowerCase())); // on Windows letter case doesn't tell two names apart
     const env = Object.fromEntries([...HOME_ENV.map((k) => [k, home]), ...TEMP_ENV.map((k) => [k, temp])].filter(([k]) => !taken.has(k.toLowerCase())));

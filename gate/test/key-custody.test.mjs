@@ -621,6 +621,45 @@ test("a target that a step hands to its program can't name a folder sessions are
   assert.equal(await kept.uses(), 1);
 });
 
+test("a target is judged inside the whole argument it goes into too: neither names the listed folder alone", async () => {
+  const make = async (arg, listed = "site") => {
+    const root = await fresh();
+    await mkdir(join(root, "site", "blog"), { recursive: true });
+    await mkdir(join(root, "other"));
+    const keyFile = await put(root, "keys", "npm.token");
+    const marker = join(root, "ran.json");
+    const prog = join(root, "step.mjs");
+    await writeFile(prog, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));`);
+    const steps = { go: { action: "publish", target_prefix: "site/", program: process.execPath, args: [prog, ...[arg(root)].flat()], key_file: keyFile, key_env: "STEP_KEY", timeout_seconds: 60 } };
+    const text = JSON.stringify(policyObject({ steps, session_folders: [join(root, listed)] }));
+    const a = approval({ action: "publish", target: "site/blog", target_sha256: null });
+    const g = await gate({ policy: loadPolicy(text, sha256OfText(text)), records: [a] });
+    return { root, g, marker, uses: async () => (await g.state.list(`use-${a.payload.nonce}-`)).length, run: () => g.call("run_step", { step: "go", target: "site/blog" }) };
+  };
+  const place = /^Not run: with this target filled in: A path in the args of the step is inside a folder the policy lists as one that sessions are given \(session_folders\)\..* No approval was spent\.$/;
+  const text = /^Not run: with this target filled in: An argument of the step names a folder the policy lists as one that sessions are given \(session_folders\)\..* No approval was spent\.$/;
+  for (const [arg, why] of [
+    [(root) => join(root, "{target}"), place],
+    [(root) => `--dir=${join(root, "{target}")}`, place],
+    [(root) => `-C${join(root, "{target}")}`, place],
+    [(root) => `out,${join(root, "{target}")}`, text],
+    [(root) => ["{target}", `--dir=${join(root, "{target}")}`], place],
+  ]) {
+    const s = await make(arg);
+    const r = await s.run();
+    assert.equal(r.ran, false, `${arg("<root>")}: ${JSON.stringify(r)}`);
+    assert.match(r.summary, why, arg("<root>"));
+    assert.ok(!existsSync(s.marker), "the program never started");
+    assert.equal(await s.uses(), 0, "nothing was spent");
+    assert.match((await s.g.call("decision_log", {})).lines.at(-1), /"why":"target"/);
+  }
+  // The same step, with another folder on the list: it runs, and its program gets the whole argument.
+  const other = await make((root) => `--dir=${join(root, "{target}")}`, "other");
+  const r = await other.run();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  assert.deepEqual(JSON.parse(await readFile(other.marker, "utf8")), [`--dir=${join(other.root, "{target}").replace("{target}", "site/blog")}`]);
+});
+
 test("every stop of a chain of links is judged, not only its ends", async () => {
   const [work, safe, tool] = [await fresh(), await fresh(), await fresh()];
   await writeFile(join(tool, "x.mjs"), "");
