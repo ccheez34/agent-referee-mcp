@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { canonicalJson, sha256Hex } from "agent-referee-client";
 import worker, { INSTRUCTIONS, ReviewJob, subjectOf, countryHintOf } from "../src/worker.mjs";
-import { callerIdFor } from "../src/job.mjs";
+import { callerIdFor, errorKind } from "../src/job.mjs";
 import { buildTools, SCOPE_NOTE } from "../src/tools.mjs";
 
 const b64 = (b) => Buffer.from(b).toString("base64");
@@ -206,6 +206,153 @@ test("refusals and busy answers come back as clear failures; the free review isn
     throw new Error("network down");
   });
   assert.match((await call(down, "start_review", work)).data.error, /couldn.t be reached or didn.t answer in time/);
+});
+
+test("a failure keeps its kind only: text quoted by an AI company's error reaches no answer, no record and no log line", async () => {
+  const MARK = "MARKER-7f3a-of-the-person's-text";
+  const WORD = "MARKERword"; // letters only, as a name could be
+  const marked = { task: `${MARK} task`, output: `${MARK} output` };
+  const lines = [];
+  const real = console.error;
+  console.error = (...a) => lines.push(a.join(" "));
+  try {
+    const answers = [
+      [async () => new Response(JSON.stringify({ error: `The reviewer said: can't read "${MARK}". Your free review wasn't used.` }), { status: 502 }), /couldn't complete the review \(server error 502\)\. Your free review wasn't used\.$/, "no"],
+      [async () => new Response(JSON.stringify({ error: `upstream: ${MARK}` }), { status: 500 }), /server error 500\)\. It may have used/, "maybe"],
+      [async () => new Response(JSON.stringify({ error: `upstream: ${MARK}`, busy: true }), { status: 503 }), /reviewers are busy\. It may have used/, "maybe"],
+      [async () => { throw new TypeError(`bad header value ${MARK}`); }, /in time \(TypeError\)/, "maybe"],
+      [async () => { throw Object.assign(new Error(MARK), { name: MARK }); }, /in time \(Error\)/, "maybe"],
+      [async () => { throw Object.assign(new Error("x"), { name: WORD }); }, /in time \(Error\)/, "maybe"], // one plain word is no kind
+      [async () => { throw new DOMException(MARK, "AbortError"); }, /in time \(AbortError\)/, "maybe"],
+      // An answer that breaks when it is read: thrown inside the run, past the call's own net.
+      [async () => ({ ok: true, get json() { throw new TypeError(MARK); } }), /couldn't be completed \(TypeError\)\. It may have used/, "maybe"],
+      [async () => ({ ok: true, get json() { throw Object.assign(new Error(MARK), { name: WORD }); } }), /couldn't be completed \(Error\)\. It may have used/, "maybe"],
+    ];
+    for (const [answer, says, used] of answers) {
+      const env = makeEnv({}, answer);
+      const r = await call(env, "start_review", marked, "u");
+      assert.match(r.data.error, says);
+      assert.equal(r.data.free_review_used, used);
+      const kept = JSON.stringify([...env.JOBS.objs.values()].map((o) => [...o.data]));
+      assert.ok(!JSON.stringify(r).includes("MARKER") && !kept.includes("MARKER"), kept);
+    }
+    // A failure of this server's own, in the job and in a tool.
+    const env = makeEnv({ START_WAIT_MS: "0" });
+    const s = await call(env, "start_review", marked);
+    const obj = env.JOBS.objs.get(s.data.job_id);
+    await new Promise((r) => setTimeout(r, 20));
+    obj.job.state.storage.get = async () => { throw new RangeError(MARK); };
+    await obj.job.alarm();
+    const broken = makeEnv();
+    broken.JOBS.get = () => ({ fetch: async () => { throw new SyntaxError(MARK); } });
+    await call(broken, "start_review", marked); // the person who sent the text gets the message back; the log doesn't
+    // A name that is one plain word, and a thrown string: neither is a kind, so no word of either is kept.
+    obj.job.state.storage.get = async () => { throw Object.assign(new Error("x"), { name: WORD }); };
+    await obj.job.alarm();
+    for (const thrown of [`${WORD} of the person`, Object.assign(new Error("x"), { name: WORD, stack: `${WORD}: x` }), `TypeError${WORD} of the person`, `Type${WORD}Error of the person`]) {
+      broken.JOBS.get = () => ({ fetch: async () => { throw thrown; } });
+      await call(broken, "start_review", marked);
+    }
+    // The second net: the log itself fails while a failure is being written down, so the request's own net is passed.
+    console.error = (...a) => {
+      if (!String(a[0]).startsWith("mcp receive failed")) throw Object.assign(new SyntaxError(MARK), { name: WORD });
+      lines.push(a.join(" "));
+    };
+    broken.JOBS.get = () => ({ fetch: async () => { throw new RangeError(MARK); } });
+    const last = await rpc(broken, "tools/call", { name: "start_review", arguments: marked });
+    assert.equal(last.status, 500);
+    assert.deepEqual(last.body.error, { code: -32603, message: "Internal error." });
+    assert.ok(!JSON.stringify(last.body).includes("MARKER"));
+  } finally {
+    console.error = real;
+  }
+  assert.deepEqual(lines.splice(-1), ["mcp receive failed: Error"]); // neither its message nor its made-up name
+  assert.deepEqual(lines, [
+    "review job alarm: RangeError",
+    "tool start_review failed unexpectedly: SyntaxError",
+    "review job alarm: Error",
+    "tool start_review failed unexpectedly",
+    "tool start_review failed unexpectedly",
+    "tool start_review failed unexpectedly", // no part of a longer word is taken for a kind
+    // What stays possible: one word of a thrown string, where it ends in Error or Exception like an error's own name.
+    `tool start_review failed unexpectedly: Type${WORD}Error`,
+  ]);
+});
+
+test("a failure's kind is a name that ends in Error or Exception, at most 40 letters; anything else is plain Error", () => {
+  for (const [i, pair] of [
+    [new TypeError("x"), "TypeError"],
+    [new Error("x"), "Error"],
+    [new DOMException("x", "TimeoutError"), "TimeoutError"],
+    [{ name: "DOMException" }, "DOMException"],
+    [{ name: "Exception" }, "Exception"],
+    [{ name: `${"A".repeat(31)}Exception` }, `${"A".repeat(31)}Exception`],
+    [{ name: `${"A".repeat(32)}Error` }, "Error"], // too long
+    [{ name: "Markerword" }, "Error"],
+    [{ name: "ErrorOfThePerson" }, "Error"],
+    [{ name: "Type Error" }, "Error"],
+    [{ name: "TypeError\nnext" }, "Error"],
+    [{ name: "Http2Error" }, "Error"],
+    [{ name: "" }, "Error"],
+    [{}, "Error"],
+    ["TypeError", "Error"], // a thrown string has no name
+    [null, "Error"],
+    [undefined, "Error"],
+    [{ get name() { throw new Error("x"); } }, "Error"],
+  ].entries()) assert.equal(errorKind(pair[0]), pair[1], `case ${i}`);
+  // The name is read once: what is tested is what is returned, and it is text.
+  let reads = 0;
+  const twoFaced = { name: { toString: () => (reads++ ? "MARKERword" : "TypeError") } };
+  assert.equal(errorKind(twoFaced), "TypeError");
+  assert.equal(reads, 1);
+});
+
+test("the id sent on for a person changes with the day (UTC), stays within it, and is never the raw id", async () => {
+  const env = { INTERNAL_TOKEN: "t".repeat(40) };
+  const at = (iso, who = "person-1") => callerIdFor(env, who, Date.parse(iso));
+  const a = await at("2026-12-23T00:00:00Z");
+  assert.equal(a, await at("2026-12-23T23:59:59Z"));
+  assert.notEqual(a, await at("2026-12-24T00:00:00Z"));
+  assert.notEqual(a, await at("2026-12-23T12:00:00Z", "person-2"));
+  assert.match(a, /^[0-9a-f]{40}$/);
+  assert.equal(await callerIdFor(env, null), null);
+});
+
+test("the day in a person's id is the job's own clock's day", async () => {
+  const env = makeEnv();
+  const day = Date.UTC(2031, 0, 2, 12); // another day than today's
+  const handle = env.JOBS.get("job_clock"); // makes the job
+  const obj = env.JOBS.objs.get("job_clock");
+  obj.job.now = () => day;
+  const res = await handle.fetch("https://job/start", { method: "POST", body: JSON.stringify({ id: "job_clock", tier: "review", task: work.task, output: work.output, subject: "person-1" }) });
+  assert.equal(res.status, 200);
+  const kept = obj.data.get("input").caller;
+  assert.equal(kept, await callerIdFor(env, "person-1", day));
+  assert.notEqual(kept, await callerIdFor(env, "person-1"));
+});
+
+test("a model's name is sent on only when it is shaped like one, so a refusal that names the models can't hand back a sentence", async () => {
+  const MARK = "MARKER of the person";
+  const env = makeEnv();
+  for (const name of [MARK, "claude sonnet", "model\nnext", "-leading", "/leading", ".leading", "semi;colon", 'quote"d', "<tag>", "caf\u00e9", "a".repeat(81), "", " "]) {
+    const r = await call(env, "start_review", { ...work, panel: [name] });
+    assert.equal(r.isError, true, JSON.stringify(name));
+    assert.match(r.content[0].text, /A model id has letters, digits and \. _ : \/ - only/);
+    assert.ok(!JSON.stringify(r).includes("MARKER"), "the refusal doesn't repeat the name");
+  }
+  const three = await call(env, "start_review", { ...work, tier: "review-3", panel: ["claude-opus-5-5", "openai/gpt-6-luna", MARK] });
+  assert.equal(three.isError, true);
+  assert.equal(env.REFEREE.calls.length, 0); // nothing was sent
+  assert.equal(env.JOBS.objs.size, 0); // and nothing kept
+  // Names shaped like an id go on as they are, whether Agent Referee offers them or not.
+  const shaped = ["claude-sonnet-5-5", "openai/gpt-6-luna", "google/gemini-3.7-flash", "Vendor/Model_1:free", "a".repeat(80), "7"];
+  for (const name of shaped) {
+    const e = makeEnv({}, async () => new Response(JSON.stringify({ error: `Not in the approved model pool: ${name}. Your free review wasn't used.` }), { status: 400 }));
+    const r = await call(e, "start_review", { ...work, panel: [name] });
+    assert.deepEqual(e.REFEREE.calls[0].body.panel, [name]);
+    assert.equal(r.data.status, "failed");
+    assert.equal(r.data.error, `Not in the approved model pool: ${name}. Your free review wasn't used.`); // Agent Referee's own words, kept
+  }
 });
 
 test("a review interrupted mid-way is never sent twice", async () => {

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`sealed_review` takes a `preset`,** the kind of work as the service names it (`code-review`, `handoff`, `fact-check`,
+  `data-organization`, `writing`, `evidence`), as `advice` already did. It goes with every way a review can be paid for,
+  with one output or with pieces. The receipt has to name the preset that was asked for, or its check fails.
+- **`advice` says when a suggestion came without its snippet.** Where the service marks a suggestion
+  `snippet_too_long: true` (an advisor's snippet was over the service's limit, so the service left the snippet out and
+  kept the suggestion), the tool counts those suggestions (`counts.snippets_left_out`) and says so in its summary.
+  The mark and a snippet are shown exactly as signed. An answer without the mark is as before.
+- **The hosted server (for ChatGPT) keeps only the kind of a failure.** A failed review's record, kept for 24 hours, and
+  the server's log lines no longer hold an error's own text, which could quote the text under review. A kind is a name
+  that ends in Error or Exception; anything else is written as plain Error. A refusal in Agent Referee's own words is
+  kept as before; since it can name the models asked for, `start_review` now sends on a model's name only when it is
+  shaped like one (letters, digits and `. _ : / -`). The hashed id it sends on for a person now changes every day.
 - **A step's key is guarded more closely.** `run_step` judges where the key file and the gate's state folder sit at every
   run, not only when the gate starts, and reads the key from the opened file. Before, a key folder swapped for a link
   after the start was used. A misplaced or missing key file is now refused before the approval is spent.

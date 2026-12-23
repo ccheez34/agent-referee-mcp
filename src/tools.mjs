@@ -439,6 +439,11 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         },
         description: 'Optional weighted criteria, e.g. [{"name": "accuracy", "weight": 3}]. Each reviewer scores 0-10 per criterion.',
       },
+      preset: {
+        type: "string",
+        pattern: "^[a-z0-9][a-z0-9-]{0,39}$",
+        description: "Optional: the kind of work, as the service's presets name it (GET /reviewers lists them; at this release code-review, handoff, fact-check, data-organization, writing, evidence). The reviewers get that preset's points to look at, and its criteria when you give none; the receipt names it.",
+      },
       panel: panelSchema,
       pool: poolSchema,
       effort: {
@@ -463,11 +468,13 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     additionalProperties: false,
   };
 
+  const presetOf = (args) => (args.preset !== undefined ? { preset: args.preset } : {});
+
   /** A free review: the service pays (a small daily allowance per address). No wallet, no spend, nothing to settle. */
   async function freeReview(args, tier, progress) {
     const ref = makeClient({ url: config.url, publicKeys: pinned });
     if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the free review route. Update agent-referee-mcp. Nothing was charged.");
-    const body = { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel };
+    const body = { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel, ...presetOf(args) };
     let r;
     try {
       progress(`Sending to ${reviewersLabel(tier)} (free review)…`);
@@ -498,8 +505,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     const member = teamMemberFor(args.pool);
     if (typeof ref._call !== "function") throw new ToolError("This version of agent-referee-client can't reach the team allowance. Update agent-referee-mcp. Nothing was used.");
     const body = n
-      ? { task: args.task, pieces: args.pieces, title: args.title, criteria: args.criteria, panel: args.panel }
-      : { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel, ...(args.effort !== undefined ? { effort: args.effort } : {}) };
+      ? { task: args.task, pieces: args.pieces, title: args.title, criteria: args.criteria, panel: args.panel, ...presetOf(args) }
+      : { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel, ...(args.effort !== undefined ? { effort: args.effort } : {}), ...presetOf(args) };
     let r;
     try {
       progress(`Sending to ${reviewersLabel(tier)} (team allowance, member ${member}${args.pool === "restart" ? ", its restart pool" : ""})…`);
@@ -631,7 +638,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       task: reviewSchema.properties.task,
       output: { type: "string", minLength: 1, maxLength: 12000, description: "The exact work to get advice on (up to 12,000 characters). The receipt is tied to this exact text, and every suggestion quotes it." },
       title: reviewSchema.properties.title,
-      preset: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: "Optional: the kind of work, as the service's presets name it (code-review, handoff, fact-check, data-organization, writing)." },
+      // Advice has advisors and takes no criteria, so a preset gets a sentence of its own here.
+      preset: { ...reviewSchema.properties.preset, description: "Optional: the kind of work, as the service's presets name it (GET /reviewers lists them; at this release code-review, handoff, fact-check, data-organization, writing, evidence). The advisors get that preset's points to look at; the receipt names it." },
       panel: reviewSchema.properties.panel,
       pool: reviewSchema.properties.pool,
       wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "How long this call waits for the advice (default 45). Advice takes longer than a review; if it isn't done by then, this call returns status \"running\" and a job_id for review_result, and nothing more is charged." },
@@ -658,7 +666,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     const suggestions = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.length : 0), 0);
     const mustFix = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.filter((x) => x?.priority === "must_fix").length : 0), 0);
     const dropped = list.reduce((n, a) => n + (Number.isInteger(a?.dropped) ? a.dropped : 0), 0);
-    return { advisors: list.length, suggestions, must_fix: mustFix, dropped };
+    // A suggestion whose snippet was over the service's limit comes without it, marked snippet_too_long: true.
+    const snippetsLeftOut = list.reduce((n, a) => n + (Array.isArray(a?.suggestions) ? a.suggestions.filter((x) => x?.snippet_too_long === true).length : 0), 0);
+    return { advisors: list.length, suggestions, must_fix: mustFix, dropped, ...(snippetsLeftOut ? { snippets_left_out: snippetsLeftOut } : {}) };
   };
 
   async function runAdvice(args, progress, beforeSend) {
@@ -695,7 +705,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     let callsFile = null;
     if (calls) callsFile = await receipts.save("calls", id, { summary: `advisor calls of advice ${id}`, advice_id: id, tier: "advice-3", calls }).catch(() => null);
     return {
-      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this advice. "}${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s), ${counts.must_fix} marked must_fix${counts.dropped ? `; the service dropped ${counts.dropped} that failed its checks` : ""}. Team allowance (member ${member}).`,
+      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this advice. "}${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s), ${counts.must_fix} marked must_fix${counts.dropped ? `; the service dropped ${counts.dropped} that failed its checks` : ""}${counts.snippets_left_out ? `; ${counts.snippets_left_out} came without the advisor's snippet, which was over the service's limit` : ""}. Team allowance (member ${member}).`,
       advice_id: id,
       tier: "advice-3",
       counts,
@@ -903,13 +913,14 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     let r;
     try {
       progress(`Sending to ${reviewersLabel(tier)} (${args.effort ? "at most " : ""}${usd(price)}, charged only if the review completes)…`);
-      if (args.effort !== undefined) {
-        // agent-referee-client 0.13.0's review() sends no effort, so the single review at an effort is sent here and
-        // checked the same way (verifyReview), plus the level the receipt records.
-        r = await ref._call("POST", "/review", { task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel, effort: args.effort });
-        r = { ...r, check: await ref.verifyReview(r?.receipt, { task: args.task, output: args.output, tier, panel: args.panel }).catch((e) => ({ ok: false, problems: [`The receipt couldn't be checked (${String(e?.message ?? e).slice(0, 200)}).`], trusts: [] })) };
+      if (args.effort !== undefined || args.preset !== undefined) {
+        // agent-referee-client's review() sends no effort and no preset, so a review with either is sent here and
+        // checked the same way (verifyReview), plus the level the receipt records (the preset: in reviewResult).
+        const work = n ? { pieces: args.pieces } : { output: args.output };
+        r = await ref._call("POST", `/${tier}`, { task: args.task, ...work, title: args.title, criteria: args.criteria, panel: args.panel, ...(args.effort !== undefined ? { effort: args.effort } : {}), ...presetOf(args) });
+        r = { ...r, check: await ref.verifyReview(r?.receipt, { task: args.task, ...work, tier, panel: args.panel }).catch((e) => ({ ok: false, problems: [`The receipt couldn't be checked (${String(e?.message ?? e).slice(0, 200)}).`], trusts: [] })) };
         const ran = r?.receipt?.payload?.reviewers?.effort?.level;
-        if (r?.receipt && ran !== args.effort) {
+        if (args.effort !== undefined && r?.receipt && ran !== args.effort) {
           r.check.problems = [...(Array.isArray(r.check.problems) ? r.check.problems : []), `The receipt records effort ${ran === undefined ? "none" : JSON.stringify(ran)}, not the "${args.effort}" this review asked for.`];
           r.check.ok = false;
         }
@@ -940,6 +951,10 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
   /** Save the receipt and describe the review for the agent. paid is null for a free review. */
   async function reviewResult(args, tier, r, paid, warnings, viaTeam = false) {
+    // The receipt must name the preset this review asked for: without it the reviewers read none of its points.
+    const named = r.receipt?.payload?.preset?.name;
+    if (args.preset !== undefined && named !== args.preset)
+      r = { ...r, check: { ...r.check, ok: false, problems: [...(r.check?.problems ?? []), `The receipt names ${named === undefined ? "no preset" : `the preset ${JSON.stringify(String(named).slice(0, 40))}`}, not the "${args.preset}" this review asked for.`] } };
     const record = {
       summary: `${tier} ${r.result.verdict}${args.title ? ` — ${args.title}` : ""}`,
       review_id: r.review_id,
@@ -1383,7 +1398,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
             name: "advice",
             title: "Get advice on your own output (team allowance)",
             description:
-              "Team allowance only: three advisors read the task and your output and each give up to five concrete suggestions (a title, where, an exact quote from the output, why, the suggestion, how to check it, must_fix or consider, and their confidence). Advice scores nothing and is no verdict. Waits like sealed_review: past wait_seconds you get a job_id for review_result, and nothing more is charged. The signed receipt holds the task's and output's SHA-256; verify_receipt checks it offline.",
+              "Team allowance only: three advisors read the task and your output and each give up to five concrete suggestions (a title, where, an exact quote from the output, why, the suggestion, how to check it, must_fix or consider, and their confidence; some add a short snippet, and one whose snippet was over the service's limit comes without it and says snippet_too_long). Advice scores nothing and is no verdict. Waits like sealed_review: past wait_seconds you get a job_id for review_result, and nothing more is charged. The signed receipt holds the task's and output's SHA-256; verify_receipt checks it offline.",
             inputSchema: adviceSchema,
             annotations: { title: "Advice", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
             handler: adviceTool,
