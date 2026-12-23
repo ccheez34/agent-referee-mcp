@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { basename, delimiter, dirname, join, relative } from "node:path";
+import { basename, delimiter, dirname, join, relative, sep } from "node:path";
 import { argumentProblem, custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem, stepStart } from "../src/custody.mjs";
 import { runContained } from "../src/steprun.mjs";
 import { loadGateConfig } from "../src/server.mjs";
@@ -408,7 +408,8 @@ test("an argument that names a listed folder in another form is refused: escaped
     ["a=/opt/./work/team", ["/opt/work/team"], /^An argument of the step names a folder the policy lists/],
     ["C:work\\team\\x", ["C:\\work\\team"], /^An argument of the step names a folder the policy lists/, { windows: true }],
     ["-rC:work\\team\\x", ["C:\\work\\team"], /^An argument of the step names a folder the policy lists/, { windows: true }],
-    ["../../work/team/x", ["/work/team"], /^An argument of the step has a "\.\." part.*Give full paths without one\.$/],
+    ["../../work/team/x", ["/work/team"], /^An argument of the step names a folder the policy lists/, { start: "/" }],
+    ["..\\..\\work\\team\\x", ["C:\\work\\team"], /^An argument of the step names a folder the policy lists/, { windows: true, start: "C:\\Windows\\System32" }],
     ["a=/opt/../work", ["/elsewhere"], /^An argument of the step has a "\.\." part/],
     ["\\\\?\\C:\\work\\team\\x", ["C:\\work\\team"], /network path/],
     ["--root=\\\\localhost\\C$\\work\\team", ["C:\\work\\team"], /network path/],
@@ -421,6 +422,8 @@ test("an argument that names a listed folder in another form is refused: escaped
   }
   // Without the folder a step starts in being the root, "./x" isn't one of the root's.
   assert.equal(await argumentProblem("./work/team/x", ["/work/team"], { start: "/somewhere/else" }), null);
+  assert.equal(await argumentProblem("work/team/x", ["/work/team"], { start: "/somewhere/else" }), null, "nor is a relative path");
+  assert.equal(await argumentProblem("--file=work/team/x", ["/work/team"], { start: "/somewhere/else" }), null);
   assert.equal(await argumentProblem("C:work\\team\\x", ["C:\\work\\team"], { windows: false }), null, "only Windows reads C:x as a path on a drive");
   assert.equal(await argumentProblem("x:work", ["/work"], { windows: false }), null, "elsewhere x:work is a name and a value");
   for (const windows of [true, false]) assert.equal(await argumentProblem("file://C:/work/team/x.mjs", ["C:\\work\\team"], { windows }), "listed", "a drive's letter where a file: address has its host");
@@ -431,6 +434,150 @@ test("an argument that names a listed folder in another form is refused: escaped
     assert.equal(await argumentProblem("@/x", [join(loop, "inside")]), "ELOOP");
     assert.match((await stepProblem({ program: process.execPath, args: ["plain"] }, "the step", { env: {}, sessionFolders: [join(loop, "inside")], key: false })) ?? "passed", /can't be checked: one of the policy's session_folders couldn't be judged \(ELOOP\)/);
   }
+});
+
+test("other spellings of a listed folder are refused: an address in any letter case or with no host, several flag letters, any character before the path, /proc's root, a relative path from the root", async () => {
+  const listed = ["/work/team"];
+  const at = { windows: false, start: "/" };
+  for (const arg of [
+    // an address of this computer's own
+    "FILE:///work/team/x", "File:///work/team/x", "git+file:///work/team/repo", "pkg@git+file:///work/team/repo", "svn+file:///work/team/repo", "unix:///work/team/docker.sock",
+    "-Hunix:///work/team/docker.sock", "sqlite:////work/team/db", "jar:file:///work/team/x.jar!/a", "local:///work/team/x", "file://127.0.0.1/work/team/x", "file://[::1]/work/team/x", "file:////work/team/x", "FILE://LOCALHOST/work/team/x",
+    // behind a flag's letters
+    "-K/work/team/curlrc", "-sK/work/team/curlrc", "-xvf/work/team/a.tar", "-qF/work/team/ssh_config", "-1/work/team/x",
+    // behind a character that ends a path: a bracket, a "!", a command line's own, white space of any kind, a control character
+    "[/work/team/a]", "[/work/team]", "$(cat /work/team/a)", "!/work/team/a", "a,/work/team", "a;/work/team", "a|/work/team", "<(/work/team/a)",
+    "a\u00a0/work/team/x", "a\u0000/work/team/x", "a\u0001/work/team/x", "a\t/work/team/x", "a\n/work/team/x", "\ufeff/work/team/x",
+    // from the folder the step starts in: the root
+    "work/team/x.tgz", "--file=work/team/x.tgz", "./work/team/x", "-C./work/team", "-Cwork/team", "work/team", "config=work/team", "../work/team/x", "../../work/team",
+    // the same folder spelled another way
+    "/work//team/x", "/work/./team/x", "/work/team", "/WORK/TEAM/x", "/work%2fteam/x", "file:///work%2Fteam/x", "file:///%77ork/team/x", "/work\\/team/x", '"/work/team/x"',
+    "/proc/self/root/work/team/x", "/proc/1/cwd/work/team/x", "/proc/self/root/proc/thread-self/root/work/team",
+  ])
+    assert.equal(await argumentProblem(arg, listed, at), "listed", JSON.stringify(arg));
+  assert.equal(await argumentProblem("/work/other/../team/x", listed, at), "dots");
+  // Not cuts: before a slash these are a home's, a pattern's or a template's, and no shell expands them for a step.
+  for (const arg of ["~/work/team", "*/work/team/a", "**/work/team/**", "?/work/team", "x+/work/team/a", "c#/work/team", "%/work/team/a", "^/work/team/", "${HOME}/work/team", "{root}/work/team", "{/work/team/a,/x}", "@{/work/team/a}", "$HOME/work/team", "/work/team./x", "/work/team.../x"])
+    assert.equal(await argumentProblem(arg, listed, at), null, arg);
+  for (const arg of ["file://server/share/x", "FILE://server/work/team/x", "git+file://server/work/team"]) assert.equal(await argumentProblem(arg, listed, at), "network", arg);
+
+  // Windows: the drive's letter, its own folder, its root without the letter, a name's trailing dots, the forms behind
+  // a slash, and up from the folder a step starts in there.
+  const onC = ["C:\\work\\team"];
+  const win = { windows: true, start: "C:\\Windows\\System32" };
+  for (const arg of [
+    "C:\\work\\team\\x", "c:/work/team/x", "C:work\\team\\x", "C://work/team/x", "\\??\\C:\\work\\team\\x", "file:///C:/work/team/x", "file:///C|/work/team/x", "FILE:///C:/work/team/x",
+    "git+file:///C:/work/team/x", "C:\\work.\\team\\x", "C:\\work\\team.\\x", "C:\\work\\team \\x", "C:\\work\\team::$INDEX_ALLOCATION\\x", "\\work\\team\\x", "/work/team/x", "-C\\work\\team",
+    "-sKC:\\work\\team\\curlrc", "/IC:\\work\\team", "..\\..\\work\\team\\x", "nosuchname\\..\\..\\..\\work\\team",
+  ])
+    assert.equal(await argumentProblem(arg, onC, win), "listed", JSON.stringify(arg));
+  for (const arg of ["\\\\?\\C:\\work\\team\\x", "\\\\.\\C:\\work\\team\\x", "//?/C:/work/team/x", "\\\\localhost\\C$\\work\\team", "--root=\\\\server\\share\\x", "-f\\\\server\\share\\x", "file://server/share/x"])
+    assert.equal(await argumentProblem(arg, onC, win), "network", JSON.stringify(arg));
+  assert.equal(await argumentProblem("\\work\\team\\x", ["D:\\work\\team"], win), null, "a path without a drive's letter is on the drive the step starts on");
+  for (const arg of ["cmd /c type \\\\localhost\\C$\\work\\team\\x", "see \\\\server\\share for it"]) assert.equal(await argumentProblem(arg, onC, win), "network", "written with backslashes, behind white space too");
+  // Another drive's folder of the same name; a relative path, which starts in the system's own folder there; the
+  // folder's name behind a longer path that has a bracket or a variable in it.
+  for (const arg of ["D:\\work\\team\\x", "D:work\\team", "work\\team\\x", ".\\work\\team", "C:\\\\tools\\x", "C:\\work\\teams", "-CC:\\work\\team-beside", "C:\\Program Files (x86)\\work\\team\\tool.exe", "%USERPROFILE%\\work\\team", "D:\\a;\\work\\team"])
+    assert.equal(await argumentProblem(arg, onC, win), null, JSON.stringify(arg));
+});
+
+test("arguments that only look like a listed folder or a network path pass: a web address and its query, a sentence that mentions //server, npm's //registry form, a doubled slash, a single word, a package's @scope", async () => {
+  const listed = ["/home/dev/projects/team"];
+  const at = { windows: false, start: "/" };
+  for (const arg of [
+    "publish", "--ignore-scripts", "--registry=https://registry.example/", "--//registry.example/:_authToken=x", "//registry.example/:_authToken=x", "https://example.com/a/b.git",
+    "git@example.com:projects/team.git", "https://user@host//double/x", "https://h/?next=//cdn.example/x", "https://h/home/dev/projects/team/x", "--url=https://h/a?b=/home/dev/projects/team",
+    "s3://bucket/home/dev/projects/team/x", "ssh://git@h/home/dev/projects/team", "docker://registry.example/projects/team:1", "main..feature/x", "HEAD~1..HEAD", "--label=docs/data/v2",
+    "@projects/team", "@scope/pkg@1.2.3", "projects/team", "registry.example/projects/team:latest", "refs/heads/projects/team", "s/a/b/", "*/5 * * * *", "nosuchname/../b", "//", "// a comment",
+    "--message=see //server for more", "--message=see //server/share for more", "/usr//lib/x", "/opt/home/dev/projects/team/x", "/home/dev/projects/teams/x", "/home/dev/projects/team-x", "home",
+    "dev/projects/team", "@home/dev/projects/team/x", "/dev/fd/3", "/I/home/dev/projects/team", "~1/home", "a=b=c",
+  ])
+    assert.equal(await argumentProblem(arg, listed, at), null, JSON.stringify(arg));
+  // The same on Windows, where "//registry.example/:..." can't be a share: a share's name never starts with a colon.
+  for (const arg of ["//registry.example/:_authToken=x", "--//registry.example/:_authToken=x", "--message=see //server/share for more", "https://h/?next=//cdn.example/x", "C:\\\\tools\\x"])
+    assert.equal(await argumentProblem(arg, ["C:\\work\\team"], { windows: true, start: "C:\\Windows\\System32" }), null, JSON.stringify(arg));
+  // A listed folder right under the root: one word alone isn't read as a path; with something inside it, it is.
+  for (const [arg, want] of [["build", null], ["--out=build", null], ["run", null], ["@build/tool@1.2.3", null], ["build/x", "listed"], ["--out=build/x.tgz", "listed"], ["--out=build/", "listed"], ["-Cbuild/x", "listed"], ["/build", "listed"]])
+    assert.equal(await argumentProblem(arg, ["/build"], at), want, arg);
+  // Through the step's own check: such an argument isn't taken for a place either, on Windows or elsewhere.
+  const safe = await fresh();
+  for (const windows of [true, false])
+    for (const arg of ["//registry.example/:_authToken=x", "--//registry.example/:_authToken=x", "nosuchname/../b", "--message=see //server for more", "https://h/?next=//cdn.example/x"])
+      assert.equal(await stepProblem({ program: process.execPath, args: [arg], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders: [], key: false, windows }), null, `${arg} (windows: ${windows})`);
+});
+
+test('a ".." part: refused in a full path and behind a folder that is there; from the folder a step starts in it is followed as text', async () => {
+  const root = await fresh();
+  const start = join(root, "a", "b");
+  await mkdir(join(start, "sub"), { recursive: true });
+  await mkdir(join(start, "sub.d"));
+  const listed = [join(root, "a", "team")];
+  for (const [arg, want] of [
+    ["../team/x", "listed"], // up from the folder the step starts in
+    ["-C../team", "listed"],
+    ["--dir=../team/x", "listed"],
+    ["../../a/team", "listed"],
+    ["./../team", "listed"],
+    ["nosuchname/../../team/x", "listed"], // as text it lands there too
+    ["../other/x", null],
+    ["../sub/x", null], // ".." leaves the start folder itself, which is no link: the name behind it needn't be absent
+    ["nosuchname/../x", null], // a name that isn't there can't be a link
+    ["s/..//", null],
+    ["sub/../x", "dots"], // a folder that is there may be a link, and ".." goes up from where it leads
+    ["sub/../../team", "dots"],
+    ["./sub/../x", "dots"],
+    ["-Csub/../x", "dots"], // behind a flag's letters too
+    ["-xvfsub/../x", "dots"],
+    ["-Cnosuchname/../x", "dots"], // letters and a slash: read as a flag's letters before a full path
+    ["-Cno.such.name/../x", null],
+    ["-Csub.d/../x", "dots"], // the name behind a flag's letter is there
+    [`${"n".repeat(300)}/../x`, "dots"], // a name that can't even be looked for
+    [[root, "a", "..", "x"].join(sep), "dots"],
+    [`--config=${[root, "a", "..", "a", "team"].join(sep)}`, "dots"],
+    [`-C${[root, "a", "b", "..", "team"].join(sep)}`, "dots"],
+  ])
+    assert.equal(await argumentProblem(arg, listed, { start }), want, arg);
+  // In the step's own check a full path with ".." is refused as a place, with its own sentence.
+  const safe = await fresh();
+  assert.match((await stepProblem({ program: process.execPath, args: [[root, "a", "..", "x"].join(sep)], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders: listed, key: false })) ?? "passed", /^A path in the args of the step has a "\.\." part/);
+  assert.match((await stepProblem({ program: process.execPath, args: ["sub/../x"], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders: listed, key: false, start })) ?? "passed", /^An argument of the step has a "\.\." part.*Give full paths without one\.$/);
+});
+
+test("several flag letters before a full path make it a place, judged like the program's own", async () => {
+  const [work, safe] = [await fresh(), await fresh()];
+  const look = (arg) => stepProblem({ program: process.execPath, args: [arg], key_file: join(safe, "k") }, "the step", { env: {}, sessionFolders: [work], key: false });
+  for (const arg of [`-sK${join(work, "curlrc")}`, `-xvf${join(work, "a.tar")}`, `-1${join(work, "x")}`]) assert.match((await look(arg)) ?? "passed", /^A path in the args of the step is inside a folder the policy lists/, arg);
+  assert.match((await look(`-sK${join(safe, "Downloads", "curlrc")}`)) ?? "passed", /under a Downloads folder/);
+  assert.equal(await look(`-sK${join(safe, "curlrc")}`), null);
+});
+
+test("a target that a step hands to its program can't name a folder sessions are given; where the step doesn't hand it on, it is only a name", async () => {
+  const work = await fresh();
+  const target = `npm:${work.replaceAll("\\", "/")}/pkg`;
+  const make = async (args) => {
+    const root = await fresh();
+    const keyFile = await put(root, "keys", "npm.token");
+    const marker = join(root, "ran.json");
+    const prog = join(root, "step.mjs");
+    await writeFile(prog, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));`);
+    const steps = { go: { action: "publish", target_prefix: "npm:", program: process.execPath, args: [prog, ...args], key_file: keyFile, key_env: "STEP_KEY", timeout_seconds: 60 } };
+    const text = JSON.stringify(policyObject({ steps, session_folders: [work] }));
+    const a = approval({ action: "publish", target, target_sha256: null });
+    const g = await gate({ policy: loadPolicy(text, sha256OfText(text)), records: [a] });
+    return { g, marker, uses: async () => (await g.state.list(`use-${a.payload.nonce}-`)).length, run: () => g.call("run_step", { step: "go", target }) };
+  };
+  const handed = await make(["--where={target}"]);
+  const r = await handed.run();
+  assert.equal(r.ran, false, JSON.stringify(r));
+  assert.equal(r.summary, "Not run: the target names a folder the policy lists as one that sessions are given (session_folders), and this step hands its target to its program. No approval was spent.");
+  assert.ok(!existsSync(handed.marker));
+  assert.equal(await handed.uses(), 0, "nothing was spent");
+  assert.match((await handed.g.call("decision_log", {})).lines.at(-1), /"why":"target"/);
+  // The step doesn't hand its target on: the same target is a name for the approval, and the step runs.
+  const kept = await make([]);
+  const k = await kept.run();
+  assert.equal(k.ran, true, JSON.stringify(k));
+  assert.equal(await kept.uses(), 1);
 });
 
 test("every stop of a chain of links is judged, not only its ends", async () => {

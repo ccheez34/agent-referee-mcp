@@ -215,7 +215,9 @@ export async function stepProblem(step, what, { key = true, ...opts } = {}) {
   const places = [[step.program, "The program"], ...(step.path_dirs ?? []).map((d) => [d, "A folder in the path_dirs"])];
   for (const arg of step.args ?? []) {
     const path = FULL_PATH.exec(arg)?.[1];
-    if (path) places.push([path, "A path in the args"]);
+    // Two slashes that no share's name follows aren't a path a program could open as one (npm's
+    // //registry.example/:_authToken=...): such an argument is read as text below.
+    if (path && (networkPath(path) || !/^[\\/]{2}/.test(path))) places.push([path, "A path in the args"]);
   }
   const could = "A session that can write there could change what gets the key.";
   for (const [path, which] of places) {
@@ -279,14 +281,35 @@ async function hasSecondName(path, systemFolders = SYSTEM_FOLDERS) {
 }
 
 // How an argument's text reads as paths of this computer. A program can take a path anywhere in an argument: behind a
-// flag's letter (-C/folder), behind "=", ":" or "@", in a list, in a command line, in a file: address. So the text is
-// cut at the characters that end a path there, and a listed folder counts where its own path, cut the same way, starts
-// at such a cut (or right behind one flag letter). What doesn't count: the folder's name inside a longer path
-// (/opt/tool/work isn't /work), a bare relative path (docs/work), and a web address, whose path isn't this computer's.
-const CUTS = "\"'`\\s;:,&|()<>=@";
+// flag's letters (-C/folder, -xvf/folder), behind "=", ":" or "@", in a list, in a command line, in a file: address. So
+// the text is cut at the characters that end a path there, and a listed folder counts where its own path, cut the same
+// way, starts at such a cut (or right behind a flag's letters). What doesn't count: the folder's name inside a longer
+// path (/opt/tool/work isn't /work), and an address with a host (https://, s3://, ssh://), none of which is this
+// computer's, its query included. A relative path is read from the folder the step starts in.
+// The cuts: white space and control characters, quotes, and what a command line or a list puts before a path. Not among
+// them, though no letter: ~ * ? + # % ^ $ { }. Before a slash those are a home's, a pattern's or a template's
+// (~/build, **/src/**, ${HOME}/build, C#/build), and a step is started without a shell that would expand them.
+const CUTS = "\"'`\\s\\u0000-\\u001f\\u007f;:,&|()<>=@\\[\\]!";
 const CUT_RUN = new RegExp(`[${CUTS}\\\\/]+`, "g");
-const UNC = new RegExp(`(?:^|[${CUTS}]|^-[A-Za-z])[\\\\/]{2}[^\\\\/\\s]`);
-const DRIVE_OWN_FOLDER = new RegExp(`(^|[${CUTS}]|^-[A-Za-z])([A-Za-z]):(?![\\\\/])`, "g");
+// A file: address, in any letter case and behind another scheme's name (git+file:, svn+file:).
+const FILE_HERE = /\b(file):\/\/(?:(?:localhost|127\.0\.0\.1|\[::1\])(?=[\\/])|(?=[A-Za-z]:[\\/]))/gi;
+const FILE_ELSEWHERE = /\bfile:\/\/[^\\/\s]/i;
+// An address with a host, up to white space, a quote, or a list's "," ";" "|". A scheme has two letters or more: one
+// letter and a colon is a drive (C://work is C:\work). A file: address on another computer is refused before this.
+const ADDRESS = /\b[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\\/\s"'`<>,;|][^\s"'`<>,;|]*/g;
+// A network path: two slashes, a host (or Windows' "?" and "."), a slash, and a share's name, which never starts with a
+// colon (npm's //registry.example/:_authToken isn't one).
+const HOST_AND_SHARE = (slash) => `(?:[?.]|[^\\\\/\\s:*?"<>|]+)${slash}[^\\\\/\\s:]`;
+const SHARE_FIRST = new RegExp(`^[\\\\/]{2}${HOST_AND_SHARE("[\\\\/]")}`);
+// It counts where an argument or a value starts with one: at the start, behind a flag's letters, or behind a cut that
+// isn't white space or a colon (a sentence that mentions //server/share isn't a path, and C:\\tools is a drive's own).
+// Written with backslashes, as only Windows writes one, it counts behind white space too.
+const NETWORK = new RegExp(`(?:^|[${CUTS.replace("\\s", "").replace(":", "")}]|^-[A-Za-z0-9]+)[\\\\/]{2}${HOST_AND_SHARE("[\\\\/]")}|(?:^|[${CUTS.replace(":", "")}])\\\\\\\\${HOST_AND_SHARE("\\\\")}`);
+const DRIVE_OWN_FOLDER = new RegExp(`(^|[${CUTS}]|^-[A-Za-z0-9]*?)([A-Za-z]):(?![\\\\/])`, "g");
+// Windows' own prefix for a path as the system holds it: \??\C:\work is C:\work.
+const NT_PREFIX = new RegExp(`(^|[${CUTS}]|^-[A-Za-z0-9]+)[\\\\/]\\?\\?[\\\\/]`, "g");
+// /proc/<a process>/root is the root again, and its cwd is the folder a step starts in.
+const PROC_ROOT = /(^|\n)(-[a-z0-9]+)?\/proc\/(?:self|thread-self|[0-9]+)\/(?:root|cwd)(?:\/|(?=\n|$))/g;
 function readable(s) {
   // %2F and the like, as a program that reads a file: address would; what isn't an escape stays as it is.
   const text = String(s).replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
@@ -296,29 +319,86 @@ function readable(s) {
       return run;
     }
   });
-  // A web address's host isn't a folder of this computer: its "//" stops being the start of a path. file: stays one,
-  // with its host left out where that is this computer or a drive's letter (file://localhost/x, file://C:/x).
-  return text.replace(/\bfile:\/\/(?:localhost(?=[\\/])|(?=[A-Za-z]:[\\/]))/gi, "file:///").replace(/\b(?!file:)([A-Za-z][A-Za-z0-9+.-]*):\/\//g, "$1:\u0001");
+  // A file: address is this computer's own where its host is left out, is this computer, or is a drive's letter
+  // (file://localhost/x, file://C:/x).
+  return text.replace(FILE_HERE, "$1:///");
 }
-function pathText(s, windows) {
-  let text = readable(s);
+/** An argument's text as pieces, one a line: a piece that starts with "/" is rooted, and a drive's letter is a piece of
+ * its own before one. Letter case is kept. */
+function cutText(s, windows) {
+  let text = String(s);
   // On Windows "C:x" is x in the drive's own current folder; it is judged as if that were the drive's root.
-  if (windows) text = text.replace(DRIVE_OWN_FOLDER, "$1$2:\\");
+  if (windows) text = text.replace(NT_PREFIX, "$1").replace(DRIVE_OWN_FOLDER, "$1$2:\\");
   // A run of cuts and slashes: a slash alone stays one; a cut starts a new piece, rooted if the run ends in a slash.
-  return text.toLowerCase().replace(CUT_RUN, (run) => (/^[\\/]+$/.test(run) ? "/" : /[\\/]$/.test(run) ? "\n/" : "\n"));
+  text = text.replace(CUT_RUN, (run) => (/^[\\/]+$/.test(run) ? "/" : /[\\/]$/.test(run) ? "\n/" : "\n"));
+  // Windows drops a name's trailing dots ("team." is team); a part made only of dots stays what it is.
+  if (windows) text = text.replace(/([^./\n])\.+(?=\/|\n|$)/g, "$1");
+  return text;
 }
+const pathText = (s, windows) => cutText(readable(s), windows).toLowerCase();
 const quoted = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Whether a path is a network path: \\host\share, or Windows' \\?\ and \\.\ forms. */
+export const networkPath = (path) => SHARE_FIRST.test(String(path));
 
 /** What in an argument's text can't be let through: "listed" (it names a folder of `folders`, the policy's
- * session_folders), "network" (a path that starts with two slashes), "dots" (a ".." part, which goes up from wherever
- * the path before it leads), or the code of the error that kept a listed folder from being judged. Otherwise null. */
+ * session_folders), "network" (it or a value in it starts with a network path, or a file: address names another
+ * computer), "dots" (a ".." part in a full path, or behind a folder that exists: it goes up from wherever the path before
+ * it really leads), or the code of the error that kept a listed folder from being judged. Otherwise null. `start` is the
+ * folder the step starts in: relative paths are read from it. */
 export async function argumentProblem(arg, folders = [], { windows = process.platform === "win32", start = stepStart(windows) } = {}) {
-  if (UNC.test(readable(arg))) return "network";
-  let text = pathText(arg, windows);
-  if (text.split(/[\n/]/).includes("..")) return "dots";
+  const plain = readable(arg);
+  if (FILE_ELSEWHERE.test(plain)) return "network";
+  const local = plain.replace(ADDRESS, " ");
+  if (NETWORK.test(local)) return "network";
+  const cased = cutText(local, windows);
+  let text = cased.toLowerCase();
+  // The folder the step starts in: its drive's letter, if it has one, and its parts.
+  const from = cutText(start, windows).toLowerCase().replace(/[\n/]+$/, "");
+  const drive = /^([a-z])\n\//.exec(from)?.[1] ?? null;
+  const dirs = (drive ? from.slice(2) : from).split("/").filter(Boolean);
+  const atRoot = !drive && dirs.length === 0;
+  // A ".." part. In a full path it is refused: a link before it could send it anywhere. In a relative path it is taken
+  // from the folder the step starts in, as text; that holds unless the name before it is there and may be a link.
+  const climbed = [];
+  for (const piece of cased.split("\n")) {
+    const body = piece.replace(/^-[A-Za-z0-9]+(?=\.{0,2}\/)/, ""); // a flag's letters right before a path
+    const parts = body.split("/").filter(Boolean);
+    if (!parts.includes("..")) continue;
+    if (body.startsWith("/")) return "dots";
+    const out = [...dirs];
+    let first = null;
+    let behindAName = false;
+    for (const part of parts) {
+      if (part === ".") continue;
+      if (part === "..") {
+        if (first !== null) behindAName = true;
+        out.pop(); // above the root is the root
+      } else {
+        first ??= part;
+        out.push(part.toLowerCase());
+      }
+    }
+    if (behindAName) {
+      // The name may have a flag's letters before it (-Csub/../x): each reading of it is looked for.
+      const names = [first, ...(/^-[A-Za-z0-9]/.test(first) ? Array.from(first.slice(1), (_, i) => first.slice(i + 1)) : [])];
+      try {
+        for (const name of names) if (await present(join(start, name))) return "dots";
+      } catch {
+        return "dots";
+      }
+    }
+    climbed.push(`${drive ? `${drive}\n` : ""}/${out.join("/")}`);
+  }
+  if (climbed.length) text += `\n${climbed.join("\n")}`;
   // "./x" is x in the folder the step starts in; where that is the root, it is /x.
-  if (start === "/") text = text.replace(/(^|\n)(?:\.\/)+/g, "$1/");
+  if (atRoot) text = text.replace(/(^|\n)(-[a-z0-9]+)?(?:\.\/)+/g, "$1$2/");
   text = text.replace(/\/(?:\.\/)+/g, "/");
+  if (!windows) for (let before = null; before !== text; ) [before, text] = [text, text.replace(PROC_ROOT, "$1$2/")];
+  // What the argument opens with, and what stands right behind its "=": where a path that isn't a full one is read. From
+  // the root, where the step starts there (work/team); on the drive the step starts on (\work\team).
+  const value = /^[^=\s]*=([^]*)$/.exec(local)?.[1];
+  const opens = [local, value].filter((candidate) => candidate !== undefined).map((candidate) => cutText(candidate, windows).toLowerCase());
+  const end = "(?=/|\\n|$)";
   for (const folder of folders) {
     let real;
     try {
@@ -328,18 +408,31 @@ export async function argumentProblem(arg, folders = [], { windows = process.pla
     }
     for (const f of [folder, resolve(folder), real]) {
       const name = pathText(f, windows).replace(/[\n/]+$/, "");
-      // A drive's letter can stand right behind a flag's (-CC:\work) or a file: address's slash (file:///C:/work).
-      const drive = /^[a-z]\n\//.test(name);
-      if (!drive && !name.startsWith("/")) continue;
-      if (new RegExp(`(?:^|\\n)(?:${drive ? "/|" : ""}-[a-z])?${quoted(name)}(?=/|\\n|$)`).test(text)) return "listed";
+      const onDrive = /^[a-z]\n\//.test(name);
+      if (!onDrive && !name.startsWith("/")) continue;
+      // At a piece's start, or behind a flag's letters (-C/work, -xvf/work). A drive's letter can also stand behind a
+      // slash and a flag's letters (file:///C:/work, /IC:\work).
+      if (new RegExp(`(?:^|\\n)(?:${onDrive ? "[-/]" : "-"}[a-z0-9]*?)?${quoted(name)}${end}`).test(text)) return "listed";
+      // On the drive the step starts on, a path can leave the drive's letter out (\work\team, -C\work\team).
+      if (onDrive && drive === name[0]) {
+        const rooted = new RegExp(`^(?:-[a-z0-9]+)?${quoted(name.slice(2))}${end}`);
+        if (opens.some((candidate) => rooted.test(candidate))) return "listed";
+      }
+      // From the root: the folder's path without its first slash, with something inside it or more than one part (one
+      // word alone isn't read as a path).
+      if (!onDrive && atRoot) {
+        const inside = name.slice(1);
+        const here = new RegExp(`^(?:-[a-z0-9]*?)?${quoted(inside)}${inside.includes("/") ? end : "(?=/)"}`);
+        if (opens.some((candidate) => here.test(candidate))) return "listed";
+      }
     }
   }
   return null;
 }
 
 // An argument that is a full path, a flag's value that is one (--config=/etc/tool.json), or one right behind a flag's
-// single letter (-C/work, -CC:\work).
-const FULL_PATH = /^(?:-[^=]*=|-[A-Za-z](?=[\\/]|[A-Za-z]:[\\/]))?((?:[\\/]|[A-Za-z]:[\\/])[^]*)$/;
+// letters (-C/work, -xvf/work, -CC:\work).
+const FULL_PATH = /^(?:-[^=]*=|-[A-Za-z0-9]+?(?=[\\/]|[A-Za-z]:[\\/]))?((?:[\\/]|[A-Za-z]:[\\/])[^]*)$/;
 
 async function judge(full, what, windows, closed, file) {
   const parts = partsOf(full, windows);

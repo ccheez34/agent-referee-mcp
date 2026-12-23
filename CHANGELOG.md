@@ -24,10 +24,12 @@
   full path in `args` (npm: `--userconfig=...`); what a step writes goes under `TEMP` or its home.
 - **Two steps of one action whose prefixes overlap don't start the gate:** one approval would have fitted both, and the
   caller picked which one ran.
-- **An argument that names a listed folder is refused in more forms:** right behind a flag's letter, in a list or a
-  command line, in a `file:` address, escaped (`%2F`), from the folder the step starts in. One that only looks like it
-  passes: the folder's name inside a longer path, a bare relative path, a web address. An argument with a `..` part or a
-  network path is refused.
+- **An argument that names a listed folder is refused in more forms:** right behind a flag's letters, behind any
+  character that can't be part of a name, in a list or a command line, in a `file:` address or an address with no host,
+  escaped (`%2F`), and as a relative path from the folder the step starts in (on Linux and macOS the root). One that only
+  looks like it passes: the folder's name inside a longer path, a single word, a package's `@scope/name`, an address with
+  a host. A `..` part is refused in a full path and behind a folder that exists; an argument or a value that starts with
+  a network path is refused. The target a session gives is read the same way where a step hands it to its program.
 - **Every stop of a chain of links is judged,** and a program or script with a second name (a hard link) is refused
   outside the system's own folders and, on Windows, the Program Files folders.
 - **A clock that is set back no longer keeps an approval open or reopens one.** The gate keeps the newest time it has

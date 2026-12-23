@@ -2,7 +2,7 @@
 // entry), never from an argument, so a session can't act as another member.
 import { chmod, readFile, readdir, writeFile, mkdir, rm, stat } from "node:fs/promises";
 import { delimiter, join, dirname } from "node:path";
-import { custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem, stepStart } from "./custody.mjs";
+import { argumentProblem, custodyProblem, readKeyFile, sessionFoldersProblem, stepProblem, stepStart } from "./custody.mjs";
 import { readInsideFolder, StepFileError, runContained, RUN_MARK, hideKey } from "./steprun.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
@@ -445,6 +445,16 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       (await stepProblem(s, "the step", { ...where, key: false })) ??
       (await readKeyFile(s.key_file, "The step's key file", where)).problem;
     if (misplaced) return refuse("custody", `${misplaced} No approval was spent; tell the owner.`);
+    // The target is the session's own text. Where the step hands it to its program ({target}), it is read as the step's
+    // own arguments are: it can't name a folder sessions are given, whatever the approval says.
+    if (s.args.some((a) => a.includes("{target}"))) {
+      const named = await argumentProblem(args.target, where.sessionFolders);
+      if (named)
+        return refuse(
+          "target",
+          `${named === "listed" ? "the target names a folder the policy lists as one that sessions are given (session_folders)" : named === "network" ? "the target names a network path" : named === "dots" ? 'the target has a ".." part' : `the target can't be checked: one of the policy's session_folders couldn't be judged (${named})`}, and this step hands its target to its program. No approval was spent.`,
+        );
+    }
     let copy = null;
     let fileSha = null;
     let runDir = null;
