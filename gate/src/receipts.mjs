@@ -1,4 +1,4 @@
-// How the gate accepts a receipt for a "done" (receipt spec v0.4 §5), offline:
+// How the gate accepts a receipt for a "done", offline:
 //   1. signature with the policy's pinned receipt keys (the key inside the envelope is never trusted alone)
 //   2. subject: byte for byte the thing being gated
 //   3. type: format and level first; the level and check the policy requires, never what the agent chose;

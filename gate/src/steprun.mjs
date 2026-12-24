@@ -179,7 +179,7 @@ async function readInsideWindows(dir, name, scratchDir) {
 // that starts the program suspended, puts it in the job, then lets it run; the launcher waits for the program and
 // exits with its code, which closes the job, so nothing the step started, detached or not, outlives it.
 // Elsewhere: the program leads its own process group, which is killed when it exits or times out; on Linux, any
-// process of this user still holding the key in its environment is killed too. A process that leaves the group and
+// process of this user that still carries the run's own mark in its environment is killed too. A process that leaves the group and
 // scrubs its environment can survive on Linux and macOS: the README says so, and a step's program must never run code
 // a session wrote.
 

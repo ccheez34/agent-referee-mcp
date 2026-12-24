@@ -77,6 +77,12 @@
   key, and whether its output is shown.
 - **A dry run's line in the decision log always says `dry_run: true`,** a refused one's too. Before, only an allowed
   one's did, so somebody who read the log later couldn't tell a refused question from a refused try.
+- **The gate says its package's version.** It called itself 0.2.1 in every release from 0.6.0 on, in its start line and to
+  the program that connects to it.
+- **`gate/README.md` is written for somebody who has never seen it:** what the gate is for, each tool with its own part,
+  an entry to copy, and what it can't do alone, the gate's own program files included. It said until now that the gate
+  wasn't in the npm package, where it has been since 0.6.0. A test holds the README's tools, settings, examples and links
+  against the code. The checks of the first version moved to `gate/CHECKS.md`, unchanged.
 
 ## 0.8.5 (2026-12-17)
 

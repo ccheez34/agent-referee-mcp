@@ -1,4 +1,4 @@
-// Owner approvals (DESIGN §3A; receipt spec v0.4 §5): records signed with the owner's own key, never Agent
+// Owner approvals: records signed with the owner's own key, never Agent
 // Referee's. The gate stores and checks them; it can't make one. An approval (v2, B2) names the seat it's for (the
 // member), the exact action and target with its hash, the policy version, an expiry and a one-time nonce, and it is
 // used once. A revocation is another owner-signed record naming the nonce.
@@ -81,8 +81,8 @@ export async function sortRecords(records, approvalKeys) {
       rejected.push({ nonce: p?.nonce ?? null, why: problem });
       continue;
     }
-    // 0.8.4: find which of the policy's keys verifies the record, so an allowed decision can name it (RECOVERY's
-    // second-approver test and its section 5). Each key is tried alone; only the policy's keys count, as before.
+    // 0.8.4: find which of the policy's keys verifies the record, so an allowed decision can name it.
+    // Each key is tried alone; only the policy's keys count, as before.
     let signer = null;
     for (const k of approvalKeys) {
       if (await verifySignature(r, [k])) {
