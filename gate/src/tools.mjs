@@ -116,11 +116,13 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       // other error, from inside the decision too, is passed on as it is.
       if (!(e?.code === "EGATEBUSY" && e?.lock === lockName)) throw e;
       const base = { action: req.action, target: req.target, member, policy_version: policy.version };
-      await state.log({ tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...base, allowed: false, why: "batch busy" }).catch(() => {});
+      await state.log({ tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...(opts.dryRun ? { dry_run: true } : {}), ...base, allowed: false, why: "batch busy" }).catch(() => {});
       return { ...base, allowed: false, owner_only: true, summary: "Not allowed: another rules batch is being activated for this seat right now. Nothing was spent; try again in a moment." };
     }
   }
-  async function decideNow(req, { dryRun = false, tool = "check_action", extra = {}, shaOnRefusal = true } = {}) {
+  async function decideNow(req, { dryRun = false, tool = "check_action", extra: given = {}, shaOnRefusal = true } = {}) {
+    // Every line of a dry run says so, a refusal's too: a refused question must not read like a refused try.
+    const extra = dryRun ? { ...given, dry_run: true } : given;
     const base = { action: req.action, target: req.target, member, policy_version: policy.version };
     if (policy.actions[req.action] === "open") {
       await state.log({ tool, ...extra, ...base, allowed: true, why: "open" });

@@ -75,6 +75,8 @@
   change what a program loads or runs.
 - `run_step`'s answer no longer says "the key stayed with the gate". It says what the gate knows: which program got the
   key, and whether its output is shown.
+- **A dry run's line in the decision log always says `dry_run: true`,** a refused one's too. Before, only an allowed
+  one's did, so somebody who read the log later couldn't tell a refused question from a refused try.
 
 ## 0.8.5 (2026-12-17)
 
