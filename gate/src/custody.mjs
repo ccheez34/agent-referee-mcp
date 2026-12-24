@@ -1,6 +1,6 @@
-// Where the gate keeps what sessions must not reach (0.8.4): its state folder and the
-// steps' key files. A folder inside a team's shared folder (one that holds both a messages folder and SEALED-FILES.txt)
-// or under a Downloads folder is one that sessions can reach, so the gate refuses to start with it. The answer names
+// Where the gate keeps what sessions must not reach: its state folder, the steps' key files, and what a step runs. A
+// folder inside a team's shared folder, say (one that holds both a messages folder and SEALED-FILES.txt), or under a
+// Downloads folder is one that sessions can reach, so the gate refuses to start with it. The answer names
 // no path, so a home folder's name never lands in a log. Both spellings are judged: the path as written, and where it
 // really leads (a link or junction outside the team folder that points into it, or Windows' short name for Downloads,
 // would pass a check of the written path alone). fs/promises' realpath has the semantics of fs.realpath.native, so the
@@ -168,7 +168,13 @@ export async function readKeyFile(path, what, opts = {}) {
     if (!held.isFile()) return { problem: `${what} isn't a plain file.` };
     if (held.nlink !== 1n) return { problem: `${what} has a second name (a hard link), so it may also sit somewhere sessions reach.` };
     if (held.size > BigInt(KEY_MAX_BYTES)) return { problem: `${what} is larger than a key should be (${KEY_MAX_BYTES} bytes at most).` };
-    const key = (await fh.readFile("utf8")).trim();
+    // The size above is what the system said a moment ago (nothing at all for some files of its own), so the read has an
+    // end of its own.
+    const room = Buffer.alloc(KEY_MAX_BYTES + 1);
+    let got = 0;
+    for (let n = -1; n !== 0 && got < room.length; got += n) n = (await fh.read(room, got, room.length - got, null)).bytesRead;
+    if (got > KEY_MAX_BYTES) return { problem: `${what} is larger than a key should be (${KEY_MAX_BYTES} bytes at most).` };
+    const key = room.toString("utf8", 0, got).trim();
     if (process.platform === "linux" && (await readlink(`/proc/self/fd/${fh.fd}`)) !== resolve(path)) return { problem: `${what} isn't where the policy says: the opened file sits somewhere else.` };
     const now = await lstat(path, { bigint: true });
     // The device number is left out on Windows, where the two looks can report it in different widths.
@@ -206,7 +212,7 @@ export async function sessionFoldersProblem(folders) {
  * for the step to run (its program, its path_dirs, and every argument that is a full path or ends in one after "="). A
  * session that can write one of those can change what gets the key. Every argument's text is then read for a listed
  * folder in any other form (argumentProblem). `key: false` leaves the key file out (it is read, and judged, by
- * readKeyFile). */
+ * readKeyFile). `systemFolders` and `statFile` stand in for the system's own in tests. */
 export async function stepProblem(step, what, { key = true, ...opts } = {}) {
   if (key) {
     const p = await custodyProblem(step.key_file, `The key file of ${what}`, { ...opts, file: true });
@@ -228,7 +234,9 @@ export async function stepProblem(step, what, { key = true, ...opts } = {}) {
       const p = await custodyProblem(stop, it, opts);
       if (p) return `${p} ${could}`;
     }
-    if (await hasSecondName(path, opts.systemFolders)) return `${it} has a second name (a hard link), so it may also sit somewhere sessions reach, where a change to it changes it here. Copy it to a file with one name only. ${could}`;
+    const second = await hasSecondName(path, opts.systemFolders, opts.statFile);
+    if (typeof second === "string") return `${it} can't be checked for a second name (${second}). Put it where the gate can read it. ${could}`;
+    if (second) return `${it} has a second name (a hard link), so it may also sit somewhere sessions reach, where a change to it changes it here. Copy it to a file with one name only. ${could}`;
   }
   for (const arg of step.args ?? []) {
     const p = await argumentProblem(arg, opts.sessionFolders, opts);
@@ -262,21 +270,22 @@ async function linkStops(path) {
 // Whether a program or a script has a second name. The system's own programs often do, so its folders are left out
 // (on Windows the Program Files folders too, which only an administrator can write). So is a file that only the
 // system's own account can change (root's, closed to group and others), when the gate itself isn't that account:
-// whoever holds another name for such a file still can't write through it.
+// whoever holds another name for such a file still can't write through it. A file that is there and can't be looked at
+// gives the kind of error, and is refused.
 const SYSTEM_FOLDERS =
   process.platform === "win32"
     ? [process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows", process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramW6432].filter(Boolean)
     : ["/usr", "/bin", "/sbin", "/lib", "/System"];
-async function hasSecondName(path, systemFolders = SYSTEM_FOLDERS) {
+async function hasSecondName(path, systemFolders = SYSTEM_FOLDERS, statFile = stat) {
   try {
-    const st = await stat(path);
+    const st = await statFile(path);
     if (!st.isFile() || st.nlink < 2) return false;
     if (process.platform !== "win32" && st.uid === 0 && !(st.mode & 0o022) && process.getuid() !== 0) return false;
     const windows = process.platform === "win32";
     const real = partsOf(await realpath(path), windows);
     return !systemFolders.some((folder) => partsOf(folder, windows).every((part, i) => part === real[i]));
-  } catch {
-    return false; // not there, or not to be read: the place was judged before this
+  } catch (e) {
+    return ABSENT.has(e?.code) ? false : String(e?.code ?? "error"); // not there: nothing that could have a second name
   }
 }
 

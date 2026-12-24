@@ -50,6 +50,9 @@
   error only and a line in the decision log, and no approval is spent. Before, the system's own message came back, with
   the gate's folder named in it. The answer also no longer says that an output was kept when it couldn't be written, and
   on Linux and macOS a name in `env_pass` that is `HOME` in other letters no longer takes the step's own home away.
+- **After a paid review of the key's guard** (three reviewers from three companies): a key file is read no further than a
+  key may be long, also where the system gives no size for it, and a program that can't be looked at for a second name
+  (a hard link) is refused, where it used to pass.
 - **No tool of the gate answers in the system's own words any more,** which name the gate's folder: one step later than
   the above, where an approval's use is written, a nearly full disk still sent them back. Such a call is refused with the
   kind of error only, and nothing is spent. A refusal whose own line couldn't be written to the decision log now says

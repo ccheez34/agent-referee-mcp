@@ -1,6 +1,8 @@
 // Where a step's key may sit, and that the gate looks again at every run: a place that was fine when the gate started
 // can be moved or linked elsewhere before the key is read. Every key here is made up.
 import { test } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -680,6 +682,30 @@ test("every stop of a chain of links is judged, not only its ends", async () => 
     // A link whose target is written from its own folder: the stop it names is still the one inside the listed folder.
     await symlink(relative(safe, join(work, "middle")), join(safe, "by-its-folder"));
     assert.match((await look(join(safe, "by-its-folder", "x.mjs"))) ?? "passed", /inside a folder the policy lists/, "a relative target");
+  }
+});
+
+test("a program that can't be looked at for a second name is refused, by the kind of error only", async () => {
+  const safe = await realpath(await mkdtemp(join(testRoot(), "second-look-")));
+  const program = join(safe, "x.mjs");
+  await writeFile(program, "");
+  const look = (code) => stepProblem({ program, args: [] }, "the step", { env: {}, key: false, statFile: async () => { throw Object.assign(new Error(`${code}: ${program}`), { code }); } });
+  const p = (await look("EACCES")) ?? "passed";
+  assert.match(p, /^The program of the step can't be checked for a second name \(EACCES\)/);
+  assert.ok(!p.includes(safe));
+  assert.equal(await look("ENOENT"), null, "one that isn't there has no second name");
+});
+
+test("Linux: a key file whose size the system doesn't say is read no further than a key may be long", { skip: process.platform !== "linux" && "/proc is Linux's own" }, async () => {
+  // A process's own environment is a plain file for its account only, of size 0 by its record.
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: { LONG: "k".repeat(100_000) }, stdio: "ignore" });
+  try {
+    await once(child, "spawn");
+    const file = `/proc/${child.pid}/environ`;
+    while (!(await readFile(file)).length) await new Promise((r) => setTimeout(r, 10));
+    assert.match((await readKeyFile(file, "The key file", { env: {} })).problem ?? "read", /larger than a key should be/);
+  } finally {
+    child.kill("SIGKILL");
   }
 });
 
