@@ -21,7 +21,8 @@ if (cmd === undefined) {
       if (!action || !target) throw new Error("usage: agent-referee-gate check <action> <target> [target_sha256] [--dry-run]");
       tools = await buildGateTools(await loadGateConfig(process.env));
     } catch (e) {
-      process.stderr.write(`[agent-referee-gate] ${e.message}\n`);
+      // A hook shows this to the session: a system error goes out as its kind, since its own words name a path.
+      process.stderr.write(`[agent-referee-gate] ${typeof e?.syscall === "string" ? `the gate can't start: its policy or its own folder can't be read or written (${e.code ?? "error"}). Tell the owner.` : e.message}\n`);
       process.exit(2);
     }
     try {

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { basename, delimiter, dirname, join, relative, sep } from "node:path";
@@ -694,6 +694,23 @@ test("a program that can't be looked at for a second name is refused, by the kin
   assert.match(p, /^The program of the step can't be checked for a second name \(EACCES\)/);
   assert.ok(!p.includes(safe));
   assert.equal(await look("ENOENT"), null, "one that isn't there has no second name");
+});
+
+test("a key that the system hands over in pieces is read to its end", async () => {
+  const file = join(await fresh(), "k");
+  await writeFile(file, "npm_" + "x".repeat(40), { mode: 0o600 });
+  const probe = await open(file);
+  const handle = Object.getPrototypeOf(probe);
+  await probe.close();
+  const real = handle.read;
+  handle.read = function (buffer, offset, length, position) {
+    return real.call(this, buffer, offset, Math.min(length, 7), position);
+  };
+  try {
+    assert.deepEqual(await readKeyFile(file, "The key file", { env: {} }), { key: "npm_" + "x".repeat(40) });
+  } finally {
+    handle.read = real;
+  }
 });
 
 test("Linux: a key file whose size the system doesn't say is read no further than a key may be long", { skip: process.platform !== "linux" && "/proc is Linux's own" }, async () => {

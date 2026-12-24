@@ -7,6 +7,7 @@ import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { basename, join } from "node:path";
+import { readInsideFolder } from "../src/steprun.mjs";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { gate, approval, policyObject, holdLog, NOW, iso, owner, testRoot } from "./helpers.mjs";
@@ -491,4 +492,36 @@ test("Windows: the step's folder swapped for a junction to the key's folder neve
     }
   }
   assert.ok(!existsSync(s.marker));
+});
+
+test("the Windows reader's own words never go back: they can name the gate's folder", { skip: process.platform === "win32" && "a stand-in for powershell.exe is a script here" }, async () => {
+  const root = await realpath(await mkdtemp(join(testRoot(), "reader-")));
+  const [ps, own, box] = [join(root, "System32", "WindowsPowerShell", "v1.0"), join(root, "gates-own"), join(root, "outbox")];
+  for (const d of [ps, own, box]) await mkdir(d, { recursive: true });
+  await writeFile(join(box, "p.tgz"), "x");
+  const reader = (then) => writeFile(join(ps, "powershell.exe"), `#!/bin/sh\nfor f in "$@"; do last=$f; done\n${then}\n`, { mode: 0o755 });
+  const [platform, before] = [process.platform, process.env.SYSTEMROOT];
+  process.env.SYSTEMROOT = root;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const ask = async () => {
+    const scratchDir = await mkdtemp(join(own, "run-")); // each run has a folder of its own
+    return await readInsideFolder(join(box, "p.tgz"), box, { scratchDir }).then(() => "read", (e) => e.message);
+  };
+  let said, quoted, refused;
+  try {
+    await reader('echo "File $last cannot be loaded." >&2\nexit 1');
+    said = await ask();
+    // Windows PowerShell can quote the line of the script that failed, and the reader's own word stands in one.
+    await reader(`echo "$last : + ... { [Console]::Out.Write('REFUSED: ' + $last); exit 2 }" >&2\nexit 1`);
+    quoted = await ask();
+    await reader('printf "REFUSED: the file is not a plain file."\nexit 2');
+    refused = await ask();
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+    if (before === undefined) delete process.env.SYSTEMROOT;
+    else process.env.SYSTEMROOT = before;
+  }
+  assert.equal(said, "the gate's reader on Windows failed (exit 1); nothing was read.");
+  assert.equal(quoted, said);
+  assert.equal(refused, "the file is not a plain file.", "a refusal of its own goes back whole");
 });

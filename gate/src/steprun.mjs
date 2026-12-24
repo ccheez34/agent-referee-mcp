@@ -165,10 +165,10 @@ async function readInsideWindows(dir, name, scratchDir) {
     c.on("close", (code) => done({ code, out }));
   });
   if (r.code !== 0) {
-    const m = /REFUSED: (.*)/.exec(r.out);
-    // The reader never touches the key, so its own error line is safe to show; it says what failed.
-    const why = r.out.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^At |^\+ |CategoryInfo|FullyQualifiedErrorId/.test(l)) ?? "";
-    throw new StepFileError(m ? m[1].trim() : `the gate's reader on Windows failed; nothing was read${why ? ` (${why.slice(0, 200)})` : ""}.`);
+    // Only the reader's own refusals go back, and it ends those with 2: what Windows PowerShell says by itself can name
+    // the gate's folder.
+    const m = r.code === 2 ? /REFUSED: (.*)/.exec(r.out) : null;
+    throw new StepFileError(m ? m[1].trim() : `the gate's reader on Windows failed (${r.code === null ? "it couldn't be started" : `exit ${r.code}`}); nothing was read.`);
   }
   return { bytes: await readFile(copy), name, copied: copy };
 }

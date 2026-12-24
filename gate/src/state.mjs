@@ -149,6 +149,9 @@ export class GateState {
       await link(tmp, final);
       return true;
     } catch (e) {
+      // A link can take effect and still come back as an error (a network folder that loses the answer): the temporary
+      // file then has its second name, and the record stands.
+      if ((await stat(tmp).catch(() => null))?.nlink === 2) return true;
       if (e?.code === "EEXIST") return false;
       throw e;
     } finally {

@@ -56,7 +56,10 @@
 - **No tool of the gate answers in the system's own words any more,** which name the gate's folder: one step later than
   the above, where an approval's use is written, a nearly full disk still sent them back. Such a call is refused with the
   kind of error only, and nothing is spent. A refusal whose own line couldn't be written to the decision log now says
-  so (`log_problem`), as an allowed answer already did.
+  so (`log_problem`), as an allowed answer already did. On Windows the same holds for the program that reads a step's file
+  (Windows PowerShell's own sentence came back before), and for the command `check` when it can't start.
+- **A record that was written though the system reported an error counts as written.** A network folder can do that. An
+  approval's use was then gone while the answer said that nothing was spent.
 - **Every stop of a chain of links is judged,** and a program or script with a second name (a hard link) is refused
   outside the system's own folders and, on Windows, the Program Files folders.
 - **A clock that is set back no longer keeps an approval open or reopens one.** The gate keeps the newest time it has

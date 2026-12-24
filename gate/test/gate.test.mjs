@@ -765,8 +765,15 @@ test("check command: exit 0 only when allowed (spending one use), 1 when not, 2 
   assert.equal(run("deploy", "somewhere-else").status, 1);
   assert.equal(run("deploy_prod", "x").status, 1, "an unknown action is refused");
   assert.equal(run("merge", "main").status, 0, "an open action");
-  assert.equal(spawnSync(process.execPath, [bin, "check", "deploy", "x"], { env: { ...env, GATE_POLICY_SHA256: "0".repeat(64) }, encoding: "utf8" }).status, 2);
+  const pin = spawnSync(process.execPath, [bin, "check", "deploy", "x"], { env: { ...env, GATE_POLICY_SHA256: "0".repeat(64) }, encoding: "utf8" });
+  assert.equal(pin.status, 2);
+  assert.match(pin.stderr, /sha256/, "a reason of the gate's own is said whole");
   assert.equal(spawnSync(process.execPath, [bin, "check"], { env, encoding: "utf8" }).status, 2);
+  // A hook shows its error to the session, so a policy or a folder that can't be read is named by the kind of error only.
+  const gone = spawnSync(process.execPath, [bin, "check", "deploy", "x"], { env: { ...env, GATE_POLICY: join(dir, "no-such-policy.json") }, encoding: "utf8" });
+  assert.equal(gone.status, 2);
+  assert.match(gone.stderr, /ENOENT/);
+  assert.ok(!gone.stderr.includes("no-such-policy"), gone.stderr);
 });
 
 // ---------------- B2: approvals name their seat; fail closed; a canary per seat ----------------

@@ -3,7 +3,8 @@
 // changed, the answer says what was done and that its line is missing, never an error that reads as "try again".
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import fs, { existsSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -176,10 +177,13 @@ test("run_step: a decision that ends in an error leaves no run folder behind", a
 });
 
 test("run_step: a refusal that waited for the log's lock in vain says that its line is missing", async () => {
-  const g = await stepGate("", { records: [], mutexTimeoutMs: 100 });
+  const g = await stepGate("", { records: [], mutexTimeoutMs: 100, logWaitMs: 30_000 });
   const letGo = await holdLog(g);
+  const start = Date.now();
   const r = await g.call("run_step", STEP);
+  const waited = Date.now() - start;
   await letGo();
+  assert.ok(waited < 20_000, `a refusal waits the short time for the log, not the long one a finished step has: ${waited} ms`);
   assert.deepEqual([r.allowed, r.ran], [false, false]);
   assert.match(r.summary, MISSING);
   assert.deepEqual(await readdir(join(g.dir, "state", "runs")), []);
@@ -224,9 +228,31 @@ test("an approval's use that can't be written (a full disk) is refused in the ga
   assert.match(n.summary, /^Not run: /);
   assert.match(n.summary, say);
   NAMES_NO_FOLDER(s, n);
+  const stepLine = await lastLine(s);
+  assert.deepEqual([stepLine.tool, stepLine.step, stepLine.why], ["run_step", "s", "gate folder"]);
   assert.deepEqual(await readdir(join(s.dir, "state", "runs")), []);
   mend();
   assert.equal((await s.call("run_step", STEP)).exit_code, 0);
+});
+
+test("a use whose link took effect though the system reported an error is spent once, and the answer says allowed", async () => {
+  const g = await clockGate({ records: [current()] });
+  const real = fs.promises.link;
+  fs.promises.link = async (from, to) => {
+    await real(from, to);
+    if (String(to).includes("use-")) throw diskFull(g);
+  };
+  syncBuiltinESMExports();
+  let r;
+  try {
+    r = await g.call("check_action", DEPLOY);
+  } finally {
+    fs.promises.link = real;
+    syncBuiltinESMExports();
+  }
+  const uses = (await readdir(join(g.dir, "state"))).filter((n) => n.startsWith("use-"));
+  assert.deepEqual([r.allowed, uses.length], [true, 1], r.summary);
+  assert.equal((await g.call("check_action", DEPLOY)).allowed, false, "its one use is spent");
 });
 
 test("a refusal whose line can't be written says so, whatever it is for", async () => {
