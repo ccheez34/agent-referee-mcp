@@ -63,6 +63,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   const skewMs = policy.clock_skew_seconds * 1000;
   // An error as a short word for an answer: never empty, or it would read as no problem at all.
   const errorWord = (e) => String(e?.code || e?.message || e || "").slice(0, 80) || "an error with no message";
+  // An answer never carries the system's own words: they name the gate's folders (a full disk says which file it couldn't
+  // write). Such an error has a "syscall"; the gate's own errors have none, and speak for themselves.
+  const systemKind = (e) => (typeof e?.syscall === "string" ? errorWord(e) : null);
   // A call that changes the gate's state (an approval's use spent, a receipt used, a lock taken or released, money
   // reserved) and its line in the decision log. Before the change, logFirst refuses if the log can't take a line at all,
   // with nothing changed. After it, logDone writes the line: it waits longer for the log's lock (a crashed writer's lock
@@ -75,6 +78,12 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   const logDone = (entry, timeoutMs = logWaitMs) => state.log(entry, { timeoutMs }).then(() => null, errorWord);
   const logNote = (problem) => (problem ? { log_problem: problem } : {});
   const logLine = (problem) => (problem ? ` Its line in the decision log couldn't be written (${problem}): tell the owner.` : "");
+  // A refusal, and its line in the log. Nothing was changed, so the answer is no with or without the line; a line that
+  // couldn't be written is said in the answer.
+  const refusal = async (line, answer) => {
+    const logProblem = await logDone(line, mutexTimeoutMs);
+    return { ...answer, ...logNote(logProblem), summary: `${answer.summary}${logLine(logProblem)}` };
+  };
   const maxLifeMs = policy.approval_max_hours * 3_600_000;
   const check = (args, schema) => {
     const problems = validate(args ?? {}, schema);
@@ -104,6 +113,20 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   // so it holds across processes): the checks against the active batch, the spend and the record happen as one step, so
   // two activations at once can't both pass the checks.
   async function decide(req, opts = {}) {
+    try {
+      return await decideUnderLock(req, opts);
+    } catch (e) {
+      // Nothing is spent where this catches: once a use is in the gate's folder, nothing in there throws any more.
+      const kind = systemKind(e);
+      if (!kind) throw e;
+      const base = { action: req.action, target: req.target, member, policy_version: policy.version };
+      return refusal(
+        { tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...(opts.dryRun ? { dry_run: true } : {}), ...base, allowed: false, why: "gate folder" },
+        { ...base, allowed: false, owner_only: policy.actions[req.action] !== "open", summary: `Not allowed: the gate couldn't read or write its own folder (${kind}), so nothing was spent. Tell the owner.` },
+      );
+    }
+  }
+  async function decideUnderLock(req, opts) {
     if (req.action !== "rule_change" || typeof req.target !== "string" || !req.target.startsWith(BATCH_PREFIX)) return decideNow(req, opts);
     const lockName = `batchlock-${sha256(member).slice(0, 12)}`;
     try {
@@ -116,47 +139,43 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       // other error, from inside the decision too, is passed on as it is.
       if (!(e?.code === "EGATEBUSY" && e?.lock === lockName)) throw e;
       const base = { action: req.action, target: req.target, member, policy_version: policy.version };
-      await state.log({ tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...(opts.dryRun ? { dry_run: true } : {}), ...base, allowed: false, why: "batch busy" }).catch(() => {});
-      return { ...base, allowed: false, owner_only: true, summary: "Not allowed: another rules batch is being activated for this seat right now. Nothing was spent; try again in a moment." };
+      return refusal(
+        { tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...(opts.dryRun ? { dry_run: true } : {}), ...base, allowed: false, why: "batch busy" },
+        { ...base, allowed: false, owner_only: true, summary: "Not allowed: another rules batch is being activated for this seat right now. Nothing was spent; try again in a moment." },
+      );
     }
   }
   async function decideNow(req, { dryRun = false, tool = "check_action", extra: given = {}, shaOnRefusal = true } = {}) {
     // Every line of a dry run says so, a refusal's too: a refused question must not read like a refused try.
     const extra = dryRun ? { ...given, dry_run: true } : given;
     const base = { action: req.action, target: req.target, member, policy_version: policy.version };
+    const refuse = (why, summary, answer = {}, line = {}) => refusal({ tool, ...extra, ...base, ...line, allowed: false, why }, { ...base, allowed: false, owner_only: true, ...answer, summary: `Not allowed: ${summary}` });
     if (policy.actions[req.action] === "open") {
       await state.log({ tool, ...extra, ...base, allowed: true, why: "open" });
       return { ...base, allowed: true, owner_only: false, summary: `"${req.action}" isn't owner-only under policy ${policy.version}.` };
     }
     const canaryProblem = await canaryStatus();
-    if (canaryProblem) {
-      await state.log({ tool, ...extra, ...base, allowed: false, why: "canary" }).catch(() => {});
-      return { ...base, allowed: false, owner_only: true, summary: `Not allowed: ${canaryProblem}` };
-    }
+    if (canaryProblem) return refuse("canary", canaryProblem);
     // A rules batch (0.8.4) is checked before any approval is looked at, so a refused one spends nothing.
     let batch = null;
     if (req.action === "rule_change" && req.target.startsWith(BATCH_PREFIX)) {
-      const refuseBatch = async (why, summary) => {
-        await state.log({ tool, ...extra, ...base, allowed: false, why }).catch(() => {});
-        return { ...base, allowed: false, owner_only: true, summary: `Not allowed: ${summary}` };
-      };
       const m = BATCH_VERSION.exec(req.target.slice(BATCH_PREFIX.length));
-      if (!m) return refuseBatch("batch version", `a rules batch's target is "${BATCH_PREFIX}" and its version as a whole number (1 to 6 digits, no leading zero, no "v", no dots), like ${BATCH_PREFIX}7.`);
-      if (!req.target_sha256) return refuseBatch("batch sha256", "a rules batch needs the sha256 of its manifest (target_sha256), so the gate records which bytes are active.");
+      if (!m) return refuse("batch version", `a rules batch's target is "${BATCH_PREFIX}" and its version as a whole number (1 to 6 digits, no leading zero, no "v", no dots), like ${BATCH_PREFIX}7.`);
+      if (!req.target_sha256) return refuse("batch sha256", "a rules batch needs the sha256 of its manifest (target_sha256), so the gate records which bytes are active.");
       batch = canonBatch(m[1]);
       let active;
       try {
         active = await activeBatchOf(member);
       } catch (e) {
-        return refuseBatch("state unreadable", `the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't tell which rules batch is active. Tell the owner.`);
+        return refuse("state unreadable", `the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't tell which rules batch is active. Tell the owner.`);
       }
       if (active) {
         const c = compareBatch(batch, active.version);
-        if (c < 0) return refuseBatch("batch lower", `rules batch ${batch} is older than the active batch ${active.version} for ${member}; a batch never goes back.`);
-        if (c === 0 && active.sha256 !== req.target_sha256) return refuseBatch("batch changed", `rules batch ${batch} is already active for ${member} with other bytes (${active.sha256.slice(0, 12)}); changed rules need a new version.`);
-        if (Number(batch) > Number(active.version) + BATCH_JUMP) return refuseBatch("batch jump", `rules batch ${batch} is more than ${BATCH_JUMP} above the active batch ${active.version} for ${member}. A batch moves up at most ${BATCH_JUMP} at a time, so a mistyped number never comes into force; check the number.`);
+        if (c < 0) return refuse("batch lower", `rules batch ${batch} is older than the active batch ${active.version} for ${member}; a batch never goes back.`);
+        if (c === 0 && active.sha256 !== req.target_sha256) return refuse("batch changed", `rules batch ${batch} is already active for ${member} with other bytes (${active.sha256.slice(0, 12)}); changed rules need a new version.`);
+        if (Number(batch) > Number(active.version) + BATCH_JUMP) return refuse("batch jump", `rules batch ${batch} is more than ${BATCH_JUMP} above the active batch ${active.version} for ${member}. A batch moves up at most ${BATCH_JUMP} at a time, so a mistyped number never comes into force; check the number.`);
       } else if (Number(batch) > BATCH_FIRST_MAX) {
-        return refuseBatch("batch jump", `rules batch ${batch} is above ${BATCH_FIRST_MAX}, the highest a first batch may be, so a mistyped number never comes into force; check the number.`);
+        return refuse("batch jump", `rules batch ${batch} is above ${BATCH_FIRST_MAX}, the highest a first batch may be, so a mistyped number never comes into force; check the number.`);
       }
     }
     let records;
@@ -165,12 +184,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     } catch (e) {
       // 0.8.3: a frozen approvals page (423 with {"frozen": true}) gets its own answer, so a seat can tell the owner's
       // freeze from a page that's down; both refuse, and nothing else here says frozen.
-      if (e?.frozen) {
-        await state.log({ tool, ...extra, ...base, allowed: false, why: "approvals frozen" });
-        return { ...base, allowed: false, owner_only: true, approvals: "frozen", summary: "Not allowed: the owner has frozen his approvals page, so no approval counts until he unfreezes it. The owner can still act himself." };
-      }
-      await state.log({ tool, ...extra, ...base, allowed: false, why: "approvals unreachable" });
-      return { ...base, allowed: false, owner_only: true, approvals: "unreadable", summary: `Not allowed: the approvals record can't be read (${String(e?.message ?? e).slice(0, 160)}). Gated steps wait until it can; the owner can still act himself.` };
+      if (e?.frozen) return refuse("approvals frozen", "the owner has frozen his approvals page, so no approval counts until he unfreezes it. The owner can still act himself.", { approvals: "frozen" });
+      return refuse("approvals unreachable", `the approvals record can't be read (${systemKind(e) ?? String(e?.message ?? e).slice(0, 160)}). Gated steps wait until it can; the owner can still act himself.`, { approvals: "unreadable" });
     }
     const { approvals, revoked, rejected } = await sortRecords(records, policy.approval_keys);
     // A revocation, once seen, is remembered here, so removing it from the record later doesn't reopen the approval.
@@ -181,14 +196,12 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     try {
       newest = await state.newestTime(read);
     } catch (e) {
-      await state.log({ tool, ...extra, ...base, allowed: false, why: "clock unreadable" }).catch(() => {});
-      return { ...base, allowed: false, owner_only: true, summary: `Not allowed: the gate can't read or keep the newest time it has seen (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), which it holds as the files named clock- in its state folder, so it can't tell whether an approval has ended. Tell the owner.` };
+      return refuse("clock unreadable", `the gate can't read or keep the newest time it has seen (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), which it holds as the files named clock- in its state folder, so it can't tell whether an approval has ended. Tell the owner.`);
     }
     try {
       remembered = new Set([...revoked, ...(await state.list("revoked-")).map((f) => f.slice("revoked-".length))]);
     } catch (e) {
-      await state.log({ tool, ...extra, ...base, allowed: false, why: "state unreadable" }).catch(() => {});
-      return { ...base, allowed: false, owner_only: true, summary: `Not allowed: the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't rule out a revocation. Tell the owner.` };
+      return refuse("state unreadable", `the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't rule out a revocation. Tell the owner.`);
     }
     // The newest time seen says how late it has been, not how late it is: a clock that is set back, or that lost its
     // time, stands still there. The approvals page's own time (its answer's Date) says how late it is, so the later of
@@ -199,8 +212,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const clock = Math.max(newest, served ?? -Infinity);
     const wayOut = "if the clock was wrong then and is right now, the owner deletes the files named clock- in the gate's state folder";
     if (served === null && newest - read > skewMs) {
-      await state.log({ tool, ...extra, ...base, allowed: false, why: "clock behind" }).catch(() => {});
-      return { ...base, allowed: false, owner_only: true, clock: "behind", summary: `Not allowed: this computer's clock stands behind the newest time this gate has seen (${new Date(newest).toISOString()}), and the approvals record carries no time of its own, so the gate can't tell whether an approval has ended. Set the clock; ${wayOut}.` };
+      return refuse("clock behind", `this computer's clock stands behind the newest time this gate has seen (${new Date(newest).toISOString()}), and the approvals record carries no time of its own, so the gate can't tell whether an approval has ended. Set the clock; ${wayOut}.`, { clock: "behind" });
     }
     const behind =
       clock - read <= skewMs
@@ -252,8 +264,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
           }
         }
         if (!signedDoc) {
-          await state.log({ tool, ...extra, ...base, allowed: false, why: "batch signature missing" }).catch(() => {});
-          return { ...base, allowed: false, owner_only: true, summary: "Not allowed: the gate couldn't find the owner's signed approval to keep with the batch's record, so nothing was spent. Tell the owner." };
+          return refuse("batch signature missing", "the gate couldn't find the owner's signed approval to keep with the batch's record, so nothing was spent. Tell the owner.");
         }
       }
       for (let k = 1; k <= a.max_uses; k++) {
@@ -295,14 +306,12 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     // A rejected record may be another seat's, so the answer gives its reason without its nonce; the decision log keeps
     // the first eight characters of the nonce, where only the owner reads them.
     for (const r of rejected) reasons.push(`a record was ignored: ${r.why}`);
-    await state.log({ tool, ...extra, ...base, ...(shaOnRefusal ? { target_sha256: req.target_sha256 } : {}), allowed: false, why: reasons.slice(0, 5), rejected: rejected.slice(0, 5).map((r) => ({ nonce: r.nonce ? String(r.nonce).slice(0, 8) : null, why: r.why })) });
-    return {
-      ...base,
-      allowed: false,
-      owner_only: true,
-      reasons: reasons.slice(0, 20),
-      summary: `Not allowed: "${req.action}" is owner-only and no approval from the owner fits this exact target${reasons.length ? ` (${reasons[0]})` : ""}. Ask the owner; only an approval signed with the owner's key opens it.`,
-    };
+    return refuse(
+      reasons.slice(0, 5),
+      `"${req.action}" is owner-only and no approval from the owner fits this exact target${reasons.length ? ` (${reasons[0]})` : ""}. Ask the owner; only an approval signed with the owner's key opens it.`,
+      { reasons: reasons.slice(0, 20) },
+      { ...(shaOnRefusal ? { target_sha256: req.target_sha256 } : {}), rejected: rejected.slice(0, 5).map((r) => ({ nonce: r.nonce ? String(r.nonce).slice(0, 8) : null, why: r.why })) },
+    );
   }
 
   // ---------- active_batch (0.8.4): which rules batch the owner activated for this seat ----------
@@ -429,10 +438,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const s = steps[args.step];
     if (!s) throw new ToolError(`No step "${args.step}" in policy ${policy.version}.`);
     const base = { step: args.step, action: s.action, target: args.target, member, policy_version: policy.version };
-    const refuse = async (why, summary, more = {}) => {
-      await state.log({ tool: "run_step", ...base, allowed: false, why, ...more }).catch(() => {});
-      return { ...base, allowed: false, ran: false, summary: `Not run: ${summary}` };
-    };
+    const refuse = (why, summary) => refusal({ tool: "run_step", ...base, allowed: false, why }, { ...base, allowed: false, ran: false, summary: `Not run: ${summary}` });
     // The target reaches the program only as one whole argument: never a flag, never empty, never a ".." step.
     const rest = args.target.slice(s.target_prefix.length);
     if (!args.target.startsWith(s.target_prefix) || !SAFE_TARGET.test(args.target) || !rest || rest.startsWith("-") || /(^|[/:@])\.+($|[/:@])/.test(rest))
@@ -1066,7 +1072,18 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
   ];
   const accessProblem = toolAccessProblem(tools.map((t) => t.name));
   if (accessProblem) throw new Error(accessProblem);
-  return tools;
+  // The last wall, for every tool: a system error that nothing above caught goes back as its kind alone. Its own words
+  // stay in the stack, which goes to the program's own log, for the owner.
+  const guarded = (handler) => async (...args) => {
+    try {
+      return await handler(...args);
+    } catch (e) {
+      const kind = systemKind(e);
+      if (!kind) throw e;
+      throw Object.assign(new Error(`the gate couldn't read or write its own folder (${kind}), so this call wasn't finished. Tell the owner.`), { code: kind, stack: e.stack });
+    }
+  };
+  return tools.map((t) => ({ ...t, handler: guarded(t.handler) }));
 }
 
 /** Why the gate won't start with these tools: one with no access entry, or an entry that is neither "owner_only" nor

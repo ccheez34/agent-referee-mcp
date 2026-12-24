@@ -571,6 +571,7 @@ test('a ".." part: refused in a full path and behind a folder that is there; fro
     ["-C..\\team.\\x", "listed"], // the dots another name ends in are dropped there too
     ["-C..\\other", null],
     ["-C..\\team-beside", null],
+    ["--url=https://example.com/a/../b", null], // an address with a host is read by neither of the two looks
     // Letters and dots can be a name of their own as well, and ".." behind a name is refused.
     ["-C..\\..\\work\\team", "dots"],
     ["-C.\\..\\team", "dots"],
@@ -644,6 +645,7 @@ test("a target is judged inside the whole argument it goes into too: neither nam
     [(root) => `-C${join(root, "{target}")}`, place],
     [(root) => `out,${join(root, "{target}")}`, text],
     [(root) => ["{target}", `--dir=${join(root, "{target}")}`], place],
+    [(root) => `{target}=${join(root, "{target}")}`, text], // the second of two in one argument
   ]) {
     const s = await make(arg);
     const r = await s.run();

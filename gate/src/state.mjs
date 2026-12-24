@@ -405,8 +405,8 @@ export class GateState {
    *   the bad line stays in the log and checkChain names it.
    * If the mutex can't be had (5 s, or the caller's own timeoutMs), log() throws. A caller that has changed something
    * already (an approval's use spent, a receipt used, a lock taken or released, money reserved) waits longer and says in
-   * its answer when the line couldn't be written. Where nothing has changed, a refusal either goes on without its line
-   * or comes back as that error: nothing was allowed either way.
+   * its answer when the line couldn't be written. Where nothing has changed, a refusal goes on and says that its line is
+   * missing, and an answer that would allow (an open action, a question) fails: without its line, nothing is allowed.
    */
   async log(entry, { timeoutMs } = {}) {
     await this.withMutex("decisions", async () => {
