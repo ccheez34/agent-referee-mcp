@@ -155,7 +155,9 @@ test("run_step: a run folder that can't be made spends nothing", async () => {
   const g = await stepGate("");
   const runs = join(g.dir, "state", "runs");
   await writeFile(runs, ""); // a file where the folder goes
-  await assert.rejects(g.call("run_step", STEP));
+  const r = await g.call("run_step", STEP);
+  assert.deepEqual([r.allowed, r.ran], [false, false], JSON.stringify(r));
+  assert.match(r.summary, /^Not run: the gate couldn't prepare this run in its own folder \([A-Z0-9_]+\)\. No approval was spent/);
   await unlink(runs);
   assert.equal((await g.call("run_step", STEP)).ran, true, "the approval is still whole");
   assert.deepEqual(await readdir(runs), []);

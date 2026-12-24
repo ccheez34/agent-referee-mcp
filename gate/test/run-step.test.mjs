@@ -115,6 +115,27 @@ test("a file whose own name holds a placeholder, or a replacement's own sign, re
   }
 });
 
+test("a refused file, and a run that fails halfway through its preparing, leave no folder of the run behind", async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const runs = join(g.dir, "state", "runs");
+  const gone = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: join(s.outbox, "not-there.tgz") });
+  assert.equal(gone.ran, false, JSON.stringify(gone));
+  assert.deepEqual(await readdir(runs), [], "a refused file");
+  if (process.platform === "win32" || process.getuid() === 0) return; // the next part needs a folder that its own maker can't write into
+  const h = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  await mkdir(join(h.dir, "state", "runs"));
+  const before = process.umask(0o300);
+  let r;
+  try {
+    r = await h.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  } finally {
+    process.umask(before);
+  }
+  assert.match(r.summary, /^Not run: the gate couldn't prepare this run in its own folder \(EACCES\)\. No approval was spent/);
+  assert.deepEqual(await readdir(join(h.dir, "state", "runs")), [], "a run that failed halfway");
+});
+
 test("an approval for another target, or for other bytes, runs nothing", async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target: "npm:pkg@2.0.0", target_sha256: s.pkgSha }), pub({ target_sha256: "b".repeat(64) })] });

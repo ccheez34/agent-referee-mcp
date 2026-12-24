@@ -463,40 +463,51 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     let copy = null;
     let fileSha = null;
     let runDir = null;
+    let home = null;
+    let temp = null;
     const leftBefore = await clearOldRuns();
-    await ownFolder(join(state.dir, "runs"));
-    const usesFile = s.args.some((a) => a.includes("{file}")) || s.file_dir !== undefined;
-    if (usesFile) {
-      if (!s.file_dir) return refuse("config", "this step uses {file} but the owner named no folder for its files (file_dir).");
-      if (!args.file) return refuse("file", "this step takes a file; give its full path.");
-      // One handle, three looks at the same file, then the gate's own copy from those bytes: the program
-      // runs on bytes that were inside the folder when read, whatever happens to the path afterwards.
-      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
-      await mkdir(runDir, { mode: 0o700 });
-      let got;
-      try {
-        got = await readInsideFolder(args.file, s.file_dir, { scratchDir: runDir });
-      } catch (e) {
-        await rm(runDir, { recursive: true, force: true }).catch(() => {});
-        if (e instanceof StepFileError) return refuse("file", e.message);
-        throw e;
+    const cleanup = async () => {
+      if (runDir) await rm(runDir, { recursive: true, force: true }).catch(() => {});
+    };
+    try {
+      await ownFolder(join(state.dir, "runs"));
+      const usesFile = s.args.some((a) => a.includes("{file}")) || s.file_dir !== undefined;
+      if (usesFile) {
+        if (!s.file_dir) return refuse("config", "this step uses {file} but the owner named no folder for its files (file_dir).");
+        if (!args.file) return refuse("file", "this step takes a file; give its full path.");
+        // One handle, three looks at the same file, then the gate's own copy from those bytes: the program
+        // runs on bytes that were inside the folder when read, whatever happens to the path afterwards.
+        runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+        await mkdir(runDir, { mode: 0o700 });
+        let got;
+        try {
+          got = await readInsideFolder(args.file, s.file_dir, { scratchDir: runDir });
+        } catch (e) {
+          if (!(e instanceof StepFileError)) throw e;
+          await cleanup();
+          return refuse("file", e.message);
+        }
+        copy = join(runDir, got.name);
+        await writeFile(copy, got.bytes, { flag: "wx" });
+        if (got.copied) await rm(got.copied, { force: true }).catch(() => {});
+        fileSha = createHash("sha256").update(got.bytes).digest("hex");
+      } else if (args.file) return refuse("file", "this step takes no file.");
+      else {
+        // The program's folder is made before the approval is spent, so a folder that can't be made spends nothing.
+        runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
+        await mkdir(runDir, { mode: 0o700 });
       }
-      copy = join(runDir, got.name);
-      await writeFile(copy, got.bytes, { flag: "wx" });
-      if (got.copied) await rm(got.copied, { force: true }).catch(() => {});
-      fileSha = createHash("sha256").update(got.bytes).digest("hex");
-    } else if (args.file) return refuse("file", "this step takes no file.");
-    else {
-      // The program's folder is made before the approval is spent, so a folder that can't be made spends nothing.
-      runDir = join(state.dir, "runs", `${Date.now()}-${randomBytes(4).toString("hex")}`);
-      await mkdir(runDir, { mode: 0o700 });
+      const own = randomBytes(4).toString("hex"); // so the approved file's own name can't be one of these
+      home = join(runDir, `home-${own}`);
+      temp = join(runDir, `temp-${own}`);
+      await mkdir(home, { mode: 0o700 });
+      await mkdir(temp, { mode: 0o700 });
+    } catch (e) {
+      // Still before the approval is spent: a folder that can't be made, or a copy that can't be written (a full disk),
+      // runs nothing. The kind of error only: the system's own words name the gate's folders.
+      await cleanup();
+      return refuse("prepare", `the gate couldn't prepare this run in its own folder (${/^[A-Z0-9_]{1,40}$/.test(String(e?.code)) ? e.code : "error"}). No approval was spent; tell the owner.`);
     }
-    const own = randomBytes(4).toString("hex"); // so the approved file's own name can't be one of these
-    const home = join(runDir, `home-${own}`);
-    const temp = join(runDir, `temp-${own}`);
-    await mkdir(home, { mode: 0o700 });
-    await mkdir(temp, { mode: 0o700 });
-    const cleanup = () => rm(runDir, { recursive: true, force: true }).catch(() => {});
     // What stays of run folders after this run, its own included, as a sentence for the answer.
     const leftLine = async () => {
       const left = leftBefore + ((await gone(runDir)) ? 0 : 1);
@@ -526,8 +537,9 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const filling = { file: copy ?? "", sha256: fileSha ?? "", sha12: (fileSha ?? "").slice(0, 12), target: args.target };
     const fill = (a) => a.replace(/\{(file|sha256|sha12|target)\}/g, (_, name) => filling[name]);
     const passed = [...PASS_ENV, ...(s.env_pass ?? [])].filter((k) => process.env[k] !== undefined);
-    const taken = new Set(passed.map((k) => k.toLowerCase())); // on Windows letter case doesn't tell two names apart
-    const env = Object.fromEntries([...HOME_ENV.map((k) => [k, home]), ...TEMP_ENV.map((k) => [k, temp])].filter(([k]) => !taken.has(k.toLowerCase())));
+    const nameOf = (k) => (process.platform === "win32" ? k.toLowerCase() : k); // on Windows letter case doesn't tell two names apart
+    const taken = new Set(passed.map(nameOf));
+    const env = Object.fromEntries([...HOME_ENV.map((k) => [k, home]), ...TEMP_ENV.map((k) => [k, temp])].filter(([k]) => !taken.has(nameOf(k))));
     for (const k of passed) env[k] = process.env[k];
     env.PATH = stepPath(s);
     env[s.key_env] = key;
@@ -549,7 +561,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     const shown = out2 ? `${out1}${out1 && !out1.endsWith("\n") ? "\n" : ""}--- stderr ---\n${out2}` : out1;
     const outFile = join(state.dir, "run-output", `${new Date(started).toISOString().replace(/[:.]/g, "-")}-${args.step}-${randomBytes(3).toString("hex")}.log`);
     await ownFolder(dirname(outFile)).catch(() => {});
-    await writeFile(outFile, shown, { flag: "wx", mode: 0o600 }).catch(() => {});
+    const kept = await writeFile(outFile, shown, { flag: "wx", mode: 0o600 }).then(() => true, () => false);
     const logProblem = (await logDone({ tool: "run_step", ...base, ...(fileSha ? { file_sha256: fileSha } : {}), allowed: true, ran: !result.not_started, ...(result.not_started ? { why: "not started" } : {}), approval_nonce: d.approval_nonce, approval_key: d.approval_key, exit_code: result.code, timed_out: !!result.timed_out, ms: Date.now() - started }, waitMs)) ?? d.log_problem ?? null;
     return {
       ...base,
@@ -561,7 +573,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       exit_code: result.code,
       ...(result.timed_out ? { timed_out: true } : {}),
       ...(result.error ? { error: hide(result.error).slice(0, 300) } : {}),
-      ...(s.show_output ? { output: shown.slice(-8000) } : { output_bytes: Buffer.byteLength(shown), output_kept: "in the gate's own folder (run-output), for the owner" }),
+      ...(s.show_output ? { output: shown.slice(-8000) } : { output_bytes: Buffer.byteLength(shown), output_kept: kept ? "in the gate's own folder (run-output), for the owner" : "not kept: the gate couldn't write it into its own folder" }),
       ...logNote(logProblem),
       ...(left ? { run_folders_left: true } : {}),
       summary: result.not_started ? `Not run: ${result.error}. The approval's use is spent; tell the owner.${logLine(logProblem)}${left}` : `Ran "${args.step}" for ${args.target} on the owner's approval ${d.approval_nonce.slice(0, 8)}: exit ${result.code}${result.timed_out ? " (stopped at its time limit)" : ""}. ${s.show_output ? "The key's exact text is hidden in the output here; another form of it (encoded, or in pieces) would not be." : "The key went only to that program, and none of its output is shown here."} What the program did with the key, the gate can't see.${logLine(logProblem)}${left}`,

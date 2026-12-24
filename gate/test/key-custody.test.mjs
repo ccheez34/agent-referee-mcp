@@ -909,6 +909,44 @@ test("Windows: a name in env_pass counts in any letter case", { skip: !WIN && "e
   }
 });
 
+test("Linux and macOS: a name in env_pass in another letter case is another name; the step keeps its own home", { skip: WIN && "Windows reads the two as one" }, async () => {
+  const body = `console.log("HOMES " + JSON.stringify([process.env.HOME ?? null, process.env.home ?? null]));`;
+  process.env.home = "a value of the gate's own";
+  try {
+    const s = await stepGate({ body, stepOver: { show_output: true, env_pass: ["home"] } });
+    const r = await s.run();
+    const [own, passed] = JSON.parse(r.output.split(/\r?\n/).find((l) => l.startsWith("HOMES ")).slice(6));
+    assert.equal(passed, "a value of the gate's own");
+    assert.ok(typeof own === "string" && own.startsWith(join(s.g.dir, "state", "runs")), String(own));
+  } finally {
+    delete process.env.home;
+  }
+});
+
+test("a run whose own folder can't be made runs nothing and spends nothing, and names the kind of error only", async () => {
+  const s = await stepGate();
+  const state = join(s.g.dir, "state");
+  await writeFile(join(state, "runs"), "a file where the folder should be");
+  const r = await s.run();
+  assert.equal(r.ran, false, JSON.stringify(r));
+  assert.match(r.summary, /^Not run: the gate couldn't prepare this run in its own folder \((EEXIST|ENOTDIR)\)\. No approval was spent; tell the owner\.$/);
+  assert.ok(!JSON.stringify(r).includes(basename(s.g.dir)), "no path in the answer");
+  assert.ok(!existsSync(s.marker));
+  assert.match((await s.g.call("decision_log", {})).lines.at(-1), /"why":"prepare"/);
+  await rm(join(state, "runs"));
+  assert.equal((await s.run()).ran, true, "the approval is still there");
+});
+
+test("an output that couldn't be kept is said so", async () => {
+  const kept = await stepGate();
+  assert.equal((await kept.run()).output_kept, "in the gate's own folder (run-output), for the owner");
+  const s = await stepGate();
+  await writeFile(join(s.g.dir, "state", "run-output"), "a file where the folder should be");
+  const r = await s.run();
+  assert.equal(r.ran, true, JSON.stringify(r));
+  assert.equal(r.output_kept, "not kept: the gate couldn't write it into its own folder");
+});
+
 test("each line of a key file is hidden in the output, not only the whole", async () => {
   const s = await stepGate({ body: `for (const l of process.env.STEP_KEY.split(/\\r?\\n/)) console.log("line: " + l);`, stepOver: { show_output: true } });
   await writeFile(s.keyFile, "# note\n" + KEY + "\nshort\n");

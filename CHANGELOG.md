@@ -46,6 +46,10 @@
 - **A file's own name can't change what a step's program is given.** The placeholders in `args` are now filled in one
   pass. Before, the text `{target}`, `{sha256}` or `{sha12}` in the name of the file was filled in too, so the program
   got a path that isn't there, after the approval was spent.
+- **A run that the gate can't prepare in its own folder** (a full disk, say) is refused in a sentence, with the kind of
+  error only and a line in the decision log, and no approval is spent. Before, the system's own message came back, with
+  the gate's folder named in it. The answer also no longer says that an output was kept when it couldn't be written, and
+  on Linux and macOS a name in `env_pass` that is `HOME` in other letters no longer takes the step's own home away.
 - **Every stop of a chain of links is judged,** and a program or script with a second name (a hard link) is refused
   outside the system's own folders and, on Windows, the Program Files folders.
 - **A clock that is set back no longer keeps an approval open or reopens one.** The gate keeps the newest time it has
