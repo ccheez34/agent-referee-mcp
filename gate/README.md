@@ -61,9 +61,9 @@ It comes with the npm package `agent-referee-mcp`, as a second command, `agent-r
 3. It runs the step's program directly, never through a shell, with the key in one environment variable and nothing else of the gate's settings.
 4. Everything the program starts ends with it: on Windows by a job object that ends every process in it when the step ends or times out (no breakaway); elsewhere by the step's own process group, and on Linux also any process of the user that still carries the run's own mark.
 
-**The answer** gives the exit code and the output's size. The output itself, with the key's exact text hidden, stays in the gate's folder (`run-output`) unless the step sets `show_output`.
+**The answer** gives the exit code, the output's size and whether the output was kept: with the key's exact text hidden, it stays in the gate's folder (`run-output`) until you remove it. The agent sees it, its last 8,000 characters, only if the step sets `show_output`.
 
-**Refused, with nothing run and no key handed over:** no unused approval that fits; a target without the step's prefix, empty after it, starting with `-`, or with a `..` part; a file outside the folder, a link, or a changed byte. Each decision is in the log, never the key.
+**Refused, with nothing run and no key handed over:** no unused approval that fits; a target without the step's prefix, empty after it, starting with `-`, or with a `..` part; a file outside the folder, a link, or a changed byte. A refusal says whether an approval was spent. Each decision is in the log, never the key.
 
 ### `submit_done`
 `{kind, subject, receipts, note?}`. Accepted only if every requirement that the policy lists for that kind is met, each by a different receipt:

@@ -60,6 +60,11 @@
   (Windows PowerShell's own sentence came back before), and for the command `check` when it can't start.
 - **A record that was written though the system reported an error counts as written.** A network folder can do that. An
   approval's use was then gone while the answer said that nothing was spent.
+- **After a paid review of `run_step`** (five reviewers from five companies), none of it a way to a key or past an approval:
+  every refusal before the decision says that no approval was spent; a step's file is copied into a folder of its own, so
+  that on Windows it can't bear the name of one of the gate's own files there; on Windows a start that takes too long is
+  told as "not run", and a program's own exit code 124 as its own, not as the time limit; an output that is shown is also
+  said to be kept or not, with its whole size; a refusal names run folders that couldn't be removed, too.
 - **Every stop of a chain of links is judged,** and a program or script with a second name (a hard link) is refused
   outside the system's own folders and, on Windows, the Program Files folders.
 - **A clock that is set back no longer keeps an approval open or reopens one.** The gate keeps the newest time it has

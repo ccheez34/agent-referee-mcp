@@ -228,7 +228,7 @@ async function stepGate({ stepOver = {}, policyOver = {}, body } = {}) {
   const steps = { go: { action: "publish", target_prefix: "npm:", program: process.execPath, args: [prog], key_file: keyFile, key_env: "STEP_KEY", timeout_seconds: 60, ...stepOver } };
   const text = JSON.stringify(policyObject({ steps, ...policyOver }));
   const g = await gate({ policy: loadPolicy(text, sha256OfText(text)), records: [approval({ action: "publish", target: "npm:p@1.0.0", target_sha256: null })] });
-  return { root, keyFile, marker, g, run: () => g.call("run_step", { step: "go", target: "npm:p@1.0.0" }) };
+  return { root, keyFile, marker, g, run: (over) => g.call("run_step", { step: "go", target: "npm:p@1.0.0", ...over }) };
 }
 // The gate's own start, with a policy of one step whose key sits in a folder of its own.
 async function startWith({ session_folders, step }) {
@@ -907,6 +907,12 @@ test("what an earlier run left in the gate's own folder is cleared before the ne
   await writeFile(join(stuck, "home-x", "saved-login"), KEY);
   await chmod(join(stuck, "home-x"), 0o500);
   const next = () => s.g.setRecords([approval({ action: "publish", target: "npm:p@1.0.0", target_sha256: null })]);
+  // A refusal says it as well, before the decision or by it: what is left may hold a login.
+  const LEFT = / 1 run folder\(s\) in the gate's own folder couldn't be removed.* Tell the owner\.$/;
+  for (const [what, refused] of [["by the decision", await s.run()], ["before it", await s.run({ file: join(s.g.dir, "f") })]]) {
+    assert.deepEqual([refused.allowed, refused.run_folders_left], [false, true], `${what}: ${JSON.stringify(refused)}`);
+    assert.match(refused.summary, LEFT, what);
+  }
   await next();
   const second = await s.run();
   assert.equal(second.ran, true, JSON.stringify(second));
@@ -980,6 +986,28 @@ test("a run whose own folder can't be made runs nothing and spends nothing, and 
   assert.match((await s.g.call("decision_log", {})).lines.at(-1), /"why":"prepare"/);
   await rm(join(state, "runs"));
   assert.equal((await s.run()).ran, true, "the approval is still there");
+});
+
+test("run folders that can't be listed stop a run before its approval is spent", { skip: (WIN || process.getuid() === 0) && "needs a folder that its own account can't list" }, async () => {
+  const s = await stepGate();
+  const runs = join(s.g.dir, "state", "runs");
+  await mkdir(runs);
+  await chmod(runs, 0o300);
+  const r = await s.run();
+  assert.match(r.summary, /^Not run: the gate couldn't prepare this run in its own folder \(EACCES\)\. No approval was spent; tell the owner\.$/);
+  await chmod(runs, 0o700);
+  assert.equal((await s.run()).ran, true, "the approval is still there");
+});
+
+test("an output that is shown is also said to be kept or not, with its whole size", async () => {
+  const body = `console.log("x".repeat(9000));`;
+  const s = await stepGate({ body, stepOver: { show_output: true } });
+  const r = await s.run();
+  assert.equal(r.output_kept, "in the gate's own folder (run-output), for the owner");
+  assert.ok(r.output.length === 8000 && r.output_bytes > 9000, `${r.output.length} shown of ${r.output_bytes}`);
+  const t = await stepGate({ body, stepOver: { show_output: true } });
+  await writeFile(join(t.g.dir, "state", "run-output"), "a file where the folder should be");
+  assert.equal((await t.run()).output_kept, "not kept: the gate couldn't write it into its own folder");
 });
 
 test("an output that couldn't be kept is said so", async () => {

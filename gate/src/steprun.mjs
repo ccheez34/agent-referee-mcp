@@ -336,7 +336,7 @@ export function hideKey(text, key, { minPiece = 4 } = {}) {
 // Only the kind of a start error: the system's own message can quote the environment (the key in it) or a path.
 const startError = (what, e) => `${what} (${/^[A-Z0-9_]{1,40}$/.test(String(e?.code)) ? e.code : "error"})`;
 
-export async function runContained({ program, args, env, cwd, timeoutMs, mark, scratchDir = cwd, windows = process.platform === "win32" }) {
+export async function runContained({ program, args, env, cwd, timeoutMs, mark, scratchDir = cwd, windows = process.platform === "win32", launcherMs = 120_000 }) {
   let launch;
   try {
     launch = windows ? await windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envNames: Object.keys(env) }) : { file: program, argv: args };
@@ -360,8 +360,9 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
         } catch {}
         await killMarked(mark, child.pid);
       }
-      resolve({ ...r, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: timedOut });
+      resolve({ ...r, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: timedOut && !r.not_started });
     };
+    const began = performance.now();
     try {
       // The Windows launcher kills the job itself at the timeout, counted from when the program starts; the outer timer
       // is a backstop, with two minutes more for the launcher's own start (its first compile on a cold machine is slow).
@@ -379,7 +380,7 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
         if (windows) child.kill();
         else process.kill(-child.pid, "SIGKILL");
       } catch {}
-    }, timeoutMs + (windows ? 120_000 : 0));
+    }, timeoutMs + (windows ? launcherMs : 0));
     const take = (which) => (b) => {
       buf[which] += String(b);
       if (buf[which].length > 400_000) buf[which] = buf[which].slice(-200_000);
@@ -394,8 +395,8 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
     // On Windows the launcher starts first: until it has started the program, an exit code is the launcher's (250 to 253,
     // or 1 if Windows PowerShell itself failed), and the program never ran.
     const ended = async (code, signal) => {
-      if (windows && !timedOut && !(await stat(launch.started).then(() => true, () => false))) return finish({ code: null, error: `the program couldn't be started (launcher ${code})`, not_started: true });
-      return finish({ code: windows && code === 124 ? null : code, signal });
+      if (windows && !(await stat(launch.started).then(() => true, () => false))) return finish({ code: null, error: `the program couldn't be started (${timedOut ? "the launcher took too long" : `launcher ${code}`})`, not_started: true });
+      return finish({ code: windows && code === 124 && timedOut ? null : code, signal });
     };
     child.on("exit", (code, signal) => {
       if (!windows && child.pid) {
@@ -413,7 +414,8 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
         clearTimeout(t);
         ended(code, signal);
       });
-      if (windows && code === 124) timedOut = true;
+      // The launcher ends with 124 at the time limit. A program can end with 124 of its own, but then the limit isn't up.
+      if (windows && code === 124 && performance.now() - began >= timeoutMs) timedOut = true;
     });
   });
 }
