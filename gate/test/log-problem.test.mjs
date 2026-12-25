@@ -3,13 +3,14 @@
 // changed, the answer says what was done and that its line is missing, never an error that reads as "try again".
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import fs, { existsSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, checksReceipt, DIFF_SHA256, hex, holdLog, iso, pinnedPolicy, policyObject, REPO, reviewReceipt, SHA } from "./helpers.mjs";
+import { GateState } from "../src/state.mjs";
+import { gate, approval, checksReceipt, DIFF_SHA256, hex, holdLog, iso, pinnedPolicy, policyObject, REPO, reviewReceipt, SHA, testRoot } from "./helpers.mjs";
 
 const DEPLOY = { action: "deploy", target: "agent-referee-server:production", target_sha256: "a".repeat(64) };
 const DONE = () => ({ kind: "merge", subject: { repo: REPO, sha: SHA }, receipts: [checksReceipt()] });
@@ -40,7 +41,7 @@ const LATER = 3 * 60_000;
 const STEP = { step: "s", target: "npm:p@1.0.0" };
 /** A gate whose policy lists one step, "s", which runs this script, and an approval for STEP's target. */
 async function stepGate(script, { keyText = "npm_TESTKEY_" + "x".repeat(24), ...over } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "log-problem-")));
+  const root = await realpath(await mkdtemp(join(testRoot(), "log-problem-")));
   const key = join(root, "key");
   await writeFile(key, keyText);
   const prog = join(root, "prog.mjs");
@@ -50,7 +51,7 @@ async function stepGate(script, { keyText = "npm_TESTKEY_" + "x".repeat(24), ...
 }
 const CANARY_OK = { read: "failed", read_text: "EACCES", fetch: "failed", fetch_detail: "ENOTFOUND" };
 async function canaryGate(over = {}) {
-  const decoyDir = await mkdtemp(join(tmpdir(), "gate-decoy-"));
+  const decoyDir = await mkdtemp(join(testRoot(), "gate-decoy-"));
   return gate({ policy: pinnedPolicy({ canary: { decoy_dir: decoyDir, blocked_url: "https://blocked.invalid/canary" } }), records: [approval()], ...over });
 }
 
@@ -104,7 +105,7 @@ test("canary: a start and a report say what they did when their lines can't be w
 
 test("run_step: a decision whose line is missing is still named when the run's own line is written", async () => {
   // The program lets the log's holder go: its line can't be written before the run, and can be after it.
-  const go = join(await mkdtemp(join(tmpdir(), "log-problem-")), "go");
+  const go = join(await mkdtemp(join(testRoot(), "log-problem-")), "go");
   const g = await stepGate(`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(go)}, "");`, { logWaitMs: 150, mutexTimeoutMs: 5000 });
   const letGo = await holdLog(g);
   const watch = setInterval(() => existsSync(go) && (clearInterval(watch), letGo()), 10);
@@ -156,18 +157,176 @@ test("run_step: a run folder that can't be made spends nothing", async () => {
   const g = await stepGate("");
   const runs = join(g.dir, "state", "runs");
   await writeFile(runs, ""); // a file where the folder goes
-  await assert.rejects(g.call("run_step", STEP));
+  const r = await g.call("run_step", STEP);
+  assert.deepEqual([r.allowed, r.ran], [false, false], JSON.stringify(r));
+  assert.match(r.summary, /^Not run: the gate couldn't prepare this run in its own folder \([A-Z0-9_]+\)\. No approval was spent/);
   await unlink(runs);
   assert.equal((await g.call("run_step", STEP)).ran, true, "the approval is still whole");
   assert.deepEqual(await readdir(runs), []);
 });
 
 test("run_step: a decision that ends in an error leaves no run folder behind", async () => {
-  const g = await stepGate("", { records: [], mutexTimeoutMs: 100 });
-  const letGo = await holdLog(g);
-  await assert.rejects(g.call("run_step", STEP), /busy/);
-  await letGo();
+  const g = await stepGate("");
+  const list = g.state.list;
+  g.state.list = async (prefix) => {
+    if (prefix.startsWith("use-")) throw new Error("an error of the gate's own");
+    return list.call(g.state, prefix);
+  };
+  await assert.rejects(g.call("run_step", STEP), /of the gate's own/);
   assert.deepEqual(await readdir(join(g.dir, "state", "runs")), []);
+});
+
+test("run_step: a refusal that waited for the log's lock in vain says that its line is missing", async () => {
+  const g = await stepGate("", { records: [], mutexTimeoutMs: 100, logWaitMs: 30_000 });
+  const letGo = await holdLog(g);
+  const start = Date.now();
+  const r = await g.call("run_step", STEP);
+  const waited = Date.now() - start;
+  await letGo();
+  assert.ok(waited < 20_000, `a refusal waits the short time for the log, not the long one a finished step has: ${waited} ms`);
+  assert.deepEqual([r.allowed, r.ran], [false, false]);
+  assert.match(r.summary, MISSING);
+  assert.deepEqual(await readdir(join(g.dir, "state", "runs")), []);
+});
+
+/** An error as the system gives it on a full disk: a code, a syscall, and words that name the gate's own folder. */
+const diskFull = (g) => Object.assign(new Error(`ENOSPC: no space left on device, open '${join(g.dir, "state", "x")}'`), { code: "ENOSPC", syscall: "open", errno: -28 });
+/** From now on one of the state's methods fails that way, where `when` says so. The function returned mends it. */
+function failing(g, method, when = () => true) {
+  const real = g.state[method];
+  g.state[method] = async (...args) => {
+    if (when(...args)) throw diskFull(g);
+    return real.apply(g.state, args);
+  };
+  return () => (g.state[method] = real);
+}
+const lastLine = async (g) => JSON.parse((await g.call("decision_log", {})).lines.at(-1));
+const NAMES_NO_FOLDER = (g, r) => assert.ok(!JSON.stringify(r).includes(JSON.stringify(join(g.dir, "state")).slice(1, -1)), JSON.stringify(r));
+
+test("an approval's use that can't be written (a full disk) is refused in the gate's own words, with nothing spent", async () => {
+  const say = /couldn't read or write its own folder \(ENOSPC\), so nothing was spent/;
+  const g = await clockGate({ records: [current()] });
+  let mend = failing(g, "createOnce", (name) => name.startsWith("use-"));
+  const r = await g.call("check_action", DEPLOY);
+  assert.deepEqual([r.allowed, r.owner_only, r.log_problem], [false, true, undefined]);
+  assert.match(r.summary, say);
+  NAMES_NO_FOLDER(g, r);
+  const line = await lastLine(g);
+  assert.deepEqual([line.allowed, line.why, line.dry_run], [false, "gate folder", undefined]);
+  mend();
+  mend = failing(g, "list", (prefix) => prefix.startsWith("use-")); // read this time, by a question
+  const q = await g.call("check_action", { ...DEPLOY, dry_run: true });
+  assert.equal(q.allowed, false);
+  mend();
+  assert.equal((await lastLine(g)).dry_run, true);
+  assert.equal((await g.call("check_action", DEPLOY)).allowed, true, "the approval is still whole");
+
+  const s = await stepGate("process.exit(0)");
+  mend = failing(s, "createOnce", (name) => name.startsWith("use-"));
+  const n = await s.call("run_step", STEP);
+  assert.deepEqual([n.allowed, n.ran], [false, false]);
+  assert.match(n.summary, /^Not run: /);
+  assert.match(n.summary, say);
+  NAMES_NO_FOLDER(s, n);
+  const stepLine = await lastLine(s);
+  assert.deepEqual([stepLine.tool, stepLine.step, stepLine.why], ["run_step", "s", "gate folder"]);
+  assert.deepEqual(await readdir(join(s.dir, "state", "runs")), []);
+  mend();
+  assert.equal((await s.call("run_step", STEP)).exit_code, 0);
+});
+
+test("a use whose link took effect though the system reported an error is spent once, and the answer says allowed", async () => {
+  const g = await clockGate({ records: [current()] });
+  const real = fs.promises.link;
+  fs.promises.link = async (from, to) => {
+    await real(from, to);
+    if (String(to).includes("use-")) throw diskFull(g);
+  };
+  syncBuiltinESMExports();
+  let r;
+  try {
+    r = await g.call("check_action", DEPLOY);
+  } finally {
+    fs.promises.link = real;
+    syncBuiltinESMExports();
+  }
+  const uses = (await readdir(join(g.dir, "state"))).filter((n) => n.startsWith("use-"));
+  assert.deepEqual([r.allowed, uses.length], [true, 1], r.summary);
+  assert.equal((await g.call("check_action", DEPLOY)).allowed, false, "its one use is spent");
+});
+
+test("a refusal whose line can't be written says so, whatever it is for", async () => {
+  const page = (answer) => ({ approvalsUrl: "https://approvals.invalid/approvals", fetchImpl: answer });
+  const batch = { action: "rule_change", target: "rules-batch:v4", target_sha256: "a".repeat(64) };
+  const cases = [
+    ["the canary", await canaryGate(), DEPLOY, /no passing canary/],
+    ["frozen", await gate(page(async () => new Response('{"frozen":true}', { status: 423 }))), DEPLOY, /frozen/],
+    ["no page", await gate(page(async () => new Response("", { status: 500 }))), DEPLOY, /answered 500/],
+    ["the clock", await gate({ records: [approval()] }), DEPLOY, /newest time it has seen/, (g) => failing(g, "newestTime")],
+    ["the records", await gate({ records: [approval()] }), DEPLOY, /can't rule out a revocation/, (g) => failing(g, "list", (prefix) => prefix === "revoked-")],
+    ["a batch", await gate(), batch, /whole number/],
+    ["no approval", await gate(), DEPLOY, /no approval from the owner fits/],
+    ["the use", await gate({ records: [approval()] }), DEPLOY, /its own folder/, (g) => failing(g, "createOnce", (name) => name.startsWith("use-"))],
+    ["a step's target", await stepGate(""), { ...STEP, target: "npm:-x" }, /the target must start with/],
+    ["a step's file", await stepGate(""), { ...STEP, file: "/x" }, /takes no file/],
+  ];
+  for (const [name, g, args, why, also] of cases) {
+    also?.(g);
+    const mend = failing(g, "log");
+    const r = await g.call(args.step ? "run_step" : "check_action", args);
+    mend();
+    assert.deepEqual([r.allowed, r.log_problem], [false, "ENOSPC"], name);
+    assert.match(r.summary, why, name);
+    assert.match(r.summary, /Its line in the decision log couldn't be written \(ENOSPC\): tell the owner\.$/, name);
+    NAMES_NO_FOLDER(g, r);
+  }
+});
+
+test("an approvals file that can't be read is named by the kind of error, never by its path", async () => {
+  const file = join(testRoot(), "no-such-approvals.json");
+  const r = await (await gate({ approvalsFile: file })).call("check_action", DEPLOY);
+  assert.deepEqual([r.allowed, r.approvals], [false, "unreadable"]);
+  assert.match(r.summary, /can't be read \(ENOENT\)/);
+  assert.ok(!r.summary.includes("no-such-approvals"));
+});
+
+test("an open action or a question whose line can't be written isn't allowed", async () => {
+  const g = await gate({ records: [approval()] });
+  const mend = failing(g, "log");
+  const open = await g.call("check_action", { action: "merge", target: "x" });
+  assert.deepEqual([open.allowed, open.owner_only, open.log_problem], [false, false, "ENOSPC"]);
+  assert.equal((await g.call("check_action", { ...DEPLOY, dry_run: true })).allowed, false);
+  mend();
+  assert.equal((await g.call("check_action", { action: "merge", target: "x" })).allowed, true);
+});
+
+test("whichever part of its folder fails, no tool answers in the system's own words", async () => {
+  const parts = Object.getOwnPropertyNames(GateState.prototype).filter((m) => !["constructor", "path", "init"].includes(m));
+  assert.ok(parts.length >= 10, parts.join());
+  let errors = 0;
+  for (const part of parts) {
+    const soon = { mutexTimeoutMs: 100, logWaitMs: 100 }; // a lock that can't be taken is waited for
+    const c = await canaryGate(soon);
+    const s = await stepGate("", soon);
+    const calls = [
+      [c, "check_action", DEPLOY], [c, "canary", { step: "start" }], [c, "submit_done", DONE()], [c, "take_lock", LOCK], [c, "release_lock", { name: LOCK.name }],
+      [c, "budget", SPEND], [c, "budget", {}], [c, "active_batch", {}], [c, "decision_log", {}], [s, "run_step", STEP],
+    ];
+    failing(c, part);
+    failing(s, part);
+    for (const [g, tool, args] of calls) {
+      const r = await g.call(tool, args).catch((e) => {
+        if (/this call wasn't finished/.test(e.message)) {
+          errors++;
+          assert.match(e.message, /its own folder \(ENOSPC\)/);
+          assert.ok(e.stack.includes(diskFull(g).message), "the owner's log still has the system's words");
+        }
+        return e.message;
+      });
+      NAMES_NO_FOLDER(g, r);
+    }
+  }
+  assert.ok(errors > 5, String(errors));
 });
 
 test("submit_done: an error at the second receipt puts the first one back", async () => {

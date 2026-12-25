@@ -252,7 +252,9 @@ For a team on the operator's allowance: an L0 `stamp` (this sha256 existed at th
 
 ## The gate (`agent-referee-gate`, its own server)
 
-A second server in this package, for the owner who binds each of his sessions to his rules: `agent-referee-gate` (stdio) offers `check_action`, `submit_done`, `take_lock`, `release_lock`, `budget` and, with a canary in the policy, `canary`; and `agent-referee-gate check <action> <target>` is the same check as a command for hooks. It holds no signing key and no token, reads the owner's signed approvals from his record, and refuses to start when its settings or policy are missing, loose or not the pinned ones. Everything about it, including the approval record format and the install order, is in [`gate/README.md`](gate/README.md).
+A second server in this package, for an owner whose agents have to ask before the steps that matter: `agent-referee-gate` (stdio). An agent asks it right before a deploy, a publish, a payment, a delete, a secret, an install or a change to its rules, and it says yes only to an approval that the owner signed for that agent and that exact step, and only once. It also checks receipts before work counts as done, holds locks and daily budgets, keeps a chained log of its decisions, and can run a step itself with a key that the agent never sees. `agent-referee-gate check <action> <target>` is the same check as a command, for hooks.
+
+It can't sign an approval, and it won't start when its settings or its policy are missing, loose or not the pinned ones. It binds only an agent that has to go through it. Everything about it (the tools, the policy, the approval record, the install in order, what it can't do alone) is in [`gate/README.md`](gate/README.md).
 
 ## Settings
 

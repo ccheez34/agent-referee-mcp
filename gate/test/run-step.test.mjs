@@ -6,19 +6,19 @@ import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir, symlink, link, 
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { readInsideFolder, runContained } from "../src/steprun.mjs";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, policyObject, holdLog, NOW, iso, owner } from "./helpers.mjs";
+import { gate, approval, policyObject, holdLog, NOW, iso, owner, testRoot } from "./helpers.mjs";
 
 const KEY = "npm_TESTKEY_" + "x".repeat(24);
 process.env.GATE_TEST_SETTING = "a setting of the gate's own"; // must not reach the step's program
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 // A stand-in for the real program: records that it ran, and what it was given, in a marker file the test reads.
-async function setup({ printKey = false, stepOver = {} } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "runstep-"))); // the real path: a key file is refused behind a short name
+async function setup({ printKey = false, stepOver = {}, moreArgs = [] } = {}) {
+  const root = await realpath(await mkdtemp(join(testRoot(), "runstep-"))); // the real path: a key file is refused behind a short name
   const outbox = join(root, "outbox");
   const keys = join(root, "keys");
   await mkdir(outbox);
@@ -29,9 +29,9 @@ async function setup({ printKey = false, stepOver = {} } = {}) {
   await writeFile(
     prog,
     `import { writeFileSync, readFileSync } from "node:fs";
-const [file, sha12, target] = process.argv.slice(2);
+const [file, sha12, target, ...more] = process.argv.slice(2);
 const key = process.env.NODE_AUTH_TOKEN ?? "";
-writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ file, sha12, target, key_len: key.length, key_ok: key === ${JSON.stringify(KEY)}, bytes: readFileSync(file).length, gate_env: Object.keys(process.env).filter((k) => k.startsWith("GATE_")) }));
+writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ file, sha12, target, more, key_len: key.length, key_ok: key === ${JSON.stringify(KEY)}, bytes: readFileSync(file).length, gate_env: Object.keys(process.env).filter((k) => k.startsWith("GATE_")) }));
 ${printKey ? "console.log('the key is ' + key);" : "console.log('published ' + target);"}
 `,
   );
@@ -40,7 +40,7 @@ ${printKey ? "console.log('the key is ' + key);" : "console.log('published ' + t
       action: "publish",
       target_prefix: "npm:",
       program: process.execPath,
-      args: [prog, "{file}", "{sha12}", "{target}"],
+      args: [prog, "{file}", "{sha12}", "{target}", ...moreArgs],
       key_file: join(keys, "npm.token"),
       key_env: "NODE_AUTH_TOKEN",
       file_dir: outbox,
@@ -98,6 +98,106 @@ test("a fitting approval runs the step once with the key; the output hides it; a
   const runLine = (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l)).find((l) => l.tool === "run_step" && l.ran === true);
   assert.equal(runLine?.approval_key, fp);
   assert.equal(r.approval_key, fp);
+});
+
+test("a file whose own name holds a placeholder, or a replacement's own sign, reaches the program as the gate's copy, under that name", async () => {
+  for (const name of ["x{target}.tgz", "x{sha256}-{sha12}-{file}.tgz", "x$&y.tgz"]) { // "$&" in a text put in by replace() means what was found
+    const s = await setup({ moreArgs: ["{sha256}={target}={sha12}={target}"] });
+    const file = join(s.outbox, name);
+    await writeFile(file, "the package bytes");
+    const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+    const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file });
+    assert.equal(r.exit_code, 0, `${name}: ${JSON.stringify(r)}`);
+    const ran = JSON.parse(await readFile(s.marker, "utf8"));
+    assert.equal(basename(ran.file), name);
+    assert.notEqual(ran.file, file, "the gate's own copy, not the session's file");
+    assert.deepEqual([ran.bytes, ran.sha12, ran.target], [17, s.pkgSha.slice(0, 12), "npm:pkg@1.0.0"], "the other placeholders are filled as always");
+    assert.deepEqual(ran.more, [`${s.pkgSha}=npm:pkg@1.0.0=${s.pkgSha.slice(0, 12)}=npm:pkg@1.0.0`], "each of several in one argument");
+  }
+});
+
+test("a file by one of the gate's own names in a run's folder runs like any other", async () => {
+  for (const name of ["ar-gate-read.ps1", "ar-gate-launch.ps1", "AR-GATE-LAUNCH.PS1", "ar-gate-started", "in-ar-gate-read.ps1", "file", "home", "temp"]) {
+    const s = await setup();
+    const file = join(s.outbox, name);
+    await writeFile(file, "the package bytes");
+    const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+    const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file });
+    assert.deepEqual([r.ran, r.exit_code], [true, 0], `${name}: ${JSON.stringify(r)}`);
+    const ran = JSON.parse(await readFile(s.marker, "utf8"));
+    assert.deepEqual([basename(ran.file), ran.bytes, ran.key_ok], [name, 17, true], name);
+  }
+});
+
+test("every refusal before the decision says that no approval was spent, and it's so", async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const good = { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg };
+  const { file: _, ...noFile } = good;
+  for (const [what, over] of [["a target without the prefix", { ...good, target: "pkg@1.0.0" }], ["no file", noFile], ["a file that isn't there", { ...good, file: join(s.outbox, "none.tgz") }], ["a file from elsewhere", { ...good, file: join(s.root, "fake-publish.mjs") }]]) {
+    const r = await g.call("run_step", over);
+    assert.deepEqual([r.allowed, r.ran], [false, false], what);
+    assert.match(r.summary, /^Not run: .*[^.]\. No approval was spent\.$/, what);
+  }
+  assert.equal((await g.call("run_step", good)).exit_code, 0, "the approval is still there");
+  const none = await setup({ stepOver: { file_dir: undefined, args: ["-e", "0"] } });
+  const h = await gate({ policy: none.policy, records: [pub({ target_sha256: null })] });
+  const extra = await h.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: none.pkg });
+  assert.equal(extra.summary, "Not run: this step takes no file. No approval was spent.");
+});
+
+test("a program's own exit code 124 is told as its own, not as the time limit", async () => {
+  const s = await setup({ stepOver: { file_dir: undefined, args: ["-e", "process.exit(124)"] } });
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: null })] });
+  const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0" });
+  assert.deepEqual([r.ran, r.exit_code, r.timed_out], [true, 124, undefined], JSON.stringify(r));
+});
+
+test("the Windows launcher: a program that it never started didn't run, however it ended; 124 is the limit only once the limit is up", { skip: process.platform === "win32" && "a stand-in for powershell.exe is a script here" }, async () => {
+  const root = await realpath(await mkdtemp(join(testRoot(), "launcher-")));
+  const ps = join(root, "System32", "WindowsPowerShell", "v1.0");
+  await mkdir(ps, { recursive: true });
+  const before = process.env.SYSTEMROOT;
+  process.env.SYSTEMROOT = root;
+  // The launcher's file is the last argument; the mark that the program is there goes beside it.
+  const run = async (then, over) => {
+    await writeFile(join(ps, "powershell.exe"), `#!/bin/sh\nfor f in "$@"; do last=$f; done\nstarted="$(dirname "$last")/ar-gate-started"\n${then}\n`, { mode: 0o755 });
+    const scratchDir = await mkdtemp(join(root, "run-"));
+    const r = await runContained({ program: "p", args: [], env: { PATH: process.env.PATH }, cwd: root, mark: "m", windows: true, timeoutMs: 60_000, scratchDir, ...over });
+    return [r.not_started ?? false, r.code, r.timed_out, r.error];
+  };
+  try {
+    assert.deepEqual(await run("exit 252"), [true, null, false, "the program couldn't be started (launcher 252)"]);
+    assert.deepEqual(await run("exec sleep 60", { timeoutMs: 100, launcherMs: 200 }), [true, null, false, "the program couldn't be started (the launcher took too long)"]);
+    assert.deepEqual(await run('touch "$started"\nexit 124'), [false, 124, false, undefined], "the program's own 124");
+    assert.deepEqual(await run('touch "$started"\nsleep 0.5\nexit 124', { timeoutMs: 300 }), [false, null, true, undefined], "the limit's");
+    const [notStarted, , timedOut] = await run('touch "$started"\nexec sleep 60', { timeoutMs: 300, launcherMs: 300 });
+    assert.deepEqual([notStarted, timedOut], [false, true], "a launcher that hangs after the start: the program ran, and was stopped");
+  } finally {
+    if (before === undefined) delete process.env.SYSTEMROOT;
+    else process.env.SYSTEMROOT = before;
+  }
+});
+
+test("a refused file, and a run that fails halfway through its preparing, leave no folder of the run behind", async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const runs = join(g.dir, "state", "runs");
+  const gone = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: join(s.outbox, "not-there.tgz") });
+  assert.equal(gone.ran, false, JSON.stringify(gone));
+  assert.deepEqual(await readdir(runs), [], "a refused file");
+  if (process.platform === "win32" || process.getuid() === 0) return; // the next part needs a folder that its own maker can't write into
+  const h = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  await mkdir(join(h.dir, "state", "runs"));
+  const before = process.umask(0o300);
+  let r;
+  try {
+    r = await h.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
+  } finally {
+    process.umask(before);
+  }
+  assert.match(r.summary, /^Not run: the gate couldn't prepare this run in its own folder \(EACCES\)\. No approval was spent/);
+  assert.deepEqual(await readdir(join(h.dir, "state", "runs")), [], "a run that failed halfway");
 });
 
 test("an approval for another target, or for other bytes, runs nothing", async () => {
@@ -276,12 +376,15 @@ test("a file flipped between a plain file and a link to the key never gets the k
   // an approval for the key's own bytes: if the gate ever read the key file, the step would run
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: secretSha })] });
   const target = join(s.outbox, "flip.tgz");
+  // One flip in twenty leaves the plain file for up to two milliseconds, so that some tries can read it on any computer.
+  // The others go as fast as they can: those are the race.
   const flipper = spawn(process.execPath, ["-e", `
     const fs = require("node:fs");
     const t = ${JSON.stringify(target)}, k = ${JSON.stringify(secret)};
     const end = Date.now() + 90000;
     while (Date.now() < end) {
       try { fs.rmSync(t, { force: true }); fs.writeFileSync(t, "harmless"); } catch {}
+      if (Math.random() < 0.05) for (const until = performance.now() + Math.random() * 2; performance.now() < until; );
       try { fs.rmSync(t, { force: true }); fs.symlinkSync(k, t); } catch {}
     }`], { stdio: "ignore" });
   try {
@@ -452,4 +555,36 @@ test("Windows: the step's folder swapped for a junction to the key's folder neve
     }
   }
   assert.ok(!existsSync(s.marker));
+});
+
+test("the Windows reader's own words never go back: they can name the gate's folder", { skip: process.platform === "win32" && "a stand-in for powershell.exe is a script here" }, async () => {
+  const root = await realpath(await mkdtemp(join(testRoot(), "reader-")));
+  const [ps, own, box] = [join(root, "System32", "WindowsPowerShell", "v1.0"), join(root, "gates-own"), join(root, "outbox")];
+  for (const d of [ps, own, box]) await mkdir(d, { recursive: true });
+  await writeFile(join(box, "p.tgz"), "x");
+  const reader = (then) => writeFile(join(ps, "powershell.exe"), `#!/bin/sh\nfor f in "$@"; do last=$f; done\n${then}\n`, { mode: 0o755 });
+  const [platform, before] = [process.platform, process.env.SYSTEMROOT];
+  process.env.SYSTEMROOT = root;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const ask = async () => {
+    const scratchDir = await mkdtemp(join(own, "run-")); // each run has a folder of its own
+    return await readInsideFolder(join(box, "p.tgz"), box, { scratchDir }).then(() => "read", (e) => e.message);
+  };
+  let said, quoted, refused;
+  try {
+    await reader('echo "File $last cannot be loaded." >&2\nexit 1');
+    said = await ask();
+    // Windows PowerShell can quote the line of the script that failed, and the reader's own word stands in one.
+    await reader(`echo "$last : + ... { [Console]::Out.Write('REFUSED: ' + $last); exit 2 }" >&2\nexit 1`);
+    quoted = await ask();
+    await reader('printf "REFUSED: the file is not a plain file."\nexit 2');
+    refused = await ask();
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+    if (before === undefined) delete process.env.SYSTEMROOT;
+    else process.env.SYSTEMROOT = before;
+  }
+  assert.equal(said, "the gate's reader on Windows failed (exit 1); nothing was read.");
+  assert.equal(quoted, said);
+  assert.equal(refused, "the file is not a plain file.", "a refusal of its own goes back whole");
 });

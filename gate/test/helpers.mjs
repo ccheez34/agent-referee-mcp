@@ -1,7 +1,8 @@
 // Test helpers: real Ed25519 keys, signed approvals and receipts, a policy pinned by its hash, and a temp state folder.
 import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { canonicalJson } from "agent-referee-client";
 import { loadPolicy, sha256OfText, POLICY_FORMAT } from "../src/policy.mjs";
@@ -9,6 +10,20 @@ import { GateState } from "../src/state.mjs";
 import { createGateTools } from "../src/tools.mjs";
 import { APPROVAL_FORMAT } from "../src/approvals.mjs";
 import { PROOF_FORMAT } from "../src/receipts.mjs";
+
+// Where the tests make their folders. The gate refuses every temp folder as a place for keys, state and programs (the
+// system's shared ones by name), so the tests work in a folder of their own in the home folder, removed when the test's
+// process ends, and give their own processes a temp folder inside it. GATE_TEST_ROOT names another place to make it in.
+// Files are made for this account only, as a key's file has to be.
+const root = mkdtempSync(join(process.env.GATE_TEST_ROOT || homedir(), ".gate-tests-"));
+process.on("exit", () => {
+  try {
+    rmSync(root, { recursive: true, force: true });
+  } catch {}
+});
+export const testRoot = () => root;
+process.env.TMPDIR = process.env.TEMP = process.env.TMP = mkdtempSync(join(root, "gate-tests-temp-"));
+if (process.platform !== "win32") process.umask(0o077);
 
 export function keypair() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -150,7 +165,7 @@ export function reviewReceipt({ verdicts = ["pass", "pass", "pass"], models = MO
 }
 
 export async function gate({ member = "3.0", records = [], policy = pinnedPolicy(), dir, now = () => NOW, approvalsFile, mutexTimeoutMs, logWaitMs, approvalsUrl, fetchImpl } = {}) {
-  dir = dir ?? (await mkdtemp(join(tmpdir(), "gate-")));
+  dir = dir ?? (await mkdtemp(join(testRoot(), "gate-")));
   const file = approvalsFile ?? join(dir, "..", `approvals-${hex(4)}.json`);
   if (!approvalsFile) await writeFile(file, JSON.stringify({ approvals: records }));
   const state = new GateState(join(dir, "state"));

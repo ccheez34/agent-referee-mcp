@@ -5,13 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { GATE_TOOL_ACCESS, toolAccessProblem } from "../src/tools.mjs";
 import { readInsideFolder, fileNameProblem, StepFileError } from "../src/steprun.mjs";
-import { gate, approval, policyObject } from "./helpers.mjs";
+import { gate, approval, policyObject, testRoot } from "./helpers.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const KEY = "npm_PLANTED_" + "k".repeat(28);
@@ -21,7 +20,9 @@ process.env[PLANTED] = "a value of the gate's own process, never the step's";
 process.env.AR_TEST_PASSED = "named by the owner in env_pass";
 // The gate's fixed list (tools.mjs, PASS_ENV), repeated here on purpose: a change there should fail this test until
 // someone decides the step may see the new name.
-const PASS_ENV = ["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC"];
+const PASS_ENV = ["PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC"];
+// Names the step gets with folders of its own behind them, never the user's (key-custody.test.mjs looks where they lead).
+const OWN_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TEMP", "TMP", "TMPDIR"];
 
 const pinned = (over) => {
   const text = JSON.stringify(policyObject(over), null, 2);
@@ -29,7 +30,7 @@ const pinned = (over) => {
 };
 
 async function stepSetup({ body = "console.log('published');", stepOver = {}, policyOver = {}, keyText = KEY } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "authz-")));
+  const root = await realpath(await mkdtemp(join(testRoot(), "authz-")));
   const outbox = join(root, "outbox");
   const keys = join(root, "keys");
   await mkdir(outbox);
@@ -176,7 +177,7 @@ setTimeout(() => { process.stdout.write(key.slice(9) + "\\n"); process.exitCode 
 });
 
 test("a step whose program can't start: the error answer and the gate's folder hold no key", async () => {
-  const s = await stepSetup({ stepOver: { program: join(tmpdir(), "no-such-program-" + Date.now()), args: ["{target}"], show_output: true } });
+  const s = await stepSetup({ stepOver: { program: join(testRoot(), "no-such-program-" + Date.now()), args: ["{target}"], show_output: true } });
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
   assert.ok(!JSON.stringify(r).includes(KEY), JSON.stringify(r));
@@ -195,7 +196,7 @@ test("the step's program sees only the minimal environment: the fixed list, the 
   const line = r.output.split(/\r?\n/).find((l) => l.startsWith("ENV "));
   assert.ok(line, r.output);
   const names = JSON.parse(line.slice(4)).map((n) => n.toUpperCase());
-  const allowed = new Set([...PASS_ENV, "AR_TEST_PASSED", "NODE_AUTH_TOKEN", "AR_STEP_RUN"]);
+  const allowed = new Set([...PASS_ENV, ...OWN_ENV, "AR_TEST_PASSED", "NODE_AUTH_TOKEN", "AR_STEP_RUN"]);
   const extra = names.filter((n) => !allowed.has(n));
   assert.deepEqual(extra, [], `names the step should not see: ${extra.join(", ")}`);
   for (const n of ["NODE_AUTH_TOKEN", "AR_STEP_RUN", "AR_TEST_PASSED"]) assert.ok(names.includes(n), n);

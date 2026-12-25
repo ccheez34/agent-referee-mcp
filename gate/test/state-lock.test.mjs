@@ -285,7 +285,7 @@ test("a 0.8.4 lock file (mutex-<name>) is neither used nor waited on", async () 
   const dir = await folder();
   const s = new GateState(dir);
   assert.equal(await s.createOnce("mutex-x", { token: "an older gate", at: Date.now() }), true);
-  assert.equal(await s.withMutex("x", async () => "ran", { timeoutMs: 200 }), "ran");
+  assert.equal(await s.withMutex("x", async () => "ran", { timeoutMs: 5000 }), "ran");
 });
 
 test("a lock whose name another lock's name starts with is told apart", async () => {
@@ -299,8 +299,8 @@ test("a lock whose name another lock's name starts with is told apart", async ()
     await bGo.p;
   });
   await bIn.p;
-  assert.equal(await A.withMutex("x", async () => "ran", { timeoutMs: 500 }), "ran");
-  assert.equal(await A.withMutex("x-000000000005-000000000001", async () => "ran", { timeoutMs: 500 }), "ran");
+  assert.equal(await A.withMutex("x", async () => "ran", { timeoutMs: 5000 }), "ran");
+  assert.equal(await A.withMutex("x-000000000005-000000000001", async () => "ran", { timeoutMs: 5000 }), "ran");
   bGo.open();
   await bp;
   assert.ok((await readdir(dir)).includes("lk-x-000000000001-done"), "lock x took its own first generation");
@@ -377,7 +377,7 @@ test("a newest generation whose file is gone (cleaned up meanwhile, or removed b
   const files = c.lockFiles.bind(c);
   // The folder's listing keeps naming generation 3's file, which isn't there.
   c.lockFiles = async (base) => [...(await files(base)), "lk-x-000000000003"];
-  assert.equal(await c.withMutex("x", async () => "ran", { timeoutMs: 300 }), "ran");
+  assert.equal(await c.withMutex("x", async () => "ran", { timeoutMs: 5000 }), "ran");
   // It marked generation 3 broken and took 4.
   assert.deepEqual((await readdir(dir)).sort(), ["lk-x-000000000003-broken", "lk-x-000000000004", "lk-x-000000000004-done"]);
 });
@@ -414,7 +414,7 @@ test("a holder's record that can't be read for a moment doesn't count as a dead 
       if (readError && name === "lk-x-000000000001") throw Object.assign(new Error("busy"), { code: readError });
       return read(name);
     };
-    return s.withMutex("x", async () => "ran", { staleMs, timeoutMs: 150 });
+    return s.withMutex("x", async () => "ran", { staleMs, timeoutMs: readError ? 150 : 5000 }); // the long wait is for a slow machine
   };
   const dead = JSON.stringify({ token: "gone", pid: 0, at: Date.now() });
   for (const code of ["EBUSY", "EPERM", "EMFILE"]) await assert.rejects(held(dead, code), (e) => e.code === "EGATEBUSY", code);

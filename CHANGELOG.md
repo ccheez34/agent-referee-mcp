@@ -23,18 +23,81 @@
   answered with an error about an invalid environment value, replace its key.
 - **What a step runs is judged like its key's place:** `program`, `path_dirs` and the full paths in `args` can't sit in a
   folder sessions are given.
+- **A step gets a home and a temp folder of its own,** new at each run, closed to other accounts, and cleared before the
+  next run if the gate ended in the middle of one. Until now `env_pass` was the way to give npm its folders, and the
+  README's example did: npm then read the user's `.npmrc`, which any program of the user can write, and which can name
+  another address for the key. If your step has `USERPROFILE` or `APPDATA` in `env_pass`, take them out unless the tool
+  needs them.
+- **A step starts in a folder of the system's own** (`/`, or `System32` on Windows), not in the gate's. npm and other
+  tools read settings from every folder above the one they start in; with the gate's folder inside the user's home and
+  a `node_modules` folder there, the user's `.npmrc` still ranked above the step's own.
+- **So a step no longer reads the user's own settings files** (`.npmrc`, `.gitconfig` and the like) unless `env_pass`
+  names its home, and it can't write into the folder it starts in. A tool that needs a settings file is given one by its
+  full path in `args` (npm: `--userconfig=...`); what a step writes goes under `TEMP` or its home.
+- **Two steps of one action whose prefixes overlap don't start the gate:** one approval would have fitted both, and the
+  caller picked which one ran.
+- **An argument that names a listed folder is refused in more forms:** right behind a flag's letters, behind any
+  character that can't be part of a name, in a list or a command line, in a `file:` address or an address with no host,
+  escaped (`%2F`), and as a relative path from the folder the step starts in (on Linux and macOS the root). One that only
+  looks like it passes: the folder's name inside a longer path, a single word, a package's `@scope/name`, an address with
+  a host. A `..` part is refused in a full path and behind a folder that exists; an argument or a value that starts with
+  a network path is refused. The target a session gives is read the same way where a step hands it to its program, by
+  itself and as a part of the whole argument (`--dir=/srv/{target}`).
+- **A file's own name can't change what a step's program is given.** The placeholders in `args` are now filled in one
+  pass. Before, the text `{target}`, `{sha256}` or `{sha12}` in the name of the file was filled in too, so the program
+  got a path that isn't there, after the approval was spent.
+- **A run that the gate can't prepare in its own folder** (a full disk, say) is refused in a sentence, with the kind of
+  error only and a line in the decision log, and no approval is spent. Before, the system's own message came back, with
+  the gate's folder named in it. The answer also no longer says that an output was kept when it couldn't be written, and
+  on Linux and macOS a name in `env_pass` that is `HOME` in other letters no longer takes the step's own home away.
+- **After a paid review of the key's guard** (three reviewers from three companies): a key file is read no further than a
+  key may be long, also where the system gives no size for it, and a program that can't be looked at for a second name
+  (a hard link) is refused, where it used to pass.
+- **No tool of the gate answers in the system's own words any more,** which name the gate's folder: one step later than
+  the above, where an approval's use is written, a nearly full disk still sent them back. Such a call is refused with the
+  kind of error only, and nothing is spent. A refusal whose own line couldn't be written to the decision log now says
+  so (`log_problem`), as an allowed answer already did. On Windows the same holds for the program that reads a step's file
+  (Windows PowerShell's own sentence came back before), and for the command `check` when it can't start.
+- **A record that was written though the system reported an error counts as written.** A network folder can do that. An
+  approval's use was then gone while the answer said that nothing was spent.
+- **After a paid review of `run_step`** (five reviewers from five companies), none of it a way to a key or past an approval:
+  every refusal before the decision says that no approval was spent; a step's file is copied into a folder of its own, so
+  that on Windows it can't bear the name of one of the gate's own files there; on Windows a start that takes too long is
+  told as "not run", and a program's own exit code 124 as its own, not as the time limit; an output that is shown is also
+  said to be kept or not, with its whole size; a refusal names run folders that couldn't be removed, too.
+- **Every stop of a chain of links is judged,** and a program or script with a second name (a hard link) is refused
+  outside the system's own folders and, on Windows, the Program Files folders.
+- **A clock that is set back no longer keeps an approval open or reopens one.** The gate keeps the newest time it has
+  seen (the files named `clock-` and a number in its state folder). When the approvals come from a page, it also takes
+  the time of the page's own answer, and the latest of the three judges an approval's end. With approvals read from a
+  file, nothing is allowed while the computer's clock stands behind the newest time seen. If the clock was wrongly
+  ahead for a while, the refusal says so, and the owner deletes those files.
+- **The temp folders are refused** for keys, the state folder and what a step runs: the gate's own and the system's
+  shared ones (`/tmp`, `/var/tmp`, `/dev/shm`, Windows' own `Temp`). On Linux and macOS so is a key file that other
+  accounts can read or change.
+- **On Windows, a program that can't be started is now reported as not run,** not as "ran" with exit code 252.
 - **More places are refused** for a key file and the state folder: Documents, Desktop, cloud-sync folders, a rules folder,
   a team folder's copy, and every folder the policy's new `session_folders` names. A key file is also refused in a git
   repository, on a network path and behind any link. It stays a check of the place: it doesn't ask the system who may read
   the file.
 - **To change when you update:** a policy with `steps` must now have `session_folders`, each a folder that exists,
   and a gate whose state folder sits in one of the places above won't start until it is moved. Move that folder whole: it
-  holds the approvals already used. Policies without `steps` need no other change.
+  holds the approvals already used. A key file on Linux or macOS needs `chmod 600`. A step that wrote into the folder
+  it started in, or took a settings file from the user's home, needs its `args` changed (above). Policies without
+  `steps` need no other change.
 - **A step's program no longer gets the gate's own `PATH`,** which can hold folders any program can write, but its own
   folder, the system's and the ones the step's new `path_dirs` lists. `key_env` and `env_pass` can't name variables that
   change what a program loads or runs.
 - `run_step`'s answer no longer says "the key stayed with the gate". It says what the gate knows: which program got the
   key, and whether its output is shown.
+- **A dry run's line in the decision log always says `dry_run: true`,** a refused one's too. Before, only an allowed
+  one's did, so somebody who read the log later couldn't tell a refused question from a refused try.
+- **The gate says its package's version.** It called itself 0.2.1 in every release from 0.6.0 on, in its start line and to
+  the program that connects to it.
+- **`gate/README.md` is written for somebody who has never seen it:** what the gate is for, each tool with its own part,
+  an entry to copy, and what it can't do alone, the gate's own program files included. It said until now that the gate
+  wasn't in the npm package, where it has been since 0.6.0. A test holds the README's tools, settings, examples and links
+  against the code. The checks of the first version moved to `gate/CHECKS.md`, unchanged.
 
 ## 0.8.5 (2026-12-17)
 

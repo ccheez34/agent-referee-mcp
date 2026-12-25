@@ -1,6 +1,6 @@
 // The gate's own state: used approval nonces, accepted receipts, revocations seen, locks, spends and a decision log.
 // Every record that must happen once is a file linked into place from a temporary file (the link fails if the name
-// exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds (DESIGN §3B, §3D):
+// exists), so two gate processes sharing the folder can't both win. The folder must be out of reach of the sessions the gate binds:
 // a session that can delete files here can undo its own used-nonce records.
 import { mkdir, readFile, readdir, unlink, writeFile, appendFile, rename, link, stat, lstat, open, utimes } from "node:fs/promises";
 import { constants as FS } from "node:fs";
@@ -8,6 +8,9 @@ import { join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 
 const SAFE = /^[A-Za-z0-9._-]{1,200}$/;
+// The newest time seen, as a file's name: clock- and fifteen digits of milliseconds.
+const CLOCK_NAME = /^clock-(\d{15})$/;
+const clockName = (ms) => `clock-${String(ms).padStart(15, "0")}`;
 /** A lock generation's number in its file name: 12 digits, so names sort and never run short. */
 const genName = (g) => String(g).padStart(12, "0");
 // 12 to 15 digits: a generation past 999999999999 (only a planted file gets there) is still read, and the last one,
@@ -126,7 +129,7 @@ export class GateState {
   }
 
   async init() {
-    await mkdir(this.dir, { recursive: true });
+    await mkdir(this.dir, { recursive: true, mode: 0o700 }); // a new folder is for this account only; one that is there keeps its mode
   }
 
   path(name) {
@@ -146,11 +149,33 @@ export class GateState {
       await link(tmp, final);
       return true;
     } catch (e) {
+      // A link can take effect and still come back as an error (a network folder that loses the answer): the temporary
+      // file then has its second name, and the record stands.
+      if ((await stat(tmp).catch(() => null))?.nlink === 2) return true;
       if (e?.code === "EEXIST") return false;
       throw e;
     } finally {
       await unlink(tmp).catch(() => {});
     }
+  }
+
+  /**
+   * The newest time any gate on this folder has seen, this one (ms) included: the later of the two is kept and returned.
+   * An approval's end is judged by it, so a clock that is set back opens nothing that a gate here has seen end. Each
+   * time is kept as a file's name (clock-<milliseconds>), made once and never written over: a computer that goes off in
+   * the middle leaves nothing half-written to read, and of two gates at the same moment neither puts an older time
+   * over a newer one. A folder that can't be listed or written throws: then no approval counts.
+   */
+  async newestTime(ms) {
+    if (!Number.isFinite(ms) || ms < 0) throw Object.assign(new Error("the clock gave no time"), { code: "EBADCLOCK" });
+    const seen = (await this.list("clock-")).map((n) => CLOCK_NAME.exec(n)).filter(Boolean).map((m) => Number(m[1]));
+    const at = seen.length ? Math.max(...seen) : -Infinity;
+    if (at >= ms) return at;
+    const now = Math.trunc(ms);
+    await this.createOnce(clockName(now), {});
+    // The older names go, the newest two of those seen stay: whoever lists the folder meanwhile still finds a newest one.
+    for (const old of seen.sort((a, b) => b - a).slice(2)) await this.remove(clockName(old)).catch(() => {});
+    return now;
   }
 
   async read(name) {
@@ -383,8 +408,8 @@ export class GateState {
    *   the bad line stays in the log and checkChain names it.
    * If the mutex can't be had (5 s, or the caller's own timeoutMs), log() throws. A caller that has changed something
    * already (an approval's use spent, a receipt used, a lock taken or released, money reserved) waits longer and says in
-   * its answer when the line couldn't be written. Where nothing has changed, a refusal either goes on without its line
-   * or comes back as that error: nothing was allowed either way.
+   * its answer when the line couldn't be written. Where nothing has changed, a refusal goes on and says that its line is
+   * missing, and an answer that would allow (an open action, a question) fails: without its line, nothing is allowed.
    */
   async log(entry, { timeoutMs } = {}) {
     await this.withMutex("decisions", async () => {

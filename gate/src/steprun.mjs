@@ -1,6 +1,6 @@
 // run_step's two risky parts (0.8.4): reading a session's file without being raced into
 // reading another, and running the step so that nothing it starts outlives it holding the key.
-import { open, readdir, readFile, writeFile, readlink } from "node:fs/promises";
+import { open, readdir, readFile, writeFile, readlink, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join, win32, posix } from "node:path";
 import { spawn } from "node:child_process";
@@ -165,10 +165,10 @@ async function readInsideWindows(dir, name, scratchDir) {
     c.on("close", (code) => done({ code, out }));
   });
   if (r.code !== 0) {
-    const m = /REFUSED: (.*)/.exec(r.out);
-    // The reader never touches the key, so its own error line is safe to show; it says what failed.
-    const why = r.out.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^At |^\+ |CategoryInfo|FullyQualifiedErrorId/.test(l)) ?? "";
-    throw new StepFileError(m ? m[1].trim() : `the gate's reader on Windows failed; nothing was read${why ? ` (${why.slice(0, 200)})` : ""}.`);
+    // Only the reader's own refusals go back, and it ends those with 2: what Windows PowerShell says by itself can name
+    // the gate's folder.
+    const m = r.code === 2 ? /REFUSED: (.*)/.exec(r.out) : null;
+    throw new StepFileError(m ? m[1].trim() : `the gate's reader on Windows failed (${r.code === null ? "it couldn't be started" : `exit ${r.code}`}); nothing was read.`);
   }
   return { bytes: await readFile(copy), name, copied: copy };
 }
@@ -179,7 +179,7 @@ async function readInsideWindows(dir, name, scratchDir) {
 // that starts the program suspended, puts it in the job, then lets it run; the launcher waits for the program and
 // exits with its code, which closes the job, so nothing the step started, detached or not, outlives it.
 // Elsewhere: the program leads its own process group, which is killed when it exits or times out; on Linux, any
-// process of this user still holding the key in its environment is killed too. A process that leaves the group and
+// process of this user that still carries the run's own mark in its environment is killed too. A process that leaves the group and
 // scrubs its environment can survive on Linux and macOS: the README says so, and a step's program must never run code
 // a session wrote.
 
@@ -233,7 +233,7 @@ public static class ArGateJob {
     sb.Append('\0');
     return Marshal.StringToHGlobalUni(sb.ToString());
   }
-  public static int Run(string program, string[] args, string dir, uint timeoutMs, string[] envNames) {
+  public static int Run(string program, string[] args, string dir, uint timeoutMs, string[] envNames, string started) {
     IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
     if (job == IntPtr.Zero) return 250;
     var info = new EXTENDED_LIMIT();
@@ -253,6 +253,7 @@ public static class ArGateJob {
     finally { Marshal.FreeHGlobal(env); }
     if (!made) return 252;
     if (!AssignProcessToJobObject(job, pi.hProcess)) { TerminateProcess(pi.hProcess, 253); return 253; }
+    System.IO.File.WriteAllText(started, ""); // from here on an exit code is the program's own
     ResumeThread(pi.hThread);
     uint w = WaitForSingleObject(pi.hProcess, timeoutMs);
     uint code = 254;
@@ -267,7 +268,8 @@ public static class ArGateJob {
 // The launcher is written into the run's own folder (in the gate's folder) and run with -File: an -EncodedCommand of
 // this size passes Windows' 32,767-character command line.
 async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envNames = [] }) {
-  const spec = Buffer.from(JSON.stringify({ program, args, cwd, timeoutMs, envNames })).toString("base64");
+  const started = join(scratchDir, "ar-gate-started"); // made by the launcher once the program is there
+  const spec = Buffer.from(JSON.stringify({ program, args, cwd, timeoutMs, envNames, started })).toString("base64");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${spec}')) | ConvertFrom-Json`,
@@ -276,14 +278,14 @@ async function windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envN
     "'@",
     "$a = [string[]]@($s.args)",
     "$n = [string[]]@($s.envNames)",
-    "$code = [ArGateJob]::Run([string]$s.program, $a, [string]$s.cwd, [uint32]$s.timeoutMs, $n)",
+    "$code = [ArGateJob]::Run([string]$s.program, $a, [string]$s.cwd, [uint32]$s.timeoutMs, $n, [string]$s.started)",
     "exit $code",
     "",
   ].join("\r\n");
   const file = join(scratchDir, "ar-gate-launch.ps1");
   await writeFile(file, "\ufeff" + script, { encoding: "utf8", flag: "wx" });
   const root = process.env.SYSTEMROOT || process.env.WINDIR || "C:\\Windows";
-  return { file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file] };
+  return { started, file: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), argv: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file] };
 }
 
 // Linux only: kill the processes that carry this run's own mark in their environment (a detached child the group kill
@@ -334,7 +336,7 @@ export function hideKey(text, key, { minPiece = 4 } = {}) {
 // Only the kind of a start error: the system's own message can quote the environment (the key in it) or a path.
 const startError = (what, e) => `${what} (${/^[A-Z0-9_]{1,40}$/.test(String(e?.code)) ? e.code : "error"})`;
 
-export async function runContained({ program, args, env, cwd, timeoutMs, mark, scratchDir = cwd, windows = process.platform === "win32" }) {
+export async function runContained({ program, args, env, cwd, timeoutMs, mark, scratchDir = cwd, windows = process.platform === "win32", launcherMs = 120_000 }) {
   let launch;
   try {
     launch = windows ? await windowsLauncher({ program, args, cwd, timeoutMs, scratchDir, envNames: Object.keys(env) }) : { file: program, argv: args };
@@ -358,11 +360,15 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
         } catch {}
         await killMarked(mark, child.pid);
       }
-      resolve({ ...r, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: timedOut });
+      resolve({ ...r, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: timedOut && !r.not_started });
     };
+    const began = performance.now();
     try {
       // The Windows launcher kills the job itself at the timeout, counted from when the program starts; the outer timer
       // is a backstop, with two minutes more for the launcher's own start (its first compile on a cold machine is slow).
+      // Never through a shell: a step's arguments are checked as they are written (argumentProblem in custody.mjs), and a
+      // shell would expand a "~", a brace or a "*" into a path after that check. If that ever changes, the check has to
+      // read those forms first.
       child = spawn(launch.file, launch.argv, { env, cwd, shell: false, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
       resolve({ code: null, error: startError("the program couldn't be started", e), not_started: true, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: false });
@@ -374,7 +380,7 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
         if (windows) child.kill();
         else process.kill(-child.pid, "SIGKILL");
       } catch {}
-    }, timeoutMs + (windows ? 120_000 : 0));
+    }, timeoutMs + (windows ? launcherMs : 0));
     const take = (which) => (b) => {
       buf[which] += String(b);
       if (buf[which].length > 400_000) buf[which] = buf[which].slice(-200_000);
@@ -386,6 +392,12 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
     child.stdout.on("data", take("stdout"));
     child.stderr.on("data", take("stderr"));
     child.on("error", (e) => finish(child.pid ? { code: null, error: startError("the program had an error", e) } : { code: null, error: startError("the program couldn't be started", e), not_started: true }));
+    // On Windows the launcher starts first: until it has started the program, an exit code is the launcher's (250 to 253,
+    // or 1 if Windows PowerShell itself failed), and the program never ran.
+    const ended = async (code, signal) => {
+      if (windows && !(await stat(launch.started).then(() => true, () => false))) return finish({ code: null, error: `the program couldn't be started (${timedOut ? "the launcher took too long" : `launcher ${code}`})`, not_started: true });
+      return finish({ code: windows && code === 124 && timedOut ? null : code, signal });
+    };
     child.on("exit", (code, signal) => {
       if (!windows && child.pid) {
         try {
@@ -396,13 +408,14 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
       const t = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
-        finish({ code: windows && code === 124 ? null : code, signal });
+        ended(code, signal);
       }, 2000);
       child.on("close", () => {
         clearTimeout(t);
-        finish({ code: windows && code === 124 ? null : code, signal });
+        ended(code, signal);
       });
-      if (windows && code === 124) timedOut = true;
+      // The launcher ends with 124 at the time limit. A program can end with 124 of its own, but then the limit isn't up.
+      if (windows && code === 124 && performance.now() - began >= timeoutMs) timedOut = true;
     });
   });
 }

@@ -179,6 +179,20 @@ test("a busy batch lock is a plain refusal that spends nothing", async () => {
   assert.equal((await activate(g, "4", H1)).allowed, true);
 });
 
+test("every line of a dry run says dry_run, a refusal's too; a real try's never does", async () => {
+  const lines = async (g) => (await g.call("decision_log", {})).lines.map((l) => JSON.parse(l)).map((l) => [l.allowed, Array.isArray(l.why) ? "reasons" : l.why ?? null, l.dry_run ?? null]);
+  const both = async (g, args) => { for (const dry_run of [true, false]) await g.call("check_action", { ...args, dry_run }); return lines(g); };
+  const DEPLOY = { action: "deploy", target: "x:1" }, BATCH = { action: "rule_change", target: "rules-batch:4", target_sha256: H1 };
+  assert.deepEqual(await both(await gate(), DEPLOY), [[false, "reasons", true], [false, "reasons", null]], "no approval");
+  assert.deepEqual(await both(await gate(), { action: "merge", target: "x:1" }), [[true, "open", true], [true, "open", null]], "an open action");
+  assert.deepEqual(await both(await gate({ approvalsUrl: "https://approvals.example/r", fetchImpl: async () => new Response("", { status: 503 }) }), DEPLOY), [[false, "approvals unreachable", true], [false, "approvals unreachable", null]], "no approvals page");
+  assert.deepEqual(await both(await gate(), { action: BATCH.action, target: BATCH.target }).then((l) => l.map((x) => [x[0], x[2]])), [[false, true], [false, null]], "a batch without its sha256");
+  const g = await gate({ records: [batchApproval("4", H1)], mutexTimeoutMs: 100 });
+  const lock = lockFileName(`batchlock-${createHash("sha256").update("3.0", "utf8").digest("hex").slice(0, 12)}`);
+  assert.equal(await g.state.createOnce(lock, { token: "someone else", pid: process.pid, at: Date.now() }), true);
+  assert.deepEqual(await both(g, BATCH), [[false, "batch busy", true], [false, "batch busy", null]], "a busy batch lock");
+});
+
 // ---------- a record must carry the owner's signed approval ----------
 const recordName = (member, version) => `batch-${createHash("sha256").update(member, "utf8").digest("hex").slice(0, 12)}-${version}`;
 
