@@ -35,6 +35,12 @@ test("the README's approval, signed, opens its step once", async () => {
   assert.equal((await ask()).allowed, false);
 });
 
+test("the packages this one brings in are named by one exact version each, so one version of it is always the same code", () => {
+  const { dependencies } = JSON.parse(read("../../package.json"));
+  assert.deepEqual(Object.keys(dependencies).sort(), ["agent-referee-client", "undici"]);
+  for (const [name, version] of Object.entries(dependencies)) assert.match(version, /^\d+\.\d+\.\d+$/, name);
+});
+
 test("every setting the code reads is in the README's table, and the other way round", () => {
   const src = readdirSync(new URL("../src/", import.meta.url)).map((f) => read(`../src/${f}`)).join("\n");
   const inCode = new Set([...src.matchAll(/env\.(GATE_[A-Z0-9_]+)/g)].map((m) => m[1]));

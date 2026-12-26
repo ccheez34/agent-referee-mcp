@@ -1,6 +1,6 @@
 {
   "name": "agent-referee-mcp",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "mcpName": "io.github.ccheez34/agent-referee",
   "description": "MCP server for Agent Referee: free demo tie-breaks between AI agents, sealed review of an agent's own output (free daily allowance, then paid), and offline checks of signed receipts. For technical evaluation of AI agents' work; results are advisory.",
   "type": "module",
@@ -27,8 +27,8 @@
     "test:gate": "node --test gate/test/gate.test.mjs gate/test/decision-log.test.mjs gate/test/run-step.test.mjs gate/test/keys.test.mjs gate/test/authz.test.mjs gate/test/batch.test.mjs gate/test/custody.test.mjs gate/test/key-custody.test.mjs gate/test/state-lock.test.mjs gate/test/log-problem.test.mjs gate/test/readme.test.mjs"
   },
   "dependencies": {
-    "agent-referee-client": "^0.13.1",
-    "undici": "^6.29.2"
+    "agent-referee-client": "0.13.1",
+    "undici": "6.29.2"
   },
   "devDependencies": {
     "x402-fetch": "^1.2.0"
