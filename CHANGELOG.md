@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.8.6 (2026-12-28)
 
+From 0.8.5. Brings agent-referee-client 0.13.1 and undici 6.29.2, each by its exact version.
+
+- **The two packages it brings in are named by their exact versions.** Until now a fresh install could bring a newer one,
+  so the same version of this package wasn't always the same code.
+- **A `SECURITY.md`** says how to report a weakness privately, and what counts as one.
 - **`sealed_review` takes a `preset`,** the kind of work as the service names it (`code-review`, `handoff`, `fact-check`,
   `data-organization`, `writing`, `evidence`), as `advice` already did. It goes with every way a review can be paid for,
   with one output or with pieces. The receipt has to name the preset that was asked for, or its check fails.
