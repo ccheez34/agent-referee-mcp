@@ -1,6 +1,7 @@
 // Runs a script's test files one at a time on this Node, for the Node versions that can't run them as `npm test` does:
 //   node test/run-each.mjs test
 //   node test/run-each.mjs test:gate
+// A file that isn't done after 5 minutes counts as failed; a third argument gives it more: node test/run-each.mjs test:gate 45
 // The stand-in service is the server's own TypeScript, which Node loads by itself from 22.18 on; before that a loader (tsx,
 // installed beside, see .github/workflows/tests.yml) does it. Node 18 has no global crypto either, which the service, a
 // Cloudflare Worker, counts on. Both are given to the test's own process alone: the program under test, which the tests
@@ -11,7 +12,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const script = process.argv[2] ?? "test";
+const script = process.argv[2] ?? "test", minutes = Number(process.argv[3] ?? 5);
+if (!(minutes > 0)) throw new Error(`${process.argv[3]}: the minutes a file may take`);
 const files = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts[script]?.replace(/^node --test /, "").split(" ");
 if (!files) throw new Error(`package.json has no script "${script}"`);
 const [major, minor] = process.versions.node.split(".").map(Number);
@@ -26,10 +28,10 @@ if (script === "test" && !from([22, 18])) {
 let failed = 0;
 for (const file of files) {
   console.log(`== ${file}`);
-  const { status, signal } = spawnSync(process.execPath, [...flags, file], { cwd: root, stdio: "inherit", timeout: 300_000 });
+  const { status, signal } = spawnSync(process.execPath, [...flags, file], { cwd: root, stdio: "inherit", timeout: minutes * 60_000 });
   if (status !== 0) {
     failed++;
-    console.log(`== ${file} FAILED (${signal ?? `exit ${status}`})`);
+    console.log(`== ${file} FAILED (${signal ? `cut off after ${minutes} minutes` : `exit ${status}`})`);
   }
 }
 console.log(`Node ${process.version}, ${script}: ${files.length - failed} of ${files.length} files passed`);

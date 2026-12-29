@@ -86,4 +86,4 @@ jobs:
           AGENT_REFEREE_SERVER_APP: required
         run: node test/run-each.mjs test
       - name: Test the gate
-        run: node test/run-each.mjs test:gate
+        run: node test/run-each.mjs test:gate 45
