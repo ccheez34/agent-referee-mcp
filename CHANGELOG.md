@@ -7,6 +7,12 @@
   looks again now, five times at most. A link that really leads nowhere is still refused.
 - **A 404 from the service is told in the service's own words.** `proof_receipt` for a commit that doesn't exist said that
   the team allowance isn't switched on. It says that only where the service has the team routes off.
+- **A step that can't start for lack of file handles is told as one that didn't run.** With none left (`EMFILE`), the
+  approval was spent, the answer was an unexpected error, and the gate itself ended. Now the answer and the decision log
+  say that the program couldn't be started and that the approval's use is spent, and the gate goes on.
+- **The gate's own files are closed to every other account, whatever mask it is started with** (Linux and macOS). A gate
+  that was started with the mask 777 left records that no later gate could read. A step's program still gets the mask
+  that the gate was given, except one that takes away the account's own rights.
 
 ## 0.8.7 (2026-12-29)
 

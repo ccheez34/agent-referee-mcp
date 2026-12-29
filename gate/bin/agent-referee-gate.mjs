@@ -5,6 +5,9 @@
 // Exit 0 only when allowed (an allowed check spends one use of the owner's approval, unless --dry-run);
 // 1 when not allowed; 2 when the gate can't run (settings, policy). The reason goes to stderr; stdout gets one JSON line.
 import { main, loadGateConfig, buildGateTools } from "../src/server.mjs";
+import { closeOwnFiles } from "../src/steprun.mjs";
+
+closeOwnFiles(); // before anything is written, whatever mask the gate was started with
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === undefined) {
