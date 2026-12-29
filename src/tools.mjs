@@ -1,12 +1,13 @@
 // The Agent Referee tools: what each one accepts, what it tells the agent, and what it does.
-import { createHash, randomBytes } from "node:crypto";
-import { DEFAULT_URL, RefereeError, Seat, sha256Hex, verifyOutcome, verifyReviewOutcome, verifySignature } from "agent-referee-client";
+import { createHash, randomBytes, randomInt } from "node:crypto";
+import { DEFAULT_URL, RefereeError, Seat, sha256Hex, verifyOutcome, verifyReviewOutcome } from "agent-referee-client";
 import { ToolError } from "./protocol.mjs";
 import { validate } from "./validate.mjs";
 import { usd } from "./store.mjs";
 import { checkJudgement, createJudgeTool, judgementResult, kindOfTitle, positionItem } from "./judge-tool.mjs";
 import { proofRequest, checkProof, checksLine, PROOF_FORMAT, NEVER_AN_APPROVAL } from "./proof.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
+import { addProblem, checked, checkWarning, signatureNote, signatureOf, validity } from "./signed.mjs";
 
 /** The advice tier's signed payload formats this version accepts (the service's advice-3, team allowance only for now).
  * v2 is the same payload from a service whose prompt fences the work with a random boundary token; both are taken so
@@ -302,9 +303,10 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       progress("Committing and revealing…");
       const finished = await Promise.all(seats.map((s) => s.play()));
       const st = finished[0];
-      const checks = Object.fromEntries(finished.map((f, i) => [spec.seats[i], { ok: f.check?.ok === true, problems: f.check?.problems ?? [] }]));
+      const checks = Object.fromEntries(finished.map((f, i) => [spec.seats[i], { ok: f.check?.ok === true, problems: f.check?.problems ?? [], ...(f.check?.unchecked ? { unchecked: f.check.unchecked } : {}) }]));
+      const notOk = Object.values(checks).filter((c) => !c.ok);
       return {
-        summary: `Demo ${spec.tier} match: ${st.result?.winner ?? "no winner"} won.${Object.values(checks).every((c) => c.ok) ? " Both seats' checks passed." : " A check FAILED; see checks."}`,
+        summary: `Demo ${spec.tier} match: ${st.result?.winner ?? "no winner"} won.${!notOk.length ? " Both seats' checks passed." : notOk.every((c) => c.unchecked) ? " The receipt's signature couldn't be checked on this computer; see checks." : " A check FAILED; see checks."}`,
         demo: true,
         match_id: st.match_id,
         tier: spec.tier,
@@ -353,7 +355,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     let first = args.move;
     const chooseMove = spec.tier.startsWith("rps")
       ? () => {
-          const m = first ?? MOVES[crypto.getRandomValues(new Uint8Array(1))[0] % 3];
+          const m = first ?? MOVES[randomInt(MOVES.length)];
           first = undefined;
           return m;
         }
@@ -369,13 +371,13 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       const s = matchSummary(st, args.my_seat);
       const ok = st.check?.ok === true;
       return {
-        summary: `${s.winner ?? "Nobody"} won${s.by_forfeit ? " by forfeit" : ""}. ${s.you_won ? "You won." : "You didn't win."}${ok ? " Your checks passed (signature, your own seed, the math, the agreed settings)." : " Your check FAILED: don't accept this result. See check.problems."}`,
+        summary: `${s.winner ?? "Nobody"} won${s.by_forfeit ? " by forfeit" : ""}. ${s.you_won ? "You won." : "You didn't win."}${ok ? " Your checks passed (signature, your own seed, the math, the agreed settings)." : st.check?.unchecked ? " Your check couldn't be made on this computer: keep the receipt and the acks, and have them checked before you accept this result. See check.problems." : " Your check FAILED: don't accept this result. See check.problems."}`,
         demo: true,
         match_id: st.match_id,
         tier: spec.tier,
         my_seat: args.my_seat,
         ...s,
-        check: { ok, problems: st.check?.problems ?? [], trusts: st.check?.trusts ?? [] },
+        check: { ok, problems: st.check?.problems ?? [], trusts: st.check?.trusts ?? [], ...(st.check?.unchecked ? { unchecked: st.check.unchecked } : {}) },
         receipt: st.receipt,
         acks: st.acks ?? seat.acks,
         note: "Free demo match: same protocol as a paid one, but the receipt is marked demo and nothing is recorded. Paid tie-breaks (from $0.01 per agent) are coming to this MCP server next.",
@@ -490,10 +492,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       check = { ok: false, problems: [`The receipt couldn't be checked (${String(e?.message ?? e).slice(0, 200)}).`], trusts: [] };
     }
     check.problems = Array.isArray(check.problems) ? check.problems : [];
-    if (r.receipt?.payload?.funding !== "free") {
-      check.problems.push('A free review\'s receipt should say "funding": "free".');
-      check.ok = false;
-    }
+    if (r.receipt?.payload?.funding !== "free") addProblem(check, 'A free review\'s receipt should say "funding": "free".');
     return { ...r, check };
   }
 
@@ -525,10 +524,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
     check.problems = Array.isArray(check.problems) ? check.problems : [];
     const p = r.receipt?.payload;
-    if (p?.funding !== "team" || (p?.payer ?? null) !== null) {
-      check.problems.push('A team-allowance receipt should say "funding": "team" and name no payer.');
-      check.ok = false;
-    }
+    if (p?.funding !== "team" || (p?.payer ?? null) !== null) addProblem(check, 'A team-allowance receipt should say "funding": "team" and name no payer.');
     return { ...r, check, member };
   }
 
@@ -648,18 +644,18 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
   };
 
   /** Checks an advice receipt offline: the pinned signature, its kind, and (when given) the exact task and output. */
-  async function checkAdvice(receipt, { task, output } = {}, signed) {
+  async function checkAdvice(receipt, { task, output } = {}, sig) {
     const p = receipt?.payload ?? {};
     const problems = [];
-    if (signed === undefined) signed = await verifySignature(receipt, pinned).catch(() => false);
-    if (!signed) problems.push("The receipt's signature doesn't check out against the service's key.");
+    sig ??= await signatureOf(receipt, pinned);
+    if (sig.problem) problems.push(sig.problem);
     if (p.type !== "advice") problems.push('The receipt\'s type isn\'t "advice".');
     if (!ADVICE_FORMATS.includes(p.format_version)) problems.push(`The receipt's format is ${JSON.stringify(p.format_version ?? null)}, not one this version knows (${ADVICE_FORMATS.join(", ")}).`);
     if (p.tier !== "advice-3") problems.push(`The receipt's tier is ${JSON.stringify(p.tier ?? null)}, not advice-3.`);
     if (!Array.isArray(p.advice)) problems.push("The receipt holds no list of advice.");
     if (task !== undefined && p.task_sha256 !== (await sha256Hex(task))) problems.push("The receipt is about another task (its task_sha256 differs from this task's).");
     if (output !== undefined && p.output_sha256 !== (await sha256Hex(output))) problems.push("The receipt is about another output (its output_sha256 differs from this output's).");
-    return { ok: problems.length === 0, signature_valid: signed, problems };
+    return checked(sig, problems);
   }
   const adviceCounts = (advice) => {
     const list = Array.isArray(advice) ? advice : [];
@@ -688,10 +684,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     const p = r?.receipt?.payload;
     if (!p || typeof p !== "object") throw new ToolError("The service answered, but its advice couldn't be read, so there's no receipt to show. It may have been counted against the team allowance: check with team_allowance.");
     const check = await checkAdvice(r.receipt, { task: args.task, output: args.output });
-    if (p.funding !== "team" || (p.payer ?? null) !== null) {
-      check.problems.push('A team-allowance receipt should say "funding": "team" and name no payer.');
-      check.ok = false;
-    }
+    if (p.funding !== "team" || (p.payer ?? null) !== null) addProblem(check, 'A team-allowance receipt should say "funding": "team" and name no payer.');
     const id = String(p.advice_id ?? r.advice_id ?? "");
     const counts = adviceCounts(p.advice);
     let receiptFile = null;
@@ -705,7 +698,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     let callsFile = null;
     if (calls) callsFile = await receipts.save("calls", id, { summary: `advisor calls of advice ${id}`, advice_id: id, tier: "advice-3", calls }).catch(() => null);
     return {
-      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this advice. "}${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s), ${counts.must_fix} marked must_fix${counts.dropped ? `; the service dropped ${counts.dropped} that failed its checks` : ""}${counts.snippets_left_out ? `; ${counts.snippets_left_out} came without the advisor's snippet, which was over the service's limit` : ""}. Team allowance (member ${member}).`,
+      summary: `${checkWarning(check, "advice")}${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s), ${counts.must_fix} marked must_fix${counts.dropped ? `; the service dropped ${counts.dropped} that failed its checks` : ""}${counts.snippets_left_out ? `; ${counts.snippets_left_out} came without the advisor's snippet, which was over the service's limit` : ""}. Team allowance (member ${member}).`,
       advice_id: id,
       tier: "advice-3",
       counts,
@@ -920,10 +913,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         r = await ref._call("POST", `/${tier}`, { task: args.task, ...work, title: args.title, criteria: args.criteria, panel: args.panel, ...(args.effort !== undefined ? { effort: args.effort } : {}), ...presetOf(args) });
         r = { ...r, check: await ref.verifyReview(r?.receipt, { task: args.task, ...work, tier, panel: args.panel }).catch((e) => ({ ok: false, problems: [`The receipt couldn't be checked (${String(e?.message ?? e).slice(0, 200)}).`], trusts: [] })) };
         const ran = r?.receipt?.payload?.reviewers?.effort?.level;
-        if (args.effort !== undefined && r?.receipt && ran !== args.effort) {
-          r.check.problems = [...(Array.isArray(r.check.problems) ? r.check.problems : []), `The receipt records effort ${ran === undefined ? "none" : JSON.stringify(ran)}, not the "${args.effort}" this review asked for.`];
-          r.check.ok = false;
-        }
+        if (args.effort !== undefined && r?.receipt && ran !== args.effort) addProblem(r.check, `The receipt records effort ${ran === undefined ? "none" : JSON.stringify(ran)}, not the "${args.effort}" this review asked for.`);
       } else r = await ref.review(n ? { tier, task: args.task, pieces: args.pieces, title: args.title, criteria: args.criteria, panel: args.panel } : { tier, task: args.task, output: args.output, title: args.title, criteria: args.criteria, panel: args.panel });
     } catch (e) {
       // A definite answer from the service (any HTTP error) means the payment never settled: release it.
@@ -954,7 +944,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     // The receipt must name the preset this review asked for: without it the reviewers read none of its points.
     const named = r.receipt?.payload?.preset?.name;
     if (args.preset !== undefined && named !== args.preset)
-      r = { ...r, check: { ...r.check, ok: false, problems: [...(r.check?.problems ?? []), `The receipt names ${named === undefined ? "no preset" : `the preset ${JSON.stringify(String(named).slice(0, 40))}`}, not the "${args.preset}" this review asked for.`] } };
+      r = { ...r, check: addProblem({ ...r.check }, `The receipt names ${named === undefined ? "no preset" : `the preset ${JSON.stringify(String(named).slice(0, 40))}`}, not the "${args.preset}" this review asked for.`) };
     const record = {
       summary: `${tier} ${r.result.verdict}${args.title ? ` — ${args.title}` : ""}`,
       review_id: r.review_id,
@@ -981,9 +971,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     // A free review never touches the local spending cap, so it doesn't report it either.
     const today = paid ? await budget.status().catch(() => null) : null;
 
-    const ok = r.check?.ok === true;
     return {
-      summary: `${ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this review. "}Verdict: ${r.result.verdict}${tier !== "review" ? ` (${Object.entries(r.result.tally ?? {}).filter(([, n]) => n).map(([v, n]) => `${n} ${v}`).join(", ")})` : ""}.${viaTeam ? ` Team allowance (member ${r.member ?? team.member})${r.team?.usable_now ? `: ${r.team.usable_now} usable now` : ""}.` : paid ? "" : ` Free review${Number.isFinite(r.free?.left_today) ? ` (${r.free.left_today} of this kind left today)` : ""}.`}`,
+      summary: `${checkWarning(r.check, "review")}Verdict: ${r.result.verdict}${tier !== "review" ? ` (${Object.entries(r.result.tally ?? {}).filter(([, n]) => n).map(([v, n]) => `${n} ${v}`).join(", ")})` : ""}.${viaTeam ? ` Team allowance (member ${r.member ?? team.member})${r.team?.usable_now ? `: ${r.team.usable_now} usable now` : ""}.` : paid ? "" : ` Free review${Number.isFinite(r.free?.left_today) ? ` (${r.free.left_today} of this kind left today)` : ""}.`}`,
       verdict: r.result.verdict,
       unanimous: r.result.unanimous,
       tally: r.result.tally,
@@ -1041,7 +1030,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (r.level === "L1" && (expect.repo === undefined || expect.sha === undefined)) notChecked.push("repo and sha (pass the commit you expect)");
     const what = r.level === "L0" ? `stamp of ${String(r.subject?.sha256 ?? "?").slice(0, 12)}… at ${r.time}` : `${r.check} of ${r.subject?.repo}@${String(r.subject?.sha ?? "?").slice(0, 7)} observed at ${r.time}`;
     return {
-      summary: `${r.ok ? "Valid" : "NOT valid"} proof receipt (${r.level} ${r.check}): ${what}, member ${r.member ?? "?"}.${r.check === "github_checks" && r.observed ? ` ${checksLine(r.observed)}` : ""}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" (")[0]).join(" and ")}.` : ""}`,
+      summary: `${validity(r)} proof receipt (${r.level} ${r.check}): ${what}, member ${r.member ?? "?"}.${r.check === "github_checks" && r.observed ? ` ${checksLine(r.observed)}` : ""}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" (")[0]).join(" and ")}.` : ""}`,
       kind: "proof",
       ...r,
       not_checked: notChecked,
@@ -1085,15 +1074,10 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     const expect = req.body.level === "L0" ? { sha256: req.body.sha256, level: "L0", check: "stamp" } : { repo: req.body.repo, sha: req.body.sha, level: "L1", check: req.body.check };
     const verdict = await proofVerdict(r.receipt, expect);
     // The receipt must be the one asked for: this member, this claim.
-    if (verdict.member !== team.member) {
-      verdict.problems.push(`The receipt names member ${verdict.member}, not ${team.member}.`);
-      verdict.ok = false;
-    }
-    if (req.body.level === "L0" && r.receipt.payload.claimed?.text !== req.body.claim) {
-      verdict.problems.push("The receipt's claim differs from the one sent.");
-      verdict.ok = false;
-    }
-    if (!verdict.ok) verdict.summary = verdict.summary.replace(/^Valid/, "NOT valid");
+    const opened = validity(verdict);
+    if (verdict.member !== team.member) addProblem(verdict, `The receipt names member ${verdict.member}, not ${team.member}.`);
+    if (req.body.level === "L0" && r.receipt.payload.claimed?.text !== req.body.claim) addProblem(verdict, "The receipt's claim differs from the one sent.");
+    if (verdict.summary.startsWith(opened)) verdict.summary = `${validity(verdict)}${verdict.summary.slice(opened.length)}`;
     let receiptFile = null;
     try {
       receiptFile = await receipts.save("proof", verdict.receipt_id, { summary: verdict.summary, level: verdict.level, check: verdict.check, subject: verdict.subject, time: verdict.time, receipt: r.receipt });
@@ -1152,22 +1136,20 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
     if (p.receipt_format === PROOF_FORMAT || p.type === "proof") return proofVerdict(receipt, { sha256: args.sha256, repo: args.repo, sha: args.sha });
 
-    const signed = await verifySignature(receipt, pinned).catch(() => false);
-    const keyNote = signed
-      ? "Signed by Agent Referee's pinned key (checked offline)."
-      : "The signature does NOT check out against Agent Referee's pinned key: this receipt may be forged or altered. Don't rely on it.";
+    const sig = await signatureOf(receipt, pinned);
+    const keyNote = signatureNote(sig);
 
     if (p.type === "advice") {
-      const c = await checkAdvice(receipt, { task: args.task, output: args.output }, signed);
+      const c = await checkAdvice(receipt, { task: args.task, output: args.output }, sig);
       const notChecked = [];
       if (args.task === undefined) notChecked.push("task (pass task to confirm the advice was about the task you set)");
       if (args.output === undefined) notChecked.push("output (pass output to confirm the advice is about the exact work you have)");
       const counts = adviceCounts(p.advice);
       return {
-        summary: `${c.ok ? "Valid" : "NOT valid"} advice receipt (${p.tier}): ${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s).${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
+        summary: `${validity(c)} advice receipt (${p.tier}): ${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s).${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
         kind: "advice",
         ok: c.ok,
-        signature_valid: signed,
+        signature_valid: c.signature_valid,
         tier: p.tier,
         advice_id: p.advice_id,
         advisors: p.advisors?.models,
@@ -1181,23 +1163,22 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
     if (p.type === "review") {
       const res = await verifyReviewOutcome(receipt, { task: args.task, output: args.output, pieces: args.pieces });
-      const problems = [...(signed ? [] : ["The receipt's signature doesn't check out against the service's key."]), ...res.problems];
+      const c = checked(sig, [...(sig.problem ? [sig.problem] : []), ...res.problems]);
       const notChecked = [];
       if (args.task === undefined) notChecked.push("task (pass task to confirm the review was about the task you set)");
       if (MULTI_PIECES[p.tier]) {
         if (args.pieces === undefined) notChecked.push("pieces (pass every piece, with its name and in order, to confirm the review is about the exact work you received)");
       } else if (args.output === undefined) notChecked.push("output (pass output to confirm the review is about the exact work you received)");
-      const ok = problems.length === 0;
       return {
-        summary: `${ok ? "Valid" : "NOT valid"} sealed review (${p.tier}): verdict ${p.result?.verdict}.${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
+        summary: `${validity(c)} sealed review (${p.tier}): verdict ${p.result?.verdict}.${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
         kind: "review",
-        ok,
-        signature_valid: signed,
+        ok: c.ok,
+        signature_valid: c.signature_valid,
         verdict: p.result?.verdict,
         tier: p.tier,
         review_id: p.review_id,
         reviewers: p.reviewers?.models,
-        problems,
+        problems: c.problems,
         not_checked: notChecked,
         trusts: res.trusts,
         signature: keyNote,
@@ -1205,7 +1186,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     }
 
     if (p.type === "team-judgement") {
-      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions, tier: args.tier, panel: args.judges, dispute: args.dispute_message, label: args.label }, { signed });
+      const c = await checkJudgement(receipt, { rules: args.rules, positions: args.positions, tier: args.tier, panel: args.judges, dispute: args.dispute_message, label: args.label }, { sig });
       const held = (args.positions ?? []).map((x) => x.seat);
       const missing = (Array.isArray(p.seats) ? p.seats : []).filter((s) => !held.includes(s));
       const notChecked = [];
@@ -1222,11 +1203,11 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (p.criteria_sha256 !== undefined || (Array.isArray(out.criteria) && out.criteria.length)) notChecked.push("the criteria the judges scored by (judge_match sends none, so this match was asked for another way)");
       const unchecked = notChecked.map((x) => x.replace(/ \(.*$/, ""));
       return {
-        summary: `${c.ok ? "Valid" : "NOT valid"} team judgement (${String(p.tier).slice(0, 40)}): ${judgementResult(p)}${unchecked.length ? ` Not checked: ${unchecked.join("; ")}. It may be another match than the one you agreed to.` : ""}`,
+        summary: `${validity(c)} team judgement (${String(p.tier).slice(0, 40)}): ${judgementResult(p)}${unchecked.length ? ` Not checked: ${unchecked.join("; ")}. It may be another match than the one you agreed to.` : ""}`,
         kind: "judgement",
         ok: c.ok,
         fully_checked: c.ok && notChecked.length === 0,
-        signature_valid: signed,
+        signature_valid: c.signature_valid,
         tier: p.tier,
         judgement_id: p.judgement_id,
         judged_at: typeof p.created_at === "string" ? p.created_at.slice(0, 40) : null,
@@ -1254,11 +1235,15 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
     if (Array.isArray(args.pieces)) throw new ToolError("For a match receipt, pieces are by seat: {\"seat\": [\"text 1\", \"text 2\"]}.");
     const res = await verifyOutcome(receipt, { ...(args.acks ? { acks: args.acks } : {}), ...(args.pieces ? { pieces: args.pieces } : {}) });
-    let acksSigned = true;
-    for (const a of args.acks ?? []) if (!(await verifySignature(a, pinned).catch(() => false))) acksSigned = false;
-    const problems = [...(signed ? [] : ["The receipt's signature doesn't check out against the service's key."]), ...res.problems];
-    if (!acksSigned) problems.push("At least one acknowledgment isn't validly signed by the service.");
-    const ok = problems.length === 0;
+    const acks = [];
+    for (const a of args.acks ?? []) acks.push(await signatureOf(a, pinned));
+    const found = [...(sig.problem ? [sig.problem] : []), ...res.problems];
+    const badAck = acks.some((a) => a.signed === false);
+    // Where the receipt's own signature can't be checked, neither can an acknowledgment's: one thing in the way, not two.
+    const ackUnchecked = sig.signed && !badAck ? acks.find((a) => a.unchecked)?.unchecked : undefined;
+    if (badAck) found.push("At least one acknowledgment isn't validly signed by the service.");
+    if (ackUnchecked) found.push(`The signature of at least one acknowledgment couldn't be checked on this computer: ${ackUnchecked}`);
+    const c = checked(ackUnchecked ? { ...sig, unchecked: ackUnchecked } : sig, found);
     const out = p.outcome ?? {};
     // Judge tiers (judge spec §9): the receipt's own signed advisory sentence and human-review marker, read from the
     // payload so they show with any installed client version, and never a copy kept here.
@@ -1269,17 +1254,17 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (humanReview === "required" && !trusts.some((t) => /person's review/.test(t)))
       trusts.push("The service marks this verdict for a person's review (human_review: required). Don't act on it in a step that can't be undone until someone has reviewed it.");
     return {
-      summary: `${ok ? "Valid" : "NOT valid"} ${p.demo ? "DEMO " : ""}${p.tier} match receipt: ${out.picked_option !== undefined ? `picked "${out.picked_option}"` : `winner ${out.winner ?? "none"}`}${out.mistrial ? " (mistrial)" : ""}.${res.recomputed ? " The result was recomputed from the agents' own commitments and reveals." : ""}${humanReview === "required" ? " The verdict is advice: a person should review it before anyone acts on it (see advisory)." : ""}`,
+      summary: `${validity(c)} ${p.demo ? "DEMO " : ""}${p.tier} match receipt: ${out.picked_option !== undefined ? `picked "${out.picked_option}"` : `winner ${out.winner ?? "none"}`}${out.mistrial ? " (mistrial)" : ""}.${res.recomputed ? " The result was recomputed from the agents' own commitments and reveals." : ""}${humanReview === "required" ? " The verdict is advice: a person should review it before anyone acts on it (see advisory)." : ""}`,
       kind: "match",
-      ok,
+      ok: c.ok,
       demo: p.demo === true,
-      signature_valid: signed,
+      signature_valid: c.signature_valid,
       tier: p.tier,
       match_id: p.match_id,
       parties: p.parties,
       outcome: out,
       recomputed: res.recomputed,
-      problems,
+      problems: c.problems,
       trusts,
       ...(advisory ? { advisory } : {}),
       ...(humanReview ? { human_review: humanReview } : {}),

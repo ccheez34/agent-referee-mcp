@@ -5,6 +5,14 @@
 import { canonicalJson, verifySignature } from "agent-referee-client";
 import { createHash } from "node:crypto";
 
+/**
+ * Why a signature couldn't be checked on this computer, or null for any other error (0.8.7). agent-referee-client throws
+ * it where Ed25519 can't be checked at all, and where a check stopped with an error. It is no word against the record,
+ * and never a yes: whoever asked refuses.
+ */
+export const uncheckable = (e) =>
+  e?.code === "signature_check_unavailable" || e?.code === "no_web_crypto" ? String(e.message ?? e.code).slice(0, 300).replace(/[.\s]+$/, "") : null;
+
 /** A policy key's fingerprint for the decision log: the first 12 hex of the sha256 of its raw bytes (not secret). */
 export const keyFingerprint = (k) => createHash("sha256").update(Buffer.from(String(k), "base64")).digest("hex").slice(0, 12);
 
@@ -66,7 +74,8 @@ export async function loadApprovalRecords({ file, url, fetchImpl = fetch, readTe
 }
 
 /**
- * Sorts signed records into verified approvals and revoked nonces. Records that fail shape or signature are kept as
+ * Sorts signed records into verified approvals and revoked nonces. Where a signature can't be checked on this computer it
+ * throws (uncheckable says why), so a revocation that couldn't be read is never passed over in silence. Records that fail shape or signature are kept as
  * "rejected" with a reason, so check_action can say why nothing matched. Only the policy's approval keys count;
  * the key inside the envelope is never trusted alone.
  */

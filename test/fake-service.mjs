@@ -314,6 +314,8 @@ export async function startFakeService({ joinWaitSeconds = 15, reviewAnswer, tea
   });
 
   await new Promise((r) => http.listen(0, "127.0.0.1", r));
+  // The first Node 18 releases run a file's last after() only once nothing holds its process open, so this doesn't.
+  http.unref();
   const url = `http://127.0.0.1:${http.address().port}`;
   return {
     url,

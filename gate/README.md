@@ -112,7 +112,7 @@ No arguments, read only. For teams that keep their rules in versions: you activa
 
 **These settings are the gate's root of trust.** The entry or environment that carries them must be as unwritable to the sessions as the policy file: a session that could edit `GATE_MEMBER` would act under another seat's name; one that could point `GATE_STATE_DIR` at an empty folder would forget every used approval and every sticking canary failure; one that could re-pin a loosened policy with its own sha256 would loosen the gate (the pin stops an edit without a re-pin, not a re-pin). Only the owner writes them.
 
-Start: `npx -y -p agent-referee-mcp@<version> agent-referee-gate` (stdio), or `node gate/bin/agent-referee-gate.mjs` from a clone. It refuses to start, with the reason on stderr, when a setting is missing, the policy's sha256 differs from the pinned one, the policy is loose (below), `GATE_MEMBER` isn't listed, or an approval key is also a receipt key.
+Start: `npx -y -p agent-referee-mcp@<version> agent-referee-gate` (stdio), or `node gate/bin/agent-referee-gate.mjs` from a clone. It needs Node 18.17 or newer. On a computer that can't check an Ed25519 signature it opens no owner-only step, and its answer says that the signatures couldn't be checked, not that one is bad. It refuses to start, with the reason on stderr, when a setting is missing, the policy's sha256 differs from the pinned one, the policy is loose (below), `GATE_MEMBER` isn't listed, or an approval key is also a receipt key.
 
 **As a command, for hooks that can't call an MCP tool:**
 - Syntax: `agent-referee-gate check <action> <target> [target_sha256] [--dry-run]`, with the same settings in its environment.

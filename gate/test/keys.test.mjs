@@ -51,18 +51,20 @@ test("WK1: all 8 small-order points are found, each with 8P the identity, and ea
   }
 });
 
-test("WK1: why it matters: with the identity on the list, a made-up signature (R identity, S zero) verifies", async () => {
+test("WK1: why it matters: with the identity on the list, a made-up signature (R identity, S zero) can verify", async (t) => {
   const idKey = encode(ID);
   const rec = approval();
   const sig = Buffer.concat([Buffer.from(idKey, "base64"), Buffer.alloc(32)]);
   const data = new TextEncoder().encode(canonicalJson(rec.payload));
-  // The platform's own Ed25519 check (WebCrypto) takes the made-up signature: the forgery 6.0 found.
-  const key = await webcrypto.subtle.importKey("raw", Buffer.from(idKey, "base64"), { name: "Ed25519" }, false, ["verify"]);
-  assert.equal(await webcrypto.subtle.verify({ name: "Ed25519" }, key, sig, data), true, "the forgery 6.0 found");
-  // The client takes it in 0.13.0 and refuses it from 0.13.1 (which exports weakKeyReason), so this passes with either.
-  const client = await import("agent-referee-client");
+  // The platform's own check takes the made-up signature on Node 22 and refuses it on Node 24, so its answer is noted
+  // here and never relied on: the client and the gate refuse such a key themselves.
+  const platform = await webcrypto.subtle
+    .importKey("raw", Buffer.from(idKey, "base64"), { name: "Ed25519" }, false, ["verify"])
+    .then((key) => webcrypto.subtle.verify({ name: "Ed25519" }, key, sig, data))
+    .catch((e) => `an error (${e?.name})`);
+  t.diagnostic(`this Node's own check of the made-up signature: ${platform}`);
   const forged = { payload: rec.payload, signature: sig.toString("base64"), algorithm: "Ed25519", public_key: idKey };
-  assert.equal(await verifySignature(forged, [idKey]), typeof client.weakKeyReason !== "function");
+  assert.equal(await verifySignature(forged, [idKey]), false);
   assert.throws(() => pinnedPolicy({ approval_keys: [idKey] }), /small-order point/);
 });
 

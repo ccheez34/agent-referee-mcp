@@ -7,7 +7,7 @@ import { readInsideFolder, StepFileError, runContained, RUN_MARK, hideKey } from
 import { createHash, randomBytes } from "node:crypto";
 import { ToolError } from "../../src/protocol.mjs";
 import { validate } from "../../src/validate.mjs";
-import { loadApprovalRecords, sortRecords, mismatch } from "./approvals.mjs";
+import { loadApprovalRecords, sortRecords, mismatch, uncheckable } from "./approvals.mjs";
 import { normalizeSubject, receiptId, receiptProblem } from "./receipts.mjs";
 import { checkChain } from "./state.mjs";
 
@@ -117,9 +117,17 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       return await decideUnderLock(req, opts);
     } catch (e) {
       // Nothing is spent where this catches: once a use is in the gate's folder, nothing in there throws any more.
+      const base = { action: req.action, target: req.target, member, policy_version: policy.version };
+      const unchecked = uncheckable(e);
+      if (unchecked) {
+        // 0.8.7: a computer that can't check the owner's signature opens nothing, and says so in place of "not signed".
+        return refusal(
+          { tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...(opts.dryRun ? { dry_run: true } : {}), ...base, allowed: false, why: "signature unchecked" },
+          { ...base, allowed: false, owner_only: true, approvals: "unchecked", summary: `Not allowed: the gate can't check the owner's signatures on this computer (${unchecked}), so no approval counts here and nothing was spent. That says nothing against the owner's approval. Tell the owner.` },
+        );
+      }
       const kind = systemKind(e);
       if (!kind) throw e;
-      const base = { action: req.action, target: req.target, member, policy_version: policy.version };
       return refusal(
         { tool: opts.tool ?? "check_action", ...(opts.extra ?? {}), ...(opts.dryRun ? { dry_run: true } : {}), ...base, allowed: false, why: "gate folder" },
         { ...base, allowed: false, owner_only: policy.actions[req.action] !== "open", summary: `Not allowed: the gate couldn't read or write its own folder (${kind}), so nothing was spent. Tell the owner.` },
@@ -167,6 +175,7 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       try {
         active = await activeBatchOf(member);
       } catch (e) {
+        if (uncheckable(e)) throw e; // decide() has the words for it
         return refuse("state unreadable", `the gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't tell which rules batch is active. Tell the owner.`);
       }
       if (active) {
@@ -371,6 +380,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
     try {
       rec = await activeBatchOf(member);
     } catch (e) {
+      const unchecked = uncheckable(e);
+      if (unchecked) return { member, state: "unreadable", active: null, summary: `The gate can't check the owner's signature on its own record on this computer (${unchecked}), so it can't say which rules batch is active. That says nothing against the record. Stop, and tell the owner.` };
       return { member, state: "unreadable", active: null, summary: `The gate can't read its own records (${String(e?.code ?? e?.message ?? e).slice(0, 60)}), so it can't say which rules batch is active. Stop, and tell the owner.` };
     }
     if (!rec) return { member, state: "readable", active: null, summary: `No rules batch has been activated for ${member} at this gate.` };

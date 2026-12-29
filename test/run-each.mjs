@@ -1,0 +1,36 @@
+// Runs a script's test files one at a time on this Node, for the Node versions that can't run them as `npm test` does:
+//   node test/run-each.mjs test
+//   node test/run-each.mjs test:gate
+// The stand-in service is the server's own TypeScript, which Node loads by itself from 22.18 on; before that a loader (tsx,
+// installed beside, see .github/workflows/tests.yml) does it. Node 18 has no global crypto either, which the service, a
+// Cloudflare Worker, counts on. Both are given to the test's own process alone: the program under test, which the tests
+// start as a process of its own, runs on this Node as it is.
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const script = process.argv[2] ?? "test";
+const files = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts[script]?.replace(/^node --test /, "").split(" ");
+if (!files) throw new Error(`package.json has no script "${script}"`);
+const [major, minor] = process.versions.node.split(".").map(Number);
+const from = (...at) => at.some(([a, b]) => major === a && minor >= b) || major > Math.max(...at.map(([a]) => a));
+const flags = [];
+if (script === "test" && !from([22, 18])) {
+  const loader = join(root, "node_modules", "tsx", "dist", "loader.mjs");
+  if (!existsSync(loader)) throw new Error("On this Node the tests need tsx beside the package: npm install --no-save tsx");
+  flags.push(from([18, 19], [20, 6]) ? "--import" : "--loader", pathToFileURL(loader).href);
+  if (!globalThis.crypto) flags.unshift("--require", join(root, "test", "service-crypto.cjs"));
+}
+let failed = 0;
+for (const file of files) {
+  console.log(`== ${file}`);
+  const { status, signal } = spawnSync(process.execPath, [...flags, file], { cwd: root, stdio: "inherit", timeout: 300_000 });
+  if (status !== 0) {
+    failed++;
+    console.log(`== ${file} FAILED (${signal ?? `exit ${status}`})`);
+  }
+}
+console.log(`Node ${process.version}, ${script}: ${files.length - failed} of ${files.length} files passed`);
+process.exit(failed ? 1 : 0);

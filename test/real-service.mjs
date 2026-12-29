@@ -88,5 +88,6 @@ export async function startRealService({ members = "3.0,5.0,poor:0.30", vars = {
     res.end(Buffer.from(await r.arrayBuffer()));
   });
   await new Promise((r) => http.listen(0, "127.0.0.1", r));
+  http.unref(); // as in fake-service.mjs
   return { url: `http://127.0.0.1:${http.address().port}`, publicKey: PUBLIC_KEY, token, requests, close: () => new Promise((r) => { http.closeAllConnections?.(); http.close(() => r()); }) };
 }
