@@ -1,5 +1,13 @@
 # Changelog
 
+## Not released yet
+
+- **Two gates can start at the same moment on a state folder that isn't there yet.** Now and then one of them refused to
+  start and blamed a link that leads nowhere, because the other had made the folder between its two looks at the path. It
+  looks again now, five times at most. A link that really leads nowhere is still refused.
+- **A 404 from the service is told in the service's own words.** `proof_receipt` for a commit that doesn't exist said that
+  the team allowance isn't switched on. It says that only where the service has the team routes off.
+
 ## 0.8.7 (2026-12-29)
 
 From 0.8.6. Brings agent-referee-client 0.13.2.

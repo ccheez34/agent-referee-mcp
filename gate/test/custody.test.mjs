@@ -2,8 +2,9 @@
 // not sit inside a team folder (one holding messages and SEALED-FILES.txt) or under a Downloads folder.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import fsp, { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { dirname, join } from "node:path";
 import { custodyProblem } from "../src/custody.mjs";
 import { loadGateConfig } from "../src/server.mjs";
 import { sha256OfText } from "../src/policy.mjs";
@@ -123,6 +124,48 @@ test("a link that leads nowhere yet is refused, as the folder itself, on its pat
   assert.ok(!p.includes(outside) && !p.includes(team), "no path in the answer");
   assert.equal(await custodyProblem(join(outside, "plain", "state"), "GATE_STATE_DIR"), null);
   assert.equal(await custodyProblem(join(outside, "later.token"), "The key file", { file: true }), null);
+});
+
+/** Runs fn while each look at one of these paths fails as if it weren't there yet, and `then` happens right after that look. */
+async function lateLook(paths, then, fn) {
+  const real = fsp.realpath;
+  let looks = 0;
+  fsp.realpath = async (p, ...rest) => {
+    if (!paths.has(p)) return real(p, ...rest);
+    looks++;
+    const e = await real(p, ...rest).then(() => Object.assign(new Error("not there yet"), { code: "ENOENT" }), (x) => x);
+    if ((await then(p, looks)) === "found") return real(p, ...rest);
+    throw e;
+  };
+  syncBuiltinESMExports();
+  try {
+    return await fn();
+  } finally {
+    fsp.realpath = real;
+    syncBuiltinESMExports();
+  }
+}
+
+test("a folder that another gate makes between two looks is no link that leads nowhere: two gates can start at the same moment", async () => {
+  const base = await realpath(await mkdtemp(join(testRoot(), "custody-race-"))), dir = join(base, "gates", "state");
+  // the first gate looks for the folder, then for the one above it, and each is made right after its look failed
+  const made = async (p, n) => (n > 2 ? "found" : void (await mkdir(p, { recursive: true })));
+  assert.equal(await lateLook(new Set([dir, dirname(dir)]), made, () => custodyProblem(dir, "GATE_STATE_DIR")), null);
+  // the folder that was made meanwhile is judged like any other: here it stands in a team folder
+  const team = await teamFolder(), inTeam = join(team, "state");
+  assert.match(await lateLook(new Set([inTeam]), made, () => custodyProblem(inTeam, "GATE_STATE_DIR")), /inside a team folder/);
+  // one that is there and never can be followed ends the looking
+  let looks = 0;
+  assert.match(await lateLook(new Set([base]), async (p, n) => void (looks = n), () => custodyProblem(base, "GATE_STATE_DIR")), /leads nowhere yet/);
+  assert.equal(looks, 5);
+});
+
+test("a link that is made between two looks is followed, and the whole path is judged where it leads", posixLinks, async () => {
+  const { symlink } = await import("node:fs/promises");
+  const base = await realpath(await mkdtemp(join(testRoot(), "custody-race-link-"))), way = join(base, "way"), shared = join(base, "open", "shared");
+  await mkdir(shared, { recursive: true });
+  const linked = async (p, n) => (n > 1 ? "found" : void (await symlink(join(base, "open"), p)));
+  assert.match(await lateLook(new Set([way]), linked, () => custodyProblem(join(way, "shared", "state"), "GATE_STATE_DIR", { sessionFolders: [shared] })), /session_folders/);
 });
 
 test("a team folder's mark that can't be read refuses the path instead of passing it", posixLinks, async () => {

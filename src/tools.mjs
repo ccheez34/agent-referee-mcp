@@ -126,7 +126,10 @@ function explainTeam(e, { review = false } = {}) {
     const used = /nothing was (used|charged)/i.test(msg);
     if (e.status === 401) return `The team allowance refused the token (${bare}). AGENT_REFEREE_TEAM_TOKEN is wrong or missing, or the network didn't add it. Nothing was used.`;
     if (e.status === 403) return `The team allowance doesn't know this member (${bare}). Check AGENT_REFEREE_TEAM_MEMBER against the team's member list. Nothing was used.`;
-    if (e.status === 404) return "The team allowance isn't switched on at this service (404). Nothing was used.";
+    // A route that is off answers as any page that isn't there. Another 404 is about what was asked for (a proof of a
+    // commit that doesn't exist, say) and comes with words of its own.
+    if (e.status === 404 && /^(HTTP 404$|Not found\. GET \/)/.test(msg)) return "The team allowance isn't switched on at this service (404). Nothing was used.";
+    if (e.status === 404) return `${bare} (404).${used ? "" : " Nothing was used."}`;
     if (e.status === 429) return `${msg}${used ? "" : " Nothing was used."} Check what's left with the team_allowance tool. The wallet isn't used as a fallback.`;
     // Refused by the service's own checks, before anything was reserved.
     if ([400, 405, 413].includes(e.status)) return `${msg}${used ? "" : " Nothing was used."}`;
