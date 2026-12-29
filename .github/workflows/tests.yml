@@ -30,8 +30,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install
-        run: npm install --no-audit --no-fund
+      - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
+        run: |
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#c684bc84d9159153116094056ad79aeb31733a67"
+          npm install --no-audit --no-fund
+          git checkout -- package.json
       - name: Install the service's packages (its own app runs in some tests)
         working-directory: server-src
         run: npm install --no-audit --no-fund --omit=dev --ignore-scripts
@@ -67,8 +70,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: Install
-        run: npm install --no-audit --no-fund
+      - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
+        run: |
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#c684bc84d9159153116094056ad79aeb31733a67"
+          npm install --no-audit --no-fund
+          git checkout -- package.json
       - name: Install the tests' loader
         run: npm install --no-save --no-audit --no-fund --ignore-scripts tsx@4.23.18
       - name: Install the service's packages (its own app runs in some tests)
