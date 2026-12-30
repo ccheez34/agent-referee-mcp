@@ -469,7 +469,7 @@ function client(entry, env) {
 }
 
 test("from zero, step by step: the package in a folder of its own, setup, then a step without a yes, with one, and once more", { timeout: 240_000 }, async (t) => {
-  const c = computer({ platform: process.platform === "win32" ? "win32" : "linux", settings: { [process.platform === "win32" ? COPY : "Claude"]: { mcpServers: { other: OTHER } } } });
+  const c = computer({ platform: process.platform, settings: { [process.platform === "win32" ? COPY : "Claude"]: { mcpServers: { other: OTHER } } } });
   // The package and the two that it brings in, as an install puts them.
   const modules = join(c.gate, "node_modules");
   for (const part of ["gate", "src", "package.json"]) cpSync(join(REPO, part), join(modules, "agent-referee-mcp", part), { recursive: true });

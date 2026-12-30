@@ -1,5 +1,5 @@
 # Runs the package's tests, the gate's tests and the hosted server's tests on Linux and Windows with Node 22, and the
-# package's and the gate's on Node 18.17.0 (the oldest that package.json names), 20 and 24, at every push and pull request. The package's end-to-end tests use the public server repo's own code as a stand-in service
+# package's and the gate's on Node 18.17.0 (the oldest that package.json names), 20 and 24, and the gate's on a Mac, at every push and pull request. The package's end-to-end tests use the public server repo's own code as a stand-in service
 # (test/fake-service.mjs), and for some its whole app (test/real-service.mjs), so it is checked out beside this one and its
 # packages are installed. Nothing here spends money or needs a secret. Keep the
 # job's name ("test") stable: required checks, once he sets them, name it.

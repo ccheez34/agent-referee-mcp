@@ -25,8 +25,8 @@ From 0.8.6. Brings agent-referee-client 0.13.2.
 - **A wallet can pay on Node 18 too.** `x402-fetch` 1.2.0 asks for a global `crypto`, which Node 18 lacks. A paid review
   stopped there with `Dynamic require of "crypto" is not supported`, before anything was paid, and still counted against
   the day's limit.
-- **Tested on more Nodes.** Every push runs the package's and the gate's tests on Node 18.17.0, 20 and 24 as well as 22,
-  on Linux and Windows. One test of the gate was out of date on Node 24, where the platform itself now refuses a made-up
+- **Tested on more Nodes, and on a Mac.** Every push runs the package's and the gate's tests on Node 18.17.0, 20 and 24 as
+  well as 22, on Linux and Windows, and the gate's on a Mac. One test of the gate was out of date on Node 24, where the platform itself now refuses a made-up
   signature that Node 22 takes; the gate has refused it on every Node since 0.8.4.
 
 ## 0.8.6 (2026-12-28)
