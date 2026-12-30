@@ -32,7 +32,7 @@ const paste = (line) => new Promise((done) => {
 });
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const [install, setup] = [...readme.matchAll(/```powershell\n(.+)\n```/g)].map((m) => m[1]);
-assert.match(setup, /YOURNAME\.workers\.dev --seats helper$/);
+assert.match(setup, /YOURNAME\.workers\.dev --seats builder$/);
 const line = setup.replace(/https:\S+/, address);
 const check = line.replace(/ --page .*/, " --check");
 
@@ -44,8 +44,8 @@ assert.equal(readFileSync(settings, "utf8"), before);
 assert.match((await paste(`${line} --key ${keyId}`)).last, /^READY: /);
 assert.match((await paste(check)).last, /^READY: /);
 // Several names: PowerShell makes two words of one,two, and the setup takes them both ways.
-for (const names of ["helper,second", "helper second third"]) assert.match((await paste(`${line.replace(/helper$/, names)} --key ${keyId}`)).last, /^READY: /, names);
-assert.deepEqual(Object.keys(JSON.parse(readFileSync(settings, "utf8")).mcpServers), ["other", "agent-referee-gate-helper", "agent-referee-gate-second", "agent-referee-gate-third"]);
+for (const names of ["builder,second", "builder second third"]) assert.match((await paste(`${line.replace(/builder$/, names)} --key ${keyId}`)).last, /^READY: /, names);
+assert.deepEqual(Object.keys(JSON.parse(readFileSync(settings, "utf8")).mcpServers), ["other", "agent-referee-gate-builder", "agent-referee-gate-second", "agent-referee-gate-third"]);
 // Only this account, the system and the administrators are let in, to the files that were there before the setup too.
 const inside = "C:\\owner-gate\\node_modules\\agent-referee-mcp\\gate\\bin\\agent-referee-gate.mjs";
 for (const path of ["C:\\owner-gate", "C:\\owner-gate\\policy.json", "C:\\owner-gate\\state\\decisions.jsonl", inside]) {

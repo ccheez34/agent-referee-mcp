@@ -33,6 +33,7 @@ const ENTRY = "agent-referee-gate-"; // and the seat's name
 // Claude names a tool mcp__remote-devices__<the entry>__<the tool>, and where that is longer than 64 characters it can
 // refuse the whole list of tools, so that no chat starts at all.
 const LONGEST_SEAT = 64 - `mcp__remote-devices__${ENTRY}__`.length - Math.max(...Object.keys(GATE_TOOL_ACCESS).map((t) => t.length));
+const FIRST_VERSION = "my-gate-1"; // the one that the approvals page's own guide has the owner type there
 // The approvals page's usual ten, so its field for the actions can stay empty.
 const ACTIONS = [...BASELINE_OWNER_ONLY, "tag", "rollback", "feature_on"];
 export const USAGE = `Use one of:
@@ -330,7 +331,7 @@ async function gateFolder({ program, platform, env }) {
   const policyPath = join(folder, "policy.json");
   const text = await readRegular(policyPath).catch((e) => (e?.code === "ENOENT" ? null : stop(`The gate's rules (policy.json) can't be read (${e?.code ?? "error"}).`)));
   if (text === null) {
-    const other = (await readdir(folder)).filter((n) => !/^(node_modules|package(-lock)?\.json|policy-\d{1,6}\.json|state|\..*|desktop\.ini)$/i.test(n));
+    const other = (await readdir(folder)).filter((n) => !KEPT.test(n) && !/^(node_modules|package(-lock)?\.json|state|\..*|desktop\.ini)$/i.test(n));
     if (other.length) stop(`The gate needs a folder of its own, and this one holds ${other.length === 1 ? "something" : `${other.length} things`} else. Install it into a new one: ${install}`);
   }
   return { folder, policyPath, stateDir: join(folder, "state"), policyText: text };
@@ -427,8 +428,9 @@ async function putIn(ctx) {
   const missing = old ? old.members.filter((m) => !args.seats.includes(m)) : [];
   if (missing.length) stop(`The gate already has ${missing.length === 1 ? "a seat" : "seats"} that you didn't name: ${missing.join(", ")}. Name every seat, the old ones too.`);
   const added = old ? args.seats.filter((m) => !old.members.includes(m)) : args.seats;
-  if (old && added.length && !/^[1-9]\d{0,5}$/.test(old.version)) stop(`To add a seat, the gate's rules need a new version, and "${String(old.version).replace(/[^\x20-\x7e]/g, "?").slice(0, 40)}" isn't a whole number that can be counted up. Add the seat to policy.json by hand.`);
-  const version = !old ? "1" : added.length ? String(Number(old.version) + 1) : old.version;
+  const counted = old && added.length ? /^([\w.:-]*?)(\d{1,6})$/.exec(old.version) : null; // my-gate-1, then my-gate-2
+  if (old && added.length && !counted) stop(`To add a seat, the gate's rules need a new version, and "${String(old.version).replace(/[^\x20-\x7e]/g, "?").slice(0, 40)}" doesn't end with a number that can be counted up. Add the seat to policy.json by hand.`);
+  const version = !old ? FIRST_VERSION : counted ? `${counted[1]}${Number(counted[2]) + 1}` : old.version;
   const rules = old
     ? { ...JSON.parse(inForce), version, members: [...old.members, ...added] }
     : { format: POLICY_FORMAT, version, members: args.seats, actions: Object.fromEntries(ACTIONS.map((a) => [a, "owner_only"])), approval_keys: [key], receipt_keys: [REFEREE_KEY], approval_max_hours: 24 };
@@ -483,7 +485,7 @@ async function putIn(ctx) {
     if (old && policyText !== g.policyText) await writeFile(g.policyPath, inForce);
     throw e;
   }
-  say(`Now, on your phone, on your page, under "Policy": version  ${version}  and members  ${rules.members.join(", ")}  (the other two fields stay empty). Press "Set it".`);
+  say(`On your page, under "Policy", there have to be: version  ${version}  and members  ${rules.members.join(", ")} . If your page says something else, type these there and press "Set it".`);
   return "READY: first your page, as the line above says; then open Claude again and ask for the test step.";
 }
 
@@ -492,7 +494,7 @@ async function putIn(ctx) {
 async function rulesInForce(g, entries) {
   const pins = new Set(entries.map(([, e]) => String(e.env.GATE_POLICY_SHA256).toLowerCase()));
   if (!pins.size || (g.policyText !== null && pins.has(sha256OfText(g.policyText)))) return g.policyText;
-  for (const name of (await readdir(g.folder)).filter((n) => /^policy-\d{1,6}\.json$/.test(n))) {
+  for (const name of (await readdir(g.folder)).filter((n) => KEPT.test(n))) {
     const text = await readRegular(join(g.folder, name));
     if (pins.has(sha256OfText(text))) return text;
   }
@@ -514,10 +516,11 @@ function beyondUsual(p, refereeKey) {
 }
 
 /** Keeps the rules that a new version replaces, under their own version's name. A copy from an earlier try is enough. */
+const KEPT = /^policy-[\w.-]{1,64}\.json$/;
 async function keepOldRules(g, version, text) {
-  const kept = join(g.folder, `policy-${version}.json`);
+  const kept = join(g.folder, `policy-${version.replace(/[^\w.-]/g, "_")}.json`); // a colon can't stand in a file's name on Windows
   await writeFile(kept, text, { flag: "wx" }).catch(async (e) => {
-    if (e?.code !== "EEXIST" || (await readRegular(kept)) !== text) stop(`The old rules couldn't be kept as policy-${version}.json (${e?.code ?? "error"}), so nothing was changed.`);
+    if (e?.code !== "EEXIST" || (await readRegular(kept)) !== text) stop(`The old rules couldn't be kept beside the new ones (${e?.code ?? "error"}), so nothing was changed.`);
   });
 }
 
