@@ -142,6 +142,7 @@ test("each refusal says STOP and leaves every byte as it was", async () => {
     "half a key_id": [`${LINE} --key 1a2b`, {}, /16 characters/],
     "Claude is open": [DO, { isOpen: async () => true }, /still open/],
     "a seat's name with a space in the page's way": [`--page ${PAGE} --seats a/b --key ${idOf(page)}`, {}, /can't be a seat's name/],
+    "a seat's name that makes a tool's name too long": [`--page ${PAGE} --seats researcher1 --key ${idOf(page)}`, {}, /"researcher1" is too long .*: 10 characters at most/],
     "one name twice": [`--page ${PAGE} --seats a A --key ${idOf(page)}`, {}, /same name/],
     "an address without https": [DO.replace("https:", "http:"), {}, /https/],
     "an address with a password in it": [DO.replace("https://", "https://a:b@"), {}, /address alone/],
@@ -170,6 +171,8 @@ test("each refusal says STOP and leaves every byte as it was", async () => {
     assert.deepEqual(c.all(), before, what);
   }
   const c = computer();
+  assert.equal((await computer().run(LINE.replace("helper", "researcher"))).code, 0);
+  assert.equal("mcp__remote-devices__agent-referee-gate-researcher__check_action".length, 64);
   const odd = await c.run(DO, { isOpen: async () => { throw Object.assign(new Error(`${SECRET} in ${c.home}`), { code: "EODD" }); } });
   assert.match(odd.last, /^STOP: .*\(EODD\)\.$/); // an error's own words can quote a setting or a path: only its kind is said
   const unknown = await computer().run("--please");

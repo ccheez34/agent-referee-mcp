@@ -25,10 +25,14 @@ import { custodyProblem } from "./custody.mjs";
 import { BASELINE_OWNER_ONLY, POLICY_FORMAT, loadPolicy, sha256OfText, weakKeyReason } from "./policy.mjs";
 import { GATE_VERSION } from "./server.mjs";
 import { checkChain, readRegular } from "./state.mjs";
+import { GATE_TOOL_ACCESS } from "./tools.mjs";
 
 const PROGRAM = join(dirname(dirname(realpathSync(fileURLToPath(import.meta.url)))), "bin", "agent-referee-gate.mjs");
 const SETTINGS = "claude_desktop_config.json";
 const ENTRY = "agent-referee-gate-"; // and the seat's name
+// Claude names a tool mcp__remote-devices__<the entry>__<the tool>, and where that is longer than 64 characters it can
+// refuse the whole list of tools, so that no chat starts at all.
+const LONGEST_SEAT = 64 - `mcp__remote-devices__${ENTRY}__`.length - Math.max(...Object.keys(GATE_TOOL_ACCESS).map((t) => t.length));
 // The approvals page's usual ten, so its field for the actions can stay empty.
 const ACTIONS = [...BASELINE_OWNER_ONLY, "tag", "rollback", "feature_on"];
 export const USAGE = `Use one of:
@@ -390,7 +394,9 @@ export function askOnce(entry, { env, platform }) {
 async function putIn(ctx) {
   const { args, say, env, platform } = ctx;
   const odd = args.seats.find((s) => !MEMBER.test(s));
-  if (odd !== undefined) stop(`"${odd.replace(/[^\x20-\x7e]/g, "?").slice(0, 60)}" can't be a seat's name: letters, digits, dot, dash and underscore, at most 40, no spaces.`);
+  if (odd !== undefined) stop(`"${odd.replace(/[^\x20-\x7e]/g, "?").slice(0, 60)}" can't be a seat's name: letters, digits, dot, dash and underscore, no spaces.`);
+  const long = args.seats.find((s) => s.length > LONGEST_SEAT);
+  if (long !== undefined) stop(`"${long}" is too long for a seat's name: ${LONGEST_SEAT} characters at most. Claude puts words of its own around it, and a tool whose name gets too long can keep every chat from starting.`);
   if (new Set(args.seats.map((s) => s.toLowerCase())).size !== args.seats.length) stop("Two seats have the same name. Give each chat a name of its own.");
   if (args.seats.length > 40) stop("More than 40 seats don't fit on the approvals page.");
   if (args.key !== undefined && !/^[0-9a-f]{16}$/.test(args.key)) stop("The key_id has 16 characters, 0 to 9 and a to f. Read it once more on your phone.");
