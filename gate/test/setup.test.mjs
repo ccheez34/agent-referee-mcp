@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createServer } from "node:https";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { claudeIsOpen, readArguments, setup, withServers } from "../src/setup.mjs";
+import { askOnce, claudeIsOpen, readArguments, setup, withServers } from "../src/setup.mjs";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { GATE_VERSION } from "../src/server.mjs";
 import { forger, hex, iso, keypair, referee, signDoc, testRoot } from "./helpers.mjs";
@@ -168,6 +168,9 @@ test("each refusal says STOP and leaves every byte as it was", async () => {
     assert.match(r.last, why, what);
     assert.deepEqual(c.all(), before, what);
   }
+  const c = computer();
+  const odd = await c.run(DO, { isOpen: async () => { throw Object.assign(new Error(`${SECRET} in ${c.home}`), { code: "EODD" }); } });
+  assert.match(odd.last, /^STOP: .*\(EODD\)\.$/); // an error's own words can quote a setting or a path: only its kind is said
   const unknown = await computer().run("--please");
   assert.deepEqual([unknown.code, unknown.text.startsWith("Use one of:")], [2, true]);
 });
@@ -182,6 +185,10 @@ test("the gate's folder has to be one of its own, where chats aren't usually let
   const c = computer();
   writeFileSync(join(c.gate, "index.js"), "");
   assert.match((await c.run(DO)).last, /^STOP: .*holds something else/);
+  const node = join(computer({ settings: {} }).home, "Downloads", "node");
+  mkdirSync(dirname(node));
+  writeFileSync(node, "");
+  assert.match((await computer().run(DO, { node })).last, /^STOP: Node, the program that runs the gate, .*Downloads/);
   const clone = await c.run(DO, { program: join(REPO, "gate", "bin", "agent-referee-gate.mjs") });
   assert.match(clone.last, /^STOP: .*folder of its own/);
 });
@@ -207,15 +214,19 @@ test("every settings file that is there gets the entries, since Windows installs
 
 test("a new seat brings a new version of the rules; an old seat can't be dropped by leaving it out", async () => {
   const c = computer();
-  await c.run(DO);
+  const now = () => new Date(2027, 0, 13, 9, 5, 7);
+  await c.run(DO, { now });
   const before = c.all();
   const left = await c.run(DO.replace("helper", "second"));
   assert.match(left.last, /^STOP: .*didn't name: helper/);
   assert.deepEqual(c.all(), before);
-  const r = await c.run(DO.replace("helper", "helper second"));
+  const r = await c.run(DO.replace("helper", "helper second"), { now });
   assert.equal(r.code, 0, r.text);
   assert.match(r.text, /version {2}2 {2}and members {2}helper, second /);
   assert.deepEqual([c.rules().version, c.rules().members, c.json(join(c.gate, "policy-1.json")).members], ["2", ["helper", "second"], ["helper"]]);
+  // Both runs may fall in one second: each keeps a copy of its own of the settings that it found.
+  const kept = readdirSync(dirname(c.files[0])).filter((n) => n.includes(".before-gate-20270113-090507")).sort();
+  assert.deepEqual(kept.map((n) => Object.keys(c.json(join(dirname(c.files[0]), n)).mcpServers).length), [1, 2]);
   const { mcpServers } = c.json(c.files[0]);
   const pin = sha256OfText(readFileSync(join(c.gate, "policy.json"), "utf8"));
   assert.deepEqual(["helper", "second"].map((s) => mcpServers[`agent-referee-gate-${s}`].env.GATE_POLICY_SHA256), [pin, pin]);
@@ -278,6 +289,36 @@ test("a gate that doesn't answer as it should leaves Claude's settings and the r
   assert.deepEqual([readFileSync(join(c.gate, "policy.json"), "latin1"), readFileSync(c.files[0], "latin1")], [rules, written]);
 });
 
+test("settings that change while the setup runs aren't written over, and of two files neither changes alone", async () => {
+  const c = computer({ settings: { [COPY]: { mcpServers: { other: OTHER } }, "Packages/Claude_x/LocalCache/Roaming/Claude": { mcpServers: { other: OTHER } } } });
+  const [first, second] = c.files;
+  const was = readFileSync(first, "latin1");
+  const changed = await c.run(DO, { ask: async () => (writeFileSync(second, '{"new": 1}'), null) });
+  assert.match(changed.last, /^STOP: .*another program changed them just now\)\. They are as they were\.$/);
+  assert.deepEqual([readFileSync(first, "latin1"), readFileSync(second, "latin1")], [was, '{"new": 1}']);
+  const gone = await c.run(DO, { ask: async () => (unlinkSync(second), mkdirSync(second), null) });
+  assert.match(gone.last, /^STOP: .*couldn't be written/);
+  assert.equal(readFileSync(first, "latin1"), was);
+});
+
+test("the gate's own try gets what Claude hands on and no more, and only a plain no counts", async () => {
+  const c = computer();
+  const program = join(c.root, "answers.mjs");
+  const ask = (answer, code, words) => {
+    writeFileSync(program, `if (process.env.ONLY_IN_THE_TERMINAL) { process.stderr.write("handed on"); process.exit(1); }
+      process.stdout.write(${JSON.stringify(answer)}); process.stderr.write("(node:1) ExperimentalWarning: a word of Node's own\\n[agent-referee-gate] " + ${JSON.stringify(words)} + " " + process.env.GATE_MEMBER); process.exitCode = ${code};`);
+    return askOnce({ command: process.execPath, args: [program], env: { GATE_MEMBER: "helper" } }, { env: { ...process.env, ONLY_IN_THE_TERMINAL: "1" }, platform: process.platform });
+  };
+  const no = '{"allowed":false,"owner_only":true}';
+  const words = 'Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target.';
+  assert.equal(await ask(no, 1, words), null);
+  assert.equal(await ask(no, 1, "Not allowed: the owner has frozen his approvals page, so"), null);
+  assert.equal(await ask(no, 1, "Not allowed: the approvals record can't be read"), "Not allowed: the approvals record can't be read helper");
+  assert.equal(await ask('{"allowed":true,"owner_only":true}', 0, "Would be allowed"), "Would be allowed helper");
+  assert.equal(await ask("", 2, "GATE_POLICY must point to the owner's policy file."), "GATE_POLICY must point to the owner's policy file. helper");
+  assert.equal(typeof (await askOnce({ command: join(c.root, "nothing"), args: [], env: {} }, { env: process.env, platform: process.platform })), "string");
+});
+
 test("another page or another key never moves into a gate that is set up", async () => {
   const c = computer();
   await c.run(DO);
@@ -312,6 +353,10 @@ test("--check reads it all back, the last lines of the log in plain words, and s
   writeFileSync(log, `${[lines[0], lines[2]].join("\n")}\n`);
   assert.match((await c.run("--check")).last, /^STOP: The log's chain is broken at line 2/);
   writeFileSync(log, "");
+  const settings = readFileSync(c.files[0]);
+  writeFileSync(c.files[0], JSON.stringify({ mcpServers: { other: OTHER } }));
+  assert.match((await c.run("--check")).last, /^STOP: agent-referee-gate-helper isn't in Claude's settings/);
+  writeFileSync(c.files[0], settings);
   unlinkSync(c.program);
   assert.match((await c.run("--check")).last, /^STOP: agent-referee-gate-helper names a program that isn't there/);
 });
@@ -379,6 +424,7 @@ function client(entry, env) {
   return {
     ask,
     call: async (name, args) => (await ask("tools/call", { name, arguments: args })).structuredContent,
+    kill: () => child.kill(),
     end: () => new Promise((done) => { child.once("exit", done); child.stdin.end(); }),
   };
 }
@@ -391,12 +437,15 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   for (const dep of ["agent-referee-client", "undici"]) cpSync(realpathSync(join(REPO, "node_modules", dep)), join(modules, dep), { recursive: true });
   const made = certificate();
   writeFileSync(join(c.root, "ca.pem"), made.cert);
-  const records = [];
+  // One live approval from the start, so the setup's own try meets a signature too.
+  const now = Date.now();
+  const approval = (target) => signDoc({ format: "agent-referee-owner-approval-v2", type: "approval", member: "helper", action: "deploy", target, target_sha256: null, policy_version: "1", issued_at: iso(now), expires_at: iso(now + 900_000), nonce: hex(16), max_uses: 1 }, page);
+  const records = [approval("another-step")];
   const server = createServer(made, (req, res) => {
     const body = req.url === "/pubkey" ? { public_key: page.pub } : req.url === "/approvals" ? { approvals: records } : null;
     res.writeHead(body ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(body));
   });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  await new Promise((done) => server.listen(0, "localhost", done)); // whichever address that name has here
   t.after(() => server.close());
   const address = `https://localhost:${server.address().port}`;
   const { HOME, ...sys } = Object.fromEntries(["PATH", "SYSTEMROOT", "SYSTEMDRIVE", "HOME", "TEMP", "TMP"].filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
@@ -404,7 +453,7 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   const terminal = (...line) => new Promise((done) => execFile(process.execPath, [c.program, "setup", ...line], { env: { ...env, NODE_EXTRA_CA_CERTS: join(c.root, "ca.pem") } }, (e, out, err) => done({ code: e?.code ?? 0, out, err })));
 
   const look = await terminal("--page", address, "--seats", "helper");
-  assert.equal(look.code, 0, look.out + look.err);
+  assert.deepEqual([look.code, look.err], [0, ""], look.out);
   assert.match(look.out, new RegExp(`^The gate: version ${GATE_VERSION.replaceAll(".", "\\.")}, in `));
   const done = await terminal("--page", address, "--seats", "helper", "--key", idOf(page));
   assert.equal(done.code, 0, done.out + done.err);
@@ -412,15 +461,16 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   t.diagnostic(`What the terminal says on ${process.platform}:\n${look.out}\n${done.out}`);
 
   const chat = client(c.json(c.files[0]).mcpServers["agent-referee-gate-helper"], env);
+  t.after(() => chat.kill()); // a check that fails below leaves no gate running
   assert.equal((await chat.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "a test", version: "1" } })).serverInfo.name, "agent-referee-gate");
   const step = { action: "deploy", target: "setup-test" };
   const no = await chat.call("check_action", step);
-  assert.deepEqual([no.allowed, no.summary], [false, 'Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target. Ask the owner; only an approval signed with the owner\'s key opens it.']);
-  const now = Date.now();
-  records.push(signDoc({ format: "agent-referee-owner-approval-v2", type: "approval", member: "helper", ...step, target_sha256: null, policy_version: "1", issued_at: iso(now), expires_at: iso(now + 900_000), nonce: hex(16), max_uses: 1 }, page));
+  assert.equal(no.allowed, false);
+  assert.match(no.summary, /^Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target \(approval [0-9a-f]{8} is for target "another-step", not this one\)\. Ask the owner;/);
+  records.push(approval(step.target));
   const yes = await chat.call("check_action", step);
   const twice = await chat.call("check_action", step);
-  assert.deepEqual([yes.allowed, twice.allowed, /used up/.test(twice.summary)], [true, false, true], twice.summary);
+  assert.deepEqual([yes.allowed, twice.allowed, twice.reasons.some((r) => /is used up/.test(r))], [true, false, true], twice.summary);
   t.diagnostic(`What the chat gets: ${no.summary}\n${yes.summary}\n${twice.summary}`);
   await chat.end();
 

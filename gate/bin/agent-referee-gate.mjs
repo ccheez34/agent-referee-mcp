@@ -37,6 +37,7 @@ if (cmd === undefined) {
     }
   })();
 } else if (cmd === "setup") {
+  process.removeAllListeners("warning"); // Node 18 warns when a signature is checked, which would only puzzle a person here
   import("../src/setup.mjs").then(async ({ setup }) => {
     process.exitCode = await setup(rest);
   });

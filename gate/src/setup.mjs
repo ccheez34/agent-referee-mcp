@@ -367,7 +367,9 @@ export function askOnce(entry, { env, platform }) {
       try {
         answer = JSON.parse(String(out));
       } catch {}
-      const said = String(err).replace(/^\[agent-referee-gate\] /, "").trim().split("\n")[0].slice(0, 400);
+      // The gate's own line, not one that Node may put before it (Node 18 warns when a signature is checked).
+      const lines = String(err).split(/\r?\n/);
+      const said = (/^\[agent-referee-gate\] (.*)$/.exec(lines.find((l) => l.startsWith("[agent-referee-gate] ")) ?? "")?.[1] ?? lines.find((l) => l.trim()) ?? "").slice(0, 400);
       done(answer?.allowed === false && answer?.owner_only === true && e?.code === 1 && /no approval from the owner fits|has frozen his approvals page/.test(said) ? null : said || `it ended with ${e?.code ?? e?.signal ?? "no answer"}`);
     });
   });
