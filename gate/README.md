@@ -47,7 +47,7 @@ node C:\owner-gate\node_modules\agent-referee-mcp\gate\bin\agent-referee-gate.mj
 ```
 It ends with `LOOKED: nothing was changed.` If it ends with STOP, that line says what to mend.
 
-**3. Set it up.** On your phone, open your page's address with `/pubkey` at its end, and read the 16 characters after `key_id`. Quit Claude: right-click its icon beside the clock, then Quit. Closing the window isn't enough. Then run the line of step 2 again, with `--key` and those 16 characters at its end. It ends with `READY: first your page, as the line above says; then open Claude again and ask for the test step.`
+**3. Set it up.** On your phone, open your page's address with `/pubkey` at its end, and read the 16 characters after `key_id`. Quit Claude: right-click its icon beside the clock, then Quit. Closing the window isn't enough. Then run the line of step 2 again, with `--key` and those 16 characters at its end. They are the fingerprint of the page's key: the key itself never leaves the page, and this computer gets only its public half. It ends with `READY: first your page, as the line above says; then open Claude again and ask for the test step.`
 
 **4. Tell your page.** On your phone, on your page: type your token at the top, then under "Policy" the version and the members that the line before READY names, and press "Set it". Without this, the page signs nothing.
 
@@ -61,7 +61,7 @@ If the chat has no such tool, quit Claude by its icon and open it again.
 
 **6. The same step with your yes.** On your phone: choose the seat `helper` (the page calls a chat a seat) and the action `deploy`, type the target `setup-test`, and press "Sign this approval". If the two lists are empty, press "Show them" first. Send your chat the message of step 5 again: now it is allowed, once. Send it a third time: not allowed, because the approval is used up. The page goes on showing the approval until its time is up: only the gate knows that it was used.
 
-**7. See it for yourself,** without asking a chat: the line of step 2, with only `setup --check` after the file's name. It shows the gate's own log, with your questions in it (the first line is the setup's own try), and ends with `READY: the gate is set up, and its log is whole.`
+**7. See it for yourself,** without asking a chat: the line of step 2, with only `setup --check` after the file's name. It shows the gate's own log (the setup's own try for each chat first, then your questions), and ends with `READY: the gate is set up, and its log is whole.`
 
 **What is on your computer now:** the folder `C:\owner-gate` (the gate, its rules in `policy.json`, its log and used approvals in `state`), one entry for each chat in Claude's settings, and beside those a copy of the settings as they were. The settings file is in one of several places on Windows, and Claude's own "Edit Config" button may open one that Claude doesn't read, so the setup looks in all of them.
 
