@@ -35,7 +35,7 @@ For one person whose chats run in the Claude desktop app, with one chat or sever
 - your phone, with that page open
 - Node 18.17 or newer: `node --version` in PowerShell (on a Mac: in Terminal) shows yours. If there is none, take the LTS version from nodejs.org, then open a new window.
 
-**1. Put the gate in a folder of its own.** Never connect this folder, or the whole drive, to a chat. In PowerShell, not as administrator:
+**1. Put the gate in a folder of its own.** Never connect this folder to a chat, or one that holds it: the whole drive, or your home folder on a Mac. In PowerShell, not as administrator:
 ```powershell
 npm.cmd install --prefix C:\owner-gate --save-exact agent-referee-mcp@0.8.7
 ```
