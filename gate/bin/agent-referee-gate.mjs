@@ -4,6 +4,7 @@
 //   agent-referee-gate check <action> <target> [target_sha256] [--dry-run]
 // Exit 0 only when allowed (an allowed check spends one use of the owner's approval, unless --dry-run);
 // 1 when not allowed; 2 when the gate can't run (settings, policy). The reason goes to stderr; stdout gets one JSON line.
+// For its owner, in a terminal of his own: agent-referee-gate setup (src/setup.mjs says how).
 import { main, loadGateConfig, buildGateTools } from "../src/server.mjs";
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -35,7 +36,11 @@ if (cmd === undefined) {
       process.exit(1);
     }
   })();
+} else if (cmd === "setup") {
+  import("../src/setup.mjs").then(async ({ setup }) => {
+    process.exitCode = await setup(rest);
+  });
 } else {
-  process.stderr.write(`[agent-referee-gate] Unknown command "${String(cmd).slice(0, 40)}". Use no arguments for the MCP server, or: check <action> <target> [target_sha256] [--dry-run]\n`);
+  process.stderr.write(`[agent-referee-gate] Unknown command "${String(cmd).slice(0, 40)}". Use no arguments for the MCP server, or: check <action> <target> [target_sha256] [--dry-run], or: setup (for its owner, in a terminal of his own)\n`);
   process.exit(2);
 }

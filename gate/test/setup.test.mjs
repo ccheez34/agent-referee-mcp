@@ -1,0 +1,434 @@
+// The setup command (src/setup.mjs), on stand-in folders: what it writes, what it refuses, and that a refusal, a look and
+// a second run leave every byte as it was. The last test runs the real command and the real gate against a stand-in page
+// over https, step by step as the README has it.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { claudeIsOpen, readArguments, setup, withServers } from "../src/setup.mjs";
+import { loadPolicy, sha256OfText } from "../src/policy.mjs";
+import { GATE_VERSION } from "../src/server.mjs";
+import { forger, hex, iso, keypair, referee, signDoc, testRoot } from "./helpers.mjs";
+
+const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const PAGE = "https://owner-approvals.example.test";
+const page = keypair();
+const idOf = (key) => createHash("sha256").update(Buffer.from(key.pub, "base64")).digest("hex").slice(0, 16);
+const SECRET = "sk-made-up-value-of-another-server";
+const OTHER = { command: "npx", args: ["-y", "other"], env: { OTHER_TOKEN: SECRET } };
+
+/** Answers as the approvals page does. */
+const answers = ({ key = page.pub, pubkey, approvals = { approvals: [] }, status = 200 } = {}) => async (url) => {
+  const [code, body] = url === `${PAGE}/pubkey` ? [200, pubkey ?? { public_key: key, key_id: "not used", algorithm: "Ed25519" }] : url === `${PAGE}/approvals` ? [status, approvals] : [404, {}];
+  return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: code });
+};
+
+const COPY = "Claude-Data/claude_pzs8sxrjxfjjc";
+/** A stand-in computer: a home folder with the app's settings in it, and the gate's folder with the package's place in it. */
+function computer({ platform = "win32", settings = { [COPY]: { mcpServers: { other: OTHER }, theme: "dark" } }, folder = "owner-gate" } = {}) {
+  const root = realpathSync(mkdtempSync(join(testRoot(), "setup-")));
+  const home = join(root, "Users", "somebody");
+  const env = { LOCALAPPDATA: join(home, "AppData", "Local"), APPDATA: join(home, "AppData", "Roaming"), USERPROFILE: home, PATH: process.env.PATH };
+  const base = platform === "win32" ? env.LOCALAPPDATA : platform === "darwin" ? join(home, "Library", "Application Support") : join(home, ".config");
+  mkdirSync(env.APPDATA, { recursive: true });
+  const files = Object.entries(settings).map(([dir, content]) => {
+    const at = join(base, ...dir.split("/"));
+    mkdirSync(at, { recursive: true });
+    const path = join(at, "claude_desktop_config.json");
+    if (content !== null) writeFileSync(path, typeof content === "string" || Buffer.isBuffer(content) ? content : `${JSON.stringify(content, null, 2)}\n`);
+    return path;
+  });
+  const gate = join(root, ...folder.split("/"));
+  const program = join(gate, "node_modules", "agent-referee-mcp", "gate", "bin", "agent-referee-gate.mjs");
+  mkdirSync(dirname(program), { recursive: true });
+  writeFileSync(program, "// a stand-in\n");
+  writeFileSync(join(gate, "package.json"), "{}\n");
+  const asked = [];
+  const run = async (line, given = {}) => {
+    const said = [];
+    const code = await setup(Array.isArray(line) ? line : line.split(" ").filter(Boolean), {
+      say: (l) => said.push(l), env, platform, home, program, fetchImpl: answers(), isOpen: async () => false,
+      ask: async (entry) => (asked.push(entry), null), ...given,
+    });
+    const text = said.join("\n");
+    // Whatever it says, it can be shown to others: nothing of another server's, and no home folder's name.
+    assert.ok(!text.includes(SECRET) && !text.includes("somebody"), text);
+    return { code, text, last: said.at(-1) };
+  };
+  const all = () => {
+    const seen = {};
+    const walk = (dir) => readdirSync(dir, { withFileTypes: true }).forEach((d) => (d.isDirectory() ? walk(join(dir, d.name)) : (seen[relative(root, join(dir, d.name))] = readFileSync(join(dir, d.name), "latin1"))));
+    walk(root);
+    return seen;
+  };
+  const json = (path) => JSON.parse(readFileSync(path, "utf8"));
+  return { root, env, home, files, gate, program, run, all, json, asked, rules: () => json(join(gate, "policy.json")) };
+}
+const LINE = `--page ${PAGE} --seats helper`;
+const DO = `${LINE} --key ${idOf(page)}`;
+
+test("the line that was typed: seats with or without commas, a key in groups, and nothing it doesn't know", () => {
+  const seats = (...w) => readArguments(["--page", "p", "--seats", ...w])?.seats;
+  assert.deepEqual([seats("a,b"), seats("a", "b"), seats("a,", "b"), seats("a, b")], [["a", "b"], ["a", "b"], ["a", "b"], ["a", "b"]]); // PowerShell makes two words of a,b
+  assert.equal(readArguments("--page p --seats a --key 1A2b 3c4d-5e6f 7a8b".split(" ")).key, "1a2b3c4d5e6f7a8b");
+  assert.deepEqual(readArguments(["--page=https://x/?a=b", "--seats=a"]), { page: "https://x/?a=b", seats: ["a"] });
+  for (const line of ["", "helper", "--page p", "--seats a", "--page p --seats", "--page p --seats a --check", "--check --off", "--check yes", "--off now", "--page p q --seats a", "--page p --page q --seats a", "--page p --seats a --key", "--key k", "--force", "--page p --seats a --constructor", "--settings f"]) {
+    assert.equal(readArguments(line.split(" ").filter(Boolean)), null, line);
+  }
+  assert.deepEqual(readArguments(["--check", "--settings", "C:\\a b\\c.json"]), { check: true, settings: "C:\\a b\\c.json" });
+});
+
+test("the app's settings: our entry goes in and comes out again, and every other byte stays, in every way such a file is written", () => {
+  const mine = { command: "C:\\Program Files\\nodejs\\node.exe", args: ["a\\b"], env: { A: "1" } };
+  const pick = (list) => list[randomBytes(1)[0] % list.length];
+  const value = (d) => pick([() => 'a "quoted" } , { ] text \\ \u00e9 \n', () => -1.5e-7, () => null, () => true, () => "", () => [], () => ({}), () => (d ? [value(d - 1), value(d - 1)] : 0), () => (d ? { [`k ${hex(2)}`]: value(d - 1), 'odd "name" {': value(d - 1) } : "x")])();
+  for (let n = 0; n < 600; n++) {
+    const servers = Object.fromEntries(Array.from({ length: n % 4 }, (_, i) => [pick([`s${i}`, `mcpServers ${i}`, `é${i}`]), { command: "x", env: { K: value(1) } }]));
+    const doc = n % 5 === 0 ? { before: value(2) } : { ...(n % 2 ? { before: value(2) } : {}), mcpServers: servers, ...(n % 3 ? { after: value(2), last: { mcpServers: { inner: 1 } } } : {}) };
+    let text = JSON.stringify(doc, null, pick([0, 1, 2, 4, "\t"])) + pick(["", "\n", " \n\n"]);
+    if (n % 7 === 0) text = text.replace(/\n/g, "\r\n");
+    if (n % 11 === 0) text = `\uFEFF${text}`;
+    const put = withServers(text, { "agent-referee-gate-a": mine, "agent-referee-gate-b": mine });
+    assert.deepEqual(JSON.parse(put.replace(/^\uFEFF/, "")), { ...doc, mcpServers: { ...doc.mcpServers, "agent-referee-gate-a": mine, "agent-referee-gate-b": mine } });
+    assert.equal(withServers(put, { "agent-referee-gate-a": mine }), null, "the same entry again changes nothing");
+    if (text.includes("\r\n")) assert.doesNotMatch(put.replace(/\r\n/g, ""), /\n/);
+    const other = withServers(put, { "agent-referee-gate-a": { ...mine, args: [] } });
+    assert.deepEqual(JSON.parse(other.replace(/^\uFEFF/, "")).mcpServers["agent-referee-gate-a"].args, []);
+    const out = withServers(put, { "agent-referee-gate-a": undefined, "agent-referee-gate-b": undefined });
+    if (Object.keys(doc.mcpServers ?? {}).length) assert.equal(out, text, "taken out again, the file is the old one, byte for byte");
+    else assert.deepEqual(JSON.parse(out.replace(/^\uFEFF/, "")), { ...doc, mcpServers: {} });
+  }
+  assert.deepEqual(JSON.parse(withServers("", { a: mine })), { mcpServers: { a: mine } }); // an empty file, as some installs leave one
+});
+
+test("a first run looks and changes nothing; with the key from the phone it writes the rules and the entry; a second time it changes nothing", async () => {
+  const c = computer();
+  const before = c.all();
+  const look = await c.run(LINE);
+  assert.deepEqual([look.code, look.last], [0, "LOOKED: nothing was changed."], look.text);
+  assert.ok(!look.text.includes(idOf(page)) && !look.text.includes(page.pub), "the key is to be read on the phone, so it isn't shown here");
+  assert.match(look.text, /%LOCALAPPDATA%.Claude-Data.claude_pzs8sxrjxfjjc.claude_desktop_config\.json \(1 other server in it, not touched\)/);
+  assert.deepEqual([c.all(), c.asked.length], [before, 0]);
+
+  const done = await c.run(DO, { now: () => new Date(2027, 0, 13, 9, 5, 7) });
+  assert.deepEqual([done.code, done.last], [0, "READY: open Claude again, and ask your chat for the test step."], done.text);
+  assert.match(done.text, /version {2}1 {2}and members {2}helper /);
+  const text = readFileSync(join(c.gate, "policy.json"), "utf8");
+  const policy = loadPolicy(text, sha256OfText(text));
+  assert.deepEqual([policy.version, policy.members, policy.approval_keys, Object.values(policy.actions).every((a) => a === "owner_only"), Object.keys(policy.actions).length], ["1", ["helper"], [page.pub], true, 10]);
+  const { mcpServers, ...rest } = c.json(c.files[0]);
+  assert.deepEqual([rest, mcpServers.other], [{ theme: "dark" }, OTHER]);
+  const entry = mcpServers["agent-referee-gate-helper"];
+  assert.deepEqual(entry, { command: realpathSync(process.execPath), args: [c.program], env: { GATE_MEMBER: "helper", GATE_POLICY: join(c.gate, "policy.json"), GATE_POLICY_SHA256: policy.sha256, GATE_STATE_DIR: join(c.gate, "state"), GATE_APPROVALS_URL: `${PAGE}/approvals` } });
+  assert.deepEqual(c.asked, [entry], "the gate was started once, by the very entry that Claude gets");
+  assert.equal(readFileSync(`${c.files[0]}.before-gate-20270113-090507`, "latin1"), before[relative(c.root, c.files[0])]);
+
+  const after = c.all();
+  for (const line of [LINE, DO]) {
+    const again = await c.run(line, { isOpen: async () => true }); // nothing to write, so the app may stay open
+    assert.equal(again.code, 0, again.text);
+    assert.deepEqual(c.all(), after);
+  }
+});
+
+test("each refusal says STOP and leaves every byte as it was", async () => {
+  const cases = {
+    "another key_id than the page's": [`${LINE} --key ${idOf(forger)}`, {}, /key_id you typed isn't the one/],
+    "half a key_id": [`${LINE} --key 1a2b`, {}, /16 characters/],
+    "Claude is open": [DO, { isOpen: async () => true }, /still open/],
+    "a seat's name with a space in the page's way": [`--page ${PAGE} --seats a/b --key ${idOf(page)}`, {}, /can't be a seat's name/],
+    "one name twice": [`--page ${PAGE} --seats a A --key ${idOf(page)}`, {}, /same name/],
+    "an address without https": [DO.replace("https:", "http:"), {}, /https/],
+    "an address with a password in it": [DO.replace("https://", "https://a:b@"), {}, /address alone/],
+    "an address with more behind it": [DO.replace(PAGE, `${PAGE}/admin`), {}, /address alone/],
+    "a page that isn't there": [DO, { fetchImpl: async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }); } }, /ENOTFOUND/],
+    "a page that answers with something else": [DO, { fetchImpl: answers({ pubkey: "<html>" }) }, /isn't the page's own/],
+    "a key that anyone could sign for": [DO, { fetchImpl: answers({ key: Buffer.from([1, ...Array(31).fill(0)]).toString("base64") }) }, /usable key/],
+    "a list that can't be read": [DO, { fetchImpl: answers({ status: 503 }) }, /list of approvals can't be read/],
+    "Agent Referee's own key": [DO, { fetchImpl: answers({ key: "vM2GY6ZEYc/omRlIFrzu0TaMGtjHXQtchg9d7lPKkTY=" }) }, /isn't your approvals page/],
+    "a gate of that name in another folder": [DO, {}, /isn't this gate's/, { [COPY]: { mcpServers: { "agent-referee-gate-helper": { command: "node", env: { GATE_STATE_DIR: "/elsewhere" } } } } }],
+    "settings that aren't JSON": [DO, {}, /isn't valid JSON/, { [COPY]: `{"mcpServers": {"other": "${SECRET}",}}` }],
+    "settings as a list": [DO, {}, /usual form/, { [COPY]: "[]" }],
+    "mcpServers as a list": [DO, {}, /usual form/, { [COPY]: { mcpServers: [] } }],
+    "mcpServers twice": [DO, {}, /twice/, { [COPY]: '{"mcpServers": {}, "mcpServers": {"a": {}}}' }],
+    "settings saved as UTF-16": [DO, {}, /UTF-8/, { [COPY]: Buffer.from("\uFEFF{}", "utf16le") }],
+    "no Claude on this computer": [DO, {}, /open it once/, {}],
+    "a settings file that isn't there": [`${DO} --settings nowhere.json`, {}, /isn't there/],
+  };
+  for (const [what, [line, given, why, settings]] of Object.entries(cases)) {
+    const c = computer(settings ? { settings } : {});
+    const before = c.all();
+    const r = await c.run(line, given);
+    assert.equal(r.code, 1, `${what}: ${r.text}`);
+    assert.match(r.last, /^STOP: /, what);
+    assert.match(r.last, why, what);
+    assert.deepEqual(c.all(), before, what);
+  }
+  const unknown = await computer().run("--please");
+  assert.deepEqual([unknown.code, unknown.text.startsWith("Use one of:")], [2, true]);
+});
+
+test("the gate's folder has to be one of its own, where chats aren't usually let in", async () => {
+  for (const [folder, why] of [["Documents/owner-gate", /Documents/], ["npm-cache/_npx/0a1b", /folder of its own/]]) {
+    const c = computer({ folder });
+    const r = await c.run(DO);
+    assert.deepEqual([r.code, existsSync(join(c.gate, "policy.json"))], [1, false]);
+    assert.match(r.last, why);
+  }
+  const c = computer();
+  writeFileSync(join(c.gate, "index.js"), "");
+  assert.match((await c.run(DO)).last, /^STOP: .*holds something else/);
+  const clone = await c.run(DO, { program: join(REPO, "gate", "bin", "agent-referee-gate.mjs") });
+  assert.match(clone.last, /^STOP: .*folder of its own/);
+});
+
+test("every settings file that is there gets the entries, since Windows installs differ in the one they read", async () => {
+  const old = { mcpServers: { other: OTHER } };
+  const c = computer({ settings: { [COPY]: null, "Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude": old, "Packages/Elsewhere_x/LocalCache/Roaming/Claude": old, "Claude-3p": null } });
+  mkdirSync(join(c.env.APPDATA, "Claude"));
+  const r = await c.run(DO);
+  assert.equal(r.code, 0, r.text);
+  const has = (p) => existsSync(p) && Object.keys(c.json(p).mcpServers).includes("agent-referee-gate-helper");
+  // The likeliest place gets a file even where it has none yet; another place only where a file is there; another app's never.
+  assert.deepEqual([...c.files.map(has), has(join(c.env.APPDATA, "Claude", "claude_desktop_config.json"))], [true, true, false, false, false]);
+  for (const [platform, dir] of [["darwin", "Claude"], ["linux", "Claude"]]) {
+    const other = computer({ platform, settings: { [dir]: old } });
+    assert.equal((await other.run(DO)).code, 0);
+    assert.deepEqual(Object.keys(other.json(other.files[0]).mcpServers), ["other", "agent-referee-gate-helper"]);
+  }
+  const named = computer({ settings: { [COPY]: old, "Somewhere else": old } });
+  assert.equal((await named.run([...DO.split(" "), "--settings", named.files[1]])).code, 0);
+  assert.deepEqual(named.files.map((f) => Object.keys(named.json(f).mcpServers).length), [1, 2]);
+});
+
+test("a new seat brings a new version of the rules; an old seat can't be dropped by leaving it out", async () => {
+  const c = computer();
+  await c.run(DO);
+  const before = c.all();
+  const left = await c.run(DO.replace("helper", "second"));
+  assert.match(left.last, /^STOP: .*didn't name: helper/);
+  assert.deepEqual(c.all(), before);
+  const r = await c.run(DO.replace("helper", "helper second"));
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.text, /version {2}2 {2}and members {2}helper, second /);
+  assert.deepEqual([c.rules().version, c.rules().members, c.json(join(c.gate, "policy-1.json")).members], ["2", ["helper", "second"], ["helper"]]);
+  const { mcpServers } = c.json(c.files[0]);
+  const pin = sha256OfText(readFileSync(join(c.gate, "policy.json"), "utf8"));
+  assert.deepEqual(["helper", "second"].map((s) => mcpServers[`agent-referee-gate-${s}`].env.GATE_POLICY_SHA256), [pin, pin]);
+});
+
+test("what the owner added to an entry by hand stays, and his network's certificate file goes along", async () => {
+  const c = computer();
+  await c.run(DO);
+  const s = c.json(c.files[0]);
+  s.mcpServers["agent-referee-gate-helper"] = { ...s.mcpServers["agent-referee-gate-helper"], disabled: false, env: { ...s.mcpServers["agent-referee-gate-helper"].env, MINE: "1" } };
+  writeFileSync(c.files[0], JSON.stringify(s));
+  await c.run(DO.replace("helper", "helper second"), { env: { ...c.env, NODE_EXTRA_CA_CERTS: "/net/ca.pem" } });
+  const e = c.json(c.files[0]).mcpServers["agent-referee-gate-helper"];
+  assert.deepEqual([e.disabled, e.env.MINE, e.env.NODE_EXTRA_CA_CERTS], [false, "1", "/net/ca.pem"]);
+});
+
+test("rules that something changed after the setup are never taken on, and are read out before the owner starts over with them", async () => {
+  const c = computer();
+  await c.run(DO);
+  const mine = readFileSync(join(c.gate, "policy.json"), "utf8");
+  writeFileSync(join(c.gate, "policy.json"), JSON.stringify({ ...JSON.parse(mine), actions: { ...JSON.parse(mine).actions, merge: "open" }, approval_keys: [page.pub, forger.pub], budgets: { daily_usd: { helper: 5 } } }));
+  const before = c.all();
+  for (const line of [LINE, DO, DO.replace("helper", "helper second"), "--check"]) {
+    const r = await c.run(line);
+    assert.equal(r.code, 1, line);
+    assert.match(r.last, /^STOP: .*something changed them/, line);
+    assert.deepEqual(c.all(), before, line);
+  }
+  assert.equal((await c.run("--off")).code, 0);
+  assert.match((await c.run(LINE)).text, /They say more than the setup's own rules do: no yes of yours is needed for merge; 2 keys can sign approvals; seats may reserve money each day\. Go on only if you wrote that\./);
+  unlinkSync(join(c.gate, "policy.json"));
+  await c.run(DO);
+  unlinkSync(join(c.gate, "policy.json"));
+  assert.match((await c.run(DO)).last, /^STOP: .*took them away/);
+});
+
+test("a run that ended half-way is taken up again from the rules that were in force", async () => {
+  const c = computer();
+  await c.run(DO);
+  const one = readFileSync(join(c.gate, "policy.json"), "utf8");
+  // As if the computer went off right after the new rules were written: Claude's settings still name the old ones.
+  writeFileSync(join(c.gate, "policy-1.json"), one);
+  writeFileSync(join(c.gate, "policy.json"), JSON.stringify({ ...JSON.parse(one), version: "2", members: ["helper", "second"] }));
+  const r = await c.run(DO.replace("helper", "helper third"));
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.text, /stopped half-way/);
+  assert.deepEqual([c.rules().version, c.rules().members], ["2", ["helper", "third"]]);
+});
+
+test("a gate that doesn't answer as it should leaves Claude's settings and the rules in force alone", async () => {
+  const c = computer();
+  const settings = readFileSync(c.files[0], "latin1");
+  const first = await c.run(DO, { ask: async () => "Cannot find package 'x'." });
+  assert.match(first.last, /^STOP: .*Cannot find package 'x'\. Claude's settings weren't changed\.$/);
+  assert.equal(readFileSync(c.files[0], "latin1"), settings);
+  await c.run(DO);
+  const rules = readFileSync(join(c.gate, "policy.json"), "latin1");
+  const written = readFileSync(c.files[0], "latin1");
+  assert.equal((await c.run(DO.replace("helper", "helper second"), { ask: async () => "no" })).code, 1);
+  assert.deepEqual([readFileSync(join(c.gate, "policy.json"), "latin1"), readFileSync(c.files[0], "latin1")], [rules, written]);
+});
+
+test("another page or another key never moves into a gate that is set up", async () => {
+  const c = computer();
+  await c.run(DO);
+  const before = c.all();
+  const other = "https://owner-approvals.other.test";
+  const elsewhere = async (url) => answers({ key: forger.pub })(url.replace(other, PAGE));
+  assert.match((await c.run(`--page ${PAGE} --seats helper --key ${idOf(forger)}`, { fetchImpl: answers({ key: forger.pub }) })).last, /^STOP: .*another key/);
+  assert.match((await c.run(`--page ${other} --seats helper --key ${idOf(forger)}`, { fetchImpl: elsewhere })).last, /^STOP: .*another page/);
+  assert.match((await c.run("--check", { fetchImpl: answers({ key: forger.pub }) })).last, /^STOP: .*another key/);
+  assert.deepEqual(c.all(), before);
+  await c.run("--off");
+  assert.match((await c.run(`--page ${other} --seats helper --key ${idOf(forger)}`, { fetchImpl: elsewhere })).last, /^STOP: .*another key/);
+});
+
+test("--check reads it all back, the last lines of the log in plain words, and says when something is wrong", async () => {
+  const c = computer();
+  assert.match((await c.run("--check")).last, /^STOP: No gate is set up/);
+  await c.run(DO);
+  const empty = await c.run("--check");
+  assert.deepEqual([empty.code, empty.last], [0, "READY: the gate is set up, and its log is whole."], empty.text);
+  const lines = [];
+  const line = (o) => lines.push(JSON.stringify({ at: "2027-01-13T17:02:00.000Z", member: "helper", prev: lines.length ? sha256OfText(lines.at(-1)) : "0".repeat(64), ...o }));
+  line({ action: "deploy", target: "\u001b[2J\u0007wiped", allowed: false });
+  line({ action: "deploy", target: "setup-test", allowed: false, dry_run: true });
+  line({ action: "deploy", target: "setup-test", allowed: true, approval_nonce: "1a2b3c4d5e6f" });
+  mkdirSync(join(c.gate, "state"));
+  const log = join(c.gate, "state", "decisions.jsonl");
+  writeFileSync(log, `${lines.join("\n")}\n`);
+  const r = await c.run("--check");
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.text, /3 lines:\n {2}2027-01-13 \d\d:\d\d {2}helper {2}deploy {2}\?\[2J\?wiped {2}NO\n.* {2}setup-test {2}NO \(only asked, nothing used up\)\n.* {2}YES, by your approval 1a2b3c4d\n/);
+  writeFileSync(log, `${[lines[0], lines[2]].join("\n")}\n`);
+  assert.match((await c.run("--check")).last, /^STOP: The log's chain is broken at line 2/);
+  writeFileSync(log, "");
+  unlinkSync(c.program);
+  assert.match((await c.run("--check")).last, /^STOP: agent-referee-gate-helper names a program that isn't there/);
+});
+
+test("--off takes out this gate's entries and nothing else, and keeps the folder", async () => {
+  const c = computer();
+  const settings = readFileSync(c.files[0], "latin1");
+  await c.run(DO.replace("helper", "one two three"));
+  const folder = readdirSync(c.gate);
+  const open = await c.run("--off", { isOpen: async () => true });
+  assert.match(open.last, /^STOP: Claude is still open/);
+  const off = await c.run("--off", { now: () => new Date(2027, 1, 1) });
+  assert.deepEqual([off.code, off.last], [0, "OFF: open Claude again. From now on nothing asks for your approval here."], off.text);
+  assert.equal(readFileSync(c.files[0], "latin1"), settings);
+  assert.deepEqual(readdirSync(c.gate), folder);
+  assert.match((await c.run("--off")).last, /^OFF: no entry of this gate/);
+  assert.equal((await c.run(DO.replace("helper", "one two three"))).code, 0, "and it can be set up again");
+});
+
+test("whether Claude is open is asked of the system, and a question that fails is no answer", async () => {
+  assert.equal(claudeIsOpen({ platform: "linux", env: {} }), null);
+  const here = await claudeIsOpen({ platform: process.platform, env: process.env });
+  assert.equal(here, process.platform === "linux" ? null : false);
+  if (process.platform !== "win32") assert.equal(await claudeIsOpen({ platform: "win32", env: { SYSTEMROOT: "/nowhere" } }), null);
+});
+
+// ---------- the real command, the real gate, a stand-in page over https ----------
+/** A certificate for localhost, made here and thrown away with the test (DER by hand, so no other program is needed). */
+function certificate() {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const der = (tag, ...parts) => {
+    const body = Buffer.concat(parts.map((p) => Buffer.from(p)));
+    const length = body.length < 128 ? [body.length] : body.length < 256 ? [0x81, body.length] : [0x82, body.length >> 8, body.length & 255];
+    return Buffer.concat([Buffer.from([tag, ...length]), body]);
+  };
+  const oid = (h) => der(6, Buffer.from(h, "hex"));
+  const name = der(48, der(49, der(48, oid("550403"), der(12, Buffer.from("a made-up page")))));
+  const time = (ms) => der(24, Buffer.from(iso(ms).replace(/[-:T]|\.\d+/g, "")));
+  const algorithm = der(48, oid("2a8648ce3d040302"));
+  const extension = (id, value) => der(48, oid(id), der(4, value));
+  const body = der(48, der(160, der(2, [2])), der(2, [1, ...randomBytes(8)]), algorithm, name, der(48, time(Date.now() - 3_600_000), time(Date.now() + 86_400_000)), name, publicKey.export({ format: "der", type: "spki" }),
+    der(163, der(48, extension("551d13", der(48, der(1, [255]))), extension("551d11", der(48, der(130, Buffer.from("localhost")))))));
+  const whole = der(48, body, algorithm, der(3, [0], sign("sha256", body, privateKey)));
+  return { cert: `-----BEGIN CERTIFICATE-----\n${whole.toString("base64").replace(/.{64}/g, "$&\n")}\n-----END CERTIFICATE-----\n`, key: privateKey.export({ format: "pem", type: "pkcs8" }) };
+}
+
+/** Starts a server by its entry, as an MCP client does, and returns a function that calls one of its tools. */
+function client(entry, env) {
+  const child = spawn(entry.command, entry.args, { env: { ...env, ...entry.env }, stdio: ["pipe", "pipe", "inherit"] });
+  const waiting = new Map();
+  let rest = "";
+  child.stdout.on("data", (d) => {
+    const parts = (rest + d).split("\n");
+    rest = parts.pop();
+    for (const p of parts.filter(Boolean)) {
+      const m = JSON.parse(p);
+      waiting.get(m.id)?.(m.result ?? m.error);
+    }
+  });
+  let id = 0;
+  const ask = (method, params) => new Promise((done) => {
+    waiting.set(++id, done);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  });
+  return {
+    ask,
+    call: async (name, args) => (await ask("tools/call", { name, arguments: args })).structuredContent,
+    end: () => new Promise((done) => { child.once("exit", done); child.stdin.end(); }),
+  };
+}
+
+test("from zero, step by step: the package in a folder of its own, setup, then a step without a yes, with one, and once more", { timeout: 240_000 }, async (t) => {
+  const c = computer({ platform: process.platform === "win32" ? "win32" : "linux", settings: { [process.platform === "win32" ? COPY : "Claude"]: { mcpServers: { other: OTHER } } } });
+  // The package and the two that it brings in, as an install puts them.
+  const modules = join(c.gate, "node_modules");
+  for (const part of ["gate", "src", "package.json"]) cpSync(join(REPO, part), join(modules, "agent-referee-mcp", part), { recursive: true });
+  for (const dep of ["agent-referee-client", "undici"]) cpSync(realpathSync(join(REPO, "node_modules", dep)), join(modules, dep), { recursive: true });
+  const made = certificate();
+  writeFileSync(join(c.root, "ca.pem"), made.cert);
+  const records = [];
+  const server = createServer(made, (req, res) => {
+    const body = req.url === "/pubkey" ? { public_key: page.pub } : req.url === "/approvals" ? { approvals: records } : null;
+    res.writeHead(body ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(body));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const address = `https://localhost:${server.address().port}`;
+  const { HOME, ...sys } = Object.fromEntries(["PATH", "SYSTEMROOT", "SYSTEMDRIVE", "HOME", "TEMP", "TMP"].filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
+  const env = { ...sys, HOME: c.home, LOCALAPPDATA: c.env.LOCALAPPDATA, APPDATA: c.env.APPDATA, USERPROFILE: c.home };
+  const terminal = (...line) => new Promise((done) => execFile(process.execPath, [c.program, "setup", ...line], { env: { ...env, NODE_EXTRA_CA_CERTS: join(c.root, "ca.pem") } }, (e, out, err) => done({ code: e?.code ?? 0, out, err })));
+
+  const look = await terminal("--page", address, "--seats", "helper");
+  assert.equal(look.code, 0, look.out + look.err);
+  assert.match(look.out, new RegExp(`^The gate: version ${GATE_VERSION.replaceAll(".", "\\.")}, in `));
+  const done = await terminal("--page", address, "--seats", "helper", "--key", idOf(page));
+  assert.equal(done.code, 0, done.out + done.err);
+  assert.match(done.out, /READY: open Claude again, and ask your chat for the test step\.\s*$/);
+  t.diagnostic(`What the terminal says on ${process.platform}:\n${look.out}\n${done.out}`);
+
+  const chat = client(c.json(c.files[0]).mcpServers["agent-referee-gate-helper"], env);
+  assert.equal((await chat.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "a test", version: "1" } })).serverInfo.name, "agent-referee-gate");
+  const step = { action: "deploy", target: "setup-test" };
+  const no = await chat.call("check_action", step);
+  assert.deepEqual([no.allowed, no.summary], [false, 'Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target. Ask the owner; only an approval signed with the owner\'s key opens it.']);
+  const now = Date.now();
+  records.push(signDoc({ format: "agent-referee-owner-approval-v2", type: "approval", member: "helper", ...step, target_sha256: null, policy_version: "1", issued_at: iso(now), expires_at: iso(now + 900_000), nonce: hex(16), max_uses: 1 }, page));
+  const yes = await chat.call("check_action", step);
+  const twice = await chat.call("check_action", step);
+  assert.deepEqual([yes.allowed, twice.allowed, /used up/.test(twice.summary)], [true, false, true], twice.summary);
+  t.diagnostic(`What the chat gets: ${no.summary}\n${yes.summary}\n${twice.summary}`);
+  await chat.end();
+
+  const back = await terminal("--check");
+  assert.equal(back.code, 0, back.out + back.err);
+  t.diagnostic(back.out);
+  assert.match(back.out, /4 lines:\r?\n.*setup-own-try {2}NO \(only asked.*\r?\n.*setup-test {2}NO\r?\n.*setup-test {2}YES, by your approval [0-9a-f]{8}\r?\n.*setup-test {2}NO\r?\nREADY: /);
+  const off = await terminal("--off");
+  assert.deepEqual([off.code, Object.keys(c.json(c.files[0]).mcpServers)], [0, ["other"]], off.out + off.err);
+  assert.ok(statSync(join(c.gate, "state", "decisions.jsonl")).size > 0);
+});

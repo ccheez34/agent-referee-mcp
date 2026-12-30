@@ -16,6 +16,12 @@ From 0.8.6. Brings agent-referee-client 0.13.2.
 - **The gate says so too, and still opens nothing.** `check_action`, `run_step` and `active_batch` answer that the owner's
   signatures can't be checked on this computer, that it says nothing against the approval, and that nothing was spent.
   The decision log's line has `why: "signature unchecked"`. `submit_done` says the same of a receipt.
+- **The gate can be set up with one command,** for chats in the Claude desktop app, on Windows first: `agent-referee-gate
+  setup` ([step by step](gate/README.md#on-your-own-computer-step-by-step)). It looks first and changes nothing, then
+  writes the gate's rules, starts the gate once to see it refuse, and puts one entry for each chat into Claude's settings,
+  with a copy of the old ones beside them. `setup --check` reads it back and shows the log in plain words; `setup --off`
+  takes the entries out again. It stops where a mistake would open something: a page whose key isn't the one on your
+  phone, rules that something changed since, a folder that chats are usually let into.
 - **A wallet can pay on Node 18 too.** `x402-fetch` 1.2.0 asks for a global `crypto`, which Node 18 lacks. A paid review
   stopped there with `Dynamic require of "crypto" is not supported`, before anything was paid, and still counted against
   the day's limit.

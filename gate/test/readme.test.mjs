@@ -61,3 +61,16 @@ test("every link inside the README leads to one of its headings", () => {
 test("the gate says its package's version", () => {
   assert.equal(GATE_VERSION, JSON.parse(read("../../package.json")).version);
 });
+
+test("the steps for one's own computer name this very version, and quote what the setup and the gate really say", async () => {
+  const steps = part("## On your own computer, step by step", "## The tools");
+  const code = read("../src/setup.mjs");
+  assert.deepEqual([...steps.matchAll(/agent-referee-mcp@([\d.]+)/g)].map((m) => m[1]), [GATE_VERSION]);
+  const quoted = [...steps.matchAll(/`((?:LOOKED|READY|OFF): [^`]+)`/g)].map((m) => m[1]);
+  assert.equal(quoted.length, 3);
+  for (const q of quoted) assert.ok(code.includes(`"${q}"`), q);
+  for (const word of ["--page", "--seats", "--key", "--check", "--off"]) assert.ok(steps.includes(word) && code.includes(`setup --page <address> --seats <names> --key`), word);
+  const g = await gate({ member: "3.0" });
+  const no = (await g.call("check_action", { action: "deploy", target: "setup-test" })).summary;
+  assert.ok(no.startsWith(/> (Not allowed: .+)/.exec(steps)[1]), no);
+});

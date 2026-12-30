@@ -9,6 +9,8 @@ It comes with the npm package `agent-referee-mcp`, as a second command, `agent-r
 - mark work as done without the evidence that your policy asks for
 - jump a lock or a budget
 
+**To set it up for your own chats in the Claude desktop app,** go to [On your own computer, step by step](#on-your-own-computer-step-by-step).
+
 **That holds only for an agent that has to go through the gate.** What makes it go through (a sandbox, hooks, a service that has a lock of its own) isn't in this folder: see [What the gate can't do alone](#what-the-gate-cant-do-alone).
 
 **What it holds:** no key that can sign an approval, so it can refuse and allow, never approve. If your policy lists `steps`, it also reads the key of such a step (a publish or deploy token), from a file that you keep out of every agent's reach, and uses it only for a run that you approved.
@@ -23,6 +25,56 @@ It comes with the npm package `agent-referee-mcp`, as a second command, `agent-r
 | **Approvals page** | Whatever shows you a request, signs your yes with your key and serves the signed records over https. Any service that writes [the approval record](#the-approval-record-agent-referee-owner-approval-v2) will do. Ours is in [agent-referee-server](https://github.com/ccheez34/agent-referee-server), folder `owner-approvals` |
 | **Receipt** | A signed record from Agent Referee: of a stamp (L0), of a commit or its checks (L1), or of a review by three AI models (L2) |
 | **State folder** | Where the gate keeps what it has decided: used approvals, locks, spends, its log |
+
+## On your own computer, step by step
+
+For one person whose chats run in the Claude desktop app, with one chat or several. Windows first. On a Mac the same lines work with `npm` in place of `npm.cmd` and `~/owner-gate` in place of `C:\owner-gate`; nobody has tried them there yet. It takes about 15 minutes.
+
+**You need:**
+- your [approvals page](https://github.com/ccheez34/agent-referee-server/tree/main/owner-approvals), already up, and its address
+- your phone, with that page open
+- Node 18.17 or newer: `node --version` in PowerShell shows yours. If there is none, take the LTS version from nodejs.org, then open a new PowerShell.
+
+**1. Put the gate in a folder of its own.** Never connect this folder, or the whole drive, to a chat. In PowerShell, not as administrator:
+```powershell
+npm.cmd install --prefix C:\owner-gate --save-exact agent-referee-mcp@0.8.7
+```
+(`npm.cmd`, not `npm`: many Windows computers block the other one.)
+
+**2. Look first.** This line changes nothing. Put in your page's address, and a short name for each chat that will use the gate (up to 10 letters; for three chats: `--seats one two three`):
+```powershell
+node C:\owner-gate\node_modules\agent-referee-mcp\gate\bin\agent-referee-gate.mjs setup --page https://owner-approvals.YOURNAME.workers.dev --seats helper
+```
+It ends with `LOOKED: nothing was changed.` If it ends with STOP, that line says what to mend.
+
+**3. Set it up.** On your phone, open your page's address with `/pubkey` at its end, and read the 16 characters after `key_id`. Quit Claude: right-click its icon beside the clock, then Quit. Closing the window isn't enough. Then run the line of step 2 again, with `--key` and those 16 characters at its end. It ends with `READY: open Claude again, and ask your chat for the test step.`
+
+**4. Tell your page.** On your phone, on your page, under "Policy": type the version and the members that the line before READY names, and press "Set it". Without this, the page signs nothing.
+
+**5. A step without your yes.** Open Claude and write to your chat:
+> Call check_action of agent-referee-gate-helper with action deploy and target setup-test, and show me its summary as it is. It's a test: deploy nothing.
+
+The gate says no:
+> Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target.
+
+If the chat has no such tool, quit Claude by its icon and open it again.
+
+**6. The same step with your yes.** On your phone: type your token, press "Show them", choose the seat `helper` and the action `deploy`, type the target `setup-test`, and press "Sign this approval". Send your chat the message of step 5 again: now it is allowed, once. Send it a third time: not allowed, because the approval is used up.
+
+**7. See it for yourself,** without asking a chat: the line of step 2, with only `setup --check` after the file's name. It shows the gate's own log, your three questions in it, and ends with `READY: the gate is set up, and its log is whole.`
+
+**What is on your computer now:** the folder `C:\owner-gate` (the gate, its rules in `policy.json`, its log and used approvals in `state`), one entry for each chat in Claude's settings, and beside those a copy of the settings as they were. The settings file is in one of several places on Windows, and Claude's own "Edit Config" button may open one that Claude doesn't read, so the setup looks in all of them.
+
+**Later:**
+- **One more chat:** steps 2 to 4 again, with every name, the old ones too. The rules get the next version number, and approvals signed before it stop counting.
+- **A newer gate:** quit Claude, then step 1 with the new version. Nothing else changes.
+- **Other rules** (money, open actions, [steps with a key](#steps-the-gate-runs-with-a-key-it-holds-steps)): `setup --off`, change `policy.json` and its `version`, then steps 2 to 4. A gate whose `policy.json` was changed any other way doesn't start.
+- **Take it off again:** quit Claude, run it with `setup --off`, and open Claude. It takes the gate's entries out and leaves everything else in Claude's settings as it is. Then delete the folder `C:\owner-gate` yourself, once you don't need its log.
+
+**What this gate stops, and what it doesn't:**
+- It answers the chat that asks it. A chat that never asks isn't stopped, unless the step needs a key that only the gate holds ([`steps`](#steps-the-gate-runs-with-a-key-it-holds-steps)). So your rules have to say: ask before every such step.
+- A chat in the cloud can't change the gate, because it reaches only the folders that you connect. Claude starts the gate under your own Windows account, so whatever else runs there as you can change it: an agent with a shell on this computer, a connector with one, a chat that controls your screen. Other accounts on this computer can change the folder too, by Windows' own default for a new folder on `C:\`.
+- Every chat sees every chat's gate, and the gate can't tell which of them asks. Give each chat the name of its own.
 
 ## The tools
 
@@ -111,6 +163,8 @@ No arguments, read only. For teams that keep their rules in versions: you activa
 | `GATE_APPROVALS_URL` or `GATE_APPROVALS_FILE` | The approvals record: the full address that the approvals page serves it at (https only), or a file. Its integrity comes from the signatures, so whoever can write the record can delete approvals (they stop working) but can't make one. **Use the URL for real use.** With a file, someone who can write it can also delete a revocation before any gate has read it, and that reopens the approval. Once a gate has seen a revocation, it remembers it in the state folder for good. A file is for tests, or for a folder the sessions can't write. |
 
 **These settings are the gate's root of trust.** The entry or environment that carries them must be as unwritable to the sessions as the policy file: a session that could edit `GATE_MEMBER` would act under another seat's name; one that could point `GATE_STATE_DIR` at an empty folder would forget every used approval and every sticking canary failure; one that could re-pin a loosened policy with its own sha256 would loosen the gate (the pin stops an edit without a re-pin, not a re-pin). Only the owner writes them.
+
+**As a setup, for you alone,** in a terminal of your own: `agent-referee-gate setup` ([above](#on-your-own-computer-step-by-step)). It exits 0 when its last line starts with LOOKED, READY or OFF, 1 with STOP, and 2 for a line that it doesn't know.
 
 Start: `npx -y -p agent-referee-mcp@<version> agent-referee-gate` (stdio), or `node gate/bin/agent-referee-gate.mjs` from a clone. It needs Node 18.17 or newer. On a computer that can't check an Ed25519 signature it opens no owner-only step, and its answer says that the signatures couldn't be checked, not that one is bad. It refuses to start, with the reason on stderr, when a setting is missing, the policy's sha256 differs from the pinned one, the policy is loose (below), `GATE_MEMBER` isn't listed, or an approval key is also a receipt key.
 
@@ -242,7 +296,7 @@ It uses the same envelope as a receipt, `{payload, signature, algorithm: "Ed2551
 
 ## Installing it, in order
 
-Nothing in this folder installs anything, and an install is itself on the owner-only list. So each step below is yours, on files you have checked. Until the last one, the gate can refuse, but its "allowed" means nothing to your agents yet.
+The general way, for any client and for sandboxes and hooks; for chats in the Claude desktop app, [the steps above](#on-your-own-computer-step-by-step) do parts 1 to 4 for you. An install is itself on the owner-only list. So each step below is yours, on files you have checked. Until the last one, the gate can refuse, but its "allowed" means nothing to your agents yet.
 
 1. **Decide where the gate runs:** beside the sessions as a local server, one entry for each seat, or hosted. Create the state folder (`GATE_STATE_DIR`) where the account that the sessions run under can't read or write, and the gate's can. Create `canary.decoy_dir` the same way. The settings themselves (the MCP entry, or the environment that a hook's `check` runs with) live where only you can write them.
 2. **Set up the approvals page** and read its public key from the page itself (ours answers `GET /pubkey`), never from a session or a message. Keep the page's own token on your phone or in a password manager, never on the computer that the agents use.
