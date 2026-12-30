@@ -89,3 +89,24 @@ jobs:
         run: node test/run-each.mjs test
       - name: Test the gate
         run: node test/run-each.mjs test:gate ${{ matrix.os == 'windows-latest' && 45 || 10 }}
+
+  # The gate's steps for one's own computer, pasted line by line out of its README into Windows PowerShell.
+  readme-on-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
+        run: |
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
+          npm install --no-audit --no-fund
+          git checkout -- package.json
+      - name: Pack both packages, as npm would send them
+        shell: bash
+        run: mkdir packed && npm pack --pack-destination packed && npm pack ./node_modules/agent-referee-client --pack-destination packed && ls packed
+      - name: The README's own lines
+        shell: bash
+        run: node gate/test/readme-on-windows.mjs packed/agent-referee-mcp-*.tgz packed/agent-referee-client-*.tgz

@@ -4,15 +4,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:https";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { askOnce, claudeIsOpen, readArguments, setup, withServers } from "../src/setup.mjs";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { GATE_VERSION } from "../src/server.mjs";
-import { forger, hex, iso, keypair, referee, signDoc, testRoot } from "./helpers.mjs";
+import { forger, hex, iso, keypair, signDoc, testRoot } from "./helpers.mjs";
+import { standInPage } from "./page.mjs";
 
 const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const PAGE = "https://owner-approvals.example.test";
@@ -384,25 +384,6 @@ test("whether Claude is open is asked of the system, and a question that fails i
 });
 
 // ---------- the real command, the real gate, a stand-in page over https ----------
-/** A certificate for localhost, made here and thrown away with the test (DER by hand, so no other program is needed). */
-function certificate() {
-  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const der = (tag, ...parts) => {
-    const body = Buffer.concat(parts.map((p) => Buffer.from(p)));
-    const length = body.length < 128 ? [body.length] : body.length < 256 ? [0x81, body.length] : [0x82, body.length >> 8, body.length & 255];
-    return Buffer.concat([Buffer.from([tag, ...length]), body]);
-  };
-  const oid = (h) => der(6, Buffer.from(h, "hex"));
-  const name = der(48, der(49, der(48, oid("550403"), der(12, Buffer.from("a made-up page")))));
-  const time = (ms) => der(24, Buffer.from(iso(ms).replace(/[-:T]|\.\d+/g, "")));
-  const algorithm = der(48, oid("2a8648ce3d040302"));
-  const extension = (id, value) => der(48, oid(id), der(4, value));
-  const body = der(48, der(160, der(2, [2])), der(2, [1, ...randomBytes(8)]), algorithm, name, der(48, time(Date.now() - 3_600_000), time(Date.now() + 86_400_000)), name, publicKey.export({ format: "der", type: "spki" }),
-    der(163, der(48, extension("551d13", der(48, der(1, [255]))), extension("551d11", der(48, der(130, Buffer.from("localhost")))))));
-  const whole = der(48, body, algorithm, der(3, [0], sign("sha256", body, privateKey)));
-  return { cert: `-----BEGIN CERTIFICATE-----\n${whole.toString("base64").replace(/.{64}/g, "$&\n")}\n-----END CERTIFICATE-----\n`, key: privateKey.export({ format: "pem", type: "pkcs8" }) };
-}
-
 /** Starts a server by its entry, as an MCP client does, and returns a function that calls one of its tools. */
 function client(entry, env) {
   const child = spawn(entry.command, entry.args, { env: { ...env, ...entry.env }, stdio: ["pipe", "pipe", "inherit"] });
@@ -435,19 +416,12 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   const modules = join(c.gate, "node_modules");
   for (const part of ["gate", "src", "package.json"]) cpSync(join(REPO, part), join(modules, "agent-referee-mcp", part), { recursive: true });
   for (const dep of ["agent-referee-client", "undici"]) cpSync(realpathSync(join(REPO, "node_modules", dep)), join(modules, dep), { recursive: true });
-  const made = certificate();
-  writeFileSync(join(c.root, "ca.pem"), made.cert);
   // One live approval from the start, so the setup's own try meets a signature too.
   const now = Date.now();
   const approval = (target) => signDoc({ format: "agent-referee-owner-approval-v2", type: "approval", member: "helper", action: "deploy", target, target_sha256: null, policy_version: "1", issued_at: iso(now), expires_at: iso(now + 900_000), nonce: hex(16), max_uses: 1 }, page);
   const records = [approval("another-step")];
-  const server = createServer(made, (req, res) => {
-    const body = req.url === "/pubkey" ? { public_key: page.pub } : req.url === "/approvals" ? { approvals: records } : null;
-    res.writeHead(body ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(body));
-  });
-  await new Promise((done) => server.listen(0, "localhost", done)); // whichever address that name has here
+  const { address, server } = await standInPage({ key: page, records, certificateFile: join(c.root, "ca.pem") });
   t.after(() => server.close());
-  const address = `https://localhost:${server.address().port}`;
   const { HOME, ...sys } = Object.fromEntries(["PATH", "SYSTEMROOT", "SYSTEMDRIVE", "HOME", "TEMP", "TMP"].filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
   const env = { ...sys, HOME: c.home, LOCALAPPDATA: c.env.LOCALAPPDATA, APPDATA: c.env.APPDATA, USERPROFILE: c.home };
   const terminal = (...line) => new Promise((done) => execFile(process.execPath, [c.program, "setup", ...line], { env: { ...env, NODE_EXTRA_CA_CERTS: join(c.root, "ca.pem") } }, (e, out, err) => done({ code: e?.code ?? 0, out, err })));
