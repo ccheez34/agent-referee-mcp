@@ -99,6 +99,18 @@ test("verify_receipt, a match's acknowledgments: a bad one is bad, one that can'
   assert.match(both.summary, /^NOT valid /);
 });
 
+test("verify_receipt, a match: beside a good receipt, an acknowledgment whose check stops isn't passed over", async () => {
+  const call = await tools(), receipt = signDoc(KINDS.match.payload), ack = signDoc({ type: "ack", match_id: KINDS.match.payload.match_id, step: "submit", seat: "buyer" });
+  const good = await call("verify_receipt", { receipt, acks: [ack] });
+  // The checks stop when the acknowledgment's signature is read; the receipt's own has been checked by then.
+  const stopping = { payload: ack.payload, algorithm: ack.algorithm, public_key: ack.public_key, get signature() { ed25519.off(); return ack.signature; } };
+  const r = await call("verify_receipt", { receipt, acks: [stopping] }).finally(() => ed25519.on());
+  assert.deepEqual([good.ok, good.signature_valid, good.problems.length], [true, true, 0], JSON.stringify(good.problems));
+  assert.deepEqual([r.ok, r.problems.length], [false, 1], JSON.stringify(r.problems));
+  assert.match(r.problems[0], /^The signature of at least one acknowledgment couldn't be checked on this computer: /);
+  assert.match(r.summary, /^NOT CHECKED: /);
+});
+
 const teamReview = (over = {}) => {
   const p = { ...fixtures.review_3, funding: "team", payer: null, network: null, ...over };
   return { review_id: p.review_id, tier: p.tier, result: p.result, votes: p.votes, receipt: signDoc(p), team: { usable_now: "$9.00" } };
@@ -185,3 +197,29 @@ test("no file of the package counts on a global crypto (Node 18 has none), and G
   assert.match(readFileSync(new URL(".github/workflows/tests.yml", root), "utf8"), new RegExp(`^ +node: \\["${oldest}\\.0", `, "m"));
   assert.match(readFileSync(new URL("README.md", root), "utf8"), new RegExp(`You need \\[Node\\.js\\]\\([^)]+\\) ${oldest} or newer`));
 });
+
+// ---- a wallet payment with the real x402-fetch where there is no global crypto (Node 18): a made-up key, no network
+test("a wallet pays through the real x402-fetch where there's no global crypto (Node 18)", async () => {
+  const { execFileSync } = await import("node:child_process"), { pathToFileURL, fileURLToPath } = await import("node:url");
+  const tools = pathToFileURL(fileURLToPath(new URL("../src/tools.mjs", import.meta.url))).href;
+  const code = `Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true, writable: true });
+    const { defaultPayingFetch } = await import(${JSON.stringify(tools)}), sent = [];
+    const ask = { x402Version: 1, accepts: [{ scheme: "exact", network: "base", maxAmountRequired: "50000", resource: "https://example.test/review", description: "a review", mimeType: "application/json", payTo: "0x" + "1".repeat(40), maxTimeoutSeconds: 60, asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", extra: { name: "USD Coin", version: "2" } }] };
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const baseFetch = async (url, init) => { const paid = new Headers(init?.headers ?? {}).has("X-PAYMENT"); sent.push(paid ? "paid" : "asked"); return paid ? json(200, {}) : json(402, ask); };
+    const { randomBytes } = await import("node:crypto");
+    const { fetch } = await defaultPayingFetch("0x" + randomBytes(32).toString("hex"), 300000, { baseFetch });
+    const r = await fetch("https://example.test/review", { method: "POST", body: "{}" });
+    console.log(JSON.stringify([r.status, sent]));`;
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", code], { encoding: "utf8", cwd: fileURLToPath(new URL("..", import.meta.url)) })), [200, ["asked", "paid"]]);
+});
+
+// ---- whoever hands over a receipt can't choose that its bad signature reads as "couldn't be checked"
+for (const [kind, { payload, held }] of Object.entries(KINDS))
+  test(`verify_receipt, ${kind}: a forged receipt that is nested thousands of levels deep is NOT valid, never "not checked"`, async () => {
+    const call = await tools(), forged = signDoc(payload, forger, service.pub);
+    const deep = { ...forged, payload: { ...forged.payload, extra: JSON.parse("[".repeat(6000) + "]".repeat(6000)) } };
+    const r = await call("verify_receipt", { receipt: deep, ...held });
+    assert.deepEqual([r.ok, r.signature_valid, "unchecked" in r], [false, false, false], r.summary);
+    assert.match(r.summary, /^NOT valid/);
+  });

@@ -108,3 +108,20 @@ test("uncheckable: the client's two codes and nothing else; sortRecords passes i
   assert.equal(uncheckable({ code: "no_web_crypto", message: "No crypto. " }), "No crypto");
   for (const e of [null, undefined, new Error("x"), { code: "ENOENT", message: "x" }, "signature_check_unavailable"]) assert.equal(uncheckable(e), null);
 });
+
+test("a record nested thousands of levels deep that names the owner's key: not signed, and it doesn't shut the gate for a good approval beside it", async () => {
+  const levels = 6000, deep = "[".repeat(levels) + "]".repeat(levels);
+  const good = approval(), forged = approval({}, forger, pinnedPolicy().approval_keys[0]);
+  const file = join(testRoot(), `deep-${hex(4)}.json`);
+  const write = (records) => writeFile(file, JSON.stringify({ approvals: records }).replaceAll('"@@"', deep), { mode: 0o600 });
+  await write([{ ...forged, payload: { ...forged.payload, extra: "@@" } }]);
+  const g = await gate({ approvalsFile: file });
+  const alone = await g.call("check_action", ask);
+  assert.deepEqual([alone.allowed, "approvals" in alone, /not signed by the owner's approval key/.test(alone.summary)], [false, false, true], JSON.stringify(alone));
+  await write([{ ...forged, payload: { ...forged.payload, extra: "@@" } }, good]);
+  assert.equal((await g.call("check_action", ask)).allowed, true);
+  assert.equal(await usesOf(g, good), 1);
+  const rc = checksReceipt({ key: forger, envelopeKey: pinnedPolicy().receipt_keys[0] });
+  const done = await g.call("submit_done", { kind: "merge", subject: { repo: REPO, sha: SHA }, receipts: [{ ...rc, payload: { ...rc.payload, extra: JSON.parse(deep) } }] });
+  assert.match(JSON.stringify(done.unmet), /the signature doesn't check out against the gate's pinned receipt key/);
+});
