@@ -257,10 +257,11 @@ async function writeSettings(plans, ctx) {
 }
 const kept = (copies) => (copies.length ? ` The old settings are kept in ${copies.join(" and ")} .` : "");
 
+const howToQuit = ({ platform }) => (platform === "darwin" ? "choose Quit Claude in the menu with its name, at the top left of the screen" : "right-click its icon beside the clock, then Quit");
 /** Stops while the app is open: it keeps its settings in mind and may write them over ours. */
 async function mustBeClosed(ctx) {
   const open = await ctx.isOpen(ctx);
-  if (open) stop('Claude is still open, and it may write over its settings. Right-click its icon beside the clock, choose Quit, and run this line again. (A terminal that runs "claude" counts too: close it.)');
+  if (open) stop(`Claude is still open, and it may write over its settings. Quit it (${howToQuit(ctx)}) and run this line again. A terminal that runs "claude" can count too: close it.`);
   if (open === null && ctx.platform !== "linux") ctx.say("It can't be seen whether Claude is open: make sure that it is closed.");
 }
 
@@ -284,12 +285,25 @@ function pageAddress(typed) {
 }
 const keyId = (key) => createHash("sha256").update(Buffer.from(key, "base64")).digest("hex").slice(0, 16);
 
+/** What to say when this computer's clock and the page's aren't the same, as with a wrong time zone; or null. The gate
+ * goes by the latest time that it has seen, so one start with a clock that runs ahead, the setup's own try too, makes it
+ * take every fresh approval for one that has run out, also after the clock was set right. */
+function clockProblem(served, now) {
+  const minutes = Math.round(Math.abs(now - served) / 60_000);
+  if (!(minutes > 2)) return null; // two minutes is what the gate lets pass; and an answer without a time says nothing
+  const [h, m] = [Math.floor(minutes / 60), minutes % 60];
+  const much = [h && `${h} hour${h === 1 ? "" : "s"}`, m && `${m} minute${m === 1 ? "" : "s"}`].filter(Boolean).join(" and ");
+  return `This computer's clock is ${much} ${now > served ? "ahead of" : "behind"} your page's. Set it right first, and its time zone, then run this line again: the gate tells by the time whether a yes of yours still counts.`;
+}
+
 /** Reads the page's key and its list, as the gate will. Says what is wrong with either. */
-async function readPage(page, { fetchImpl }) {
+async function readPage(page, { fetchImpl, now }) {
   let key;
+  let served;
   try {
     const r = await fetchImpl(`${page}/pubkey`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw Object.assign(new Error(), { code: `it answered ${r.status}` });
+    served = Date.parse(r.headers.get("date") ?? "");
     key = JSON.parse((await r.text()).slice(0, 10_000))?.public_key;
   } catch (e) {
     const why = e instanceof SyntaxError ? "its answer isn't the page's own" : e?.cause?.code ?? e?.code ?? e?.name ?? "error";
@@ -301,7 +315,7 @@ async function readPage(page, { fetchImpl }) {
     if (!e?.frozen) stop(`The page's list of approvals can't be read (${page}/approvals), so the gate would say no to everything.`);
     frozen = true;
   });
-  return { key, frozen };
+  return { key, frozen, clock: clockProblem(served, now().getTime()) };
 }
 
 /** Whether this computer can check a signature like the owner's: tried on a made-up approval, whole and changed. */
@@ -331,7 +345,7 @@ async function gateFolder({ program, platform, env }) {
   const policyPath = join(folder, "policy.json");
   const text = await readRegular(policyPath).catch((e) => (e?.code === "ENOENT" ? null : stop(`The gate's rules (policy.json) can't be read (${e?.code ?? "error"}).`)));
   if (text === null) {
-    const other = (await readdir(folder)).filter((n) => !KEPT.test(n) && !/^(node_modules|package(-lock)?\.json|state|\..*|desktop\.ini)$/i.test(n));
+    const other = (await readdir(folder)).filter((n) => !KEPT.test(n) && !/^(node_modules|package(-lock)?\.json|\..*|desktop\.ini)$/i.test(n));
     if (other.length) stop(`The gate needs a folder of its own, and this one holds ${other.length === 1 ? "something" : `${other.length} things`} else. Install it into a new one: ${install}`);
   }
   return { folder, policyPath, stateDir: join(folder, "state"), policyText: text };
@@ -412,7 +426,8 @@ async function putIn(ctx) {
   const { REFEREE_KEY } = await import("../../src/server.mjs");
   say(`The gate: version ${GATE_VERSION}, in ${ctx.show(g.folder)}`);
   if (!(await canCheckSignatures())) stop("This computer can't check a signature like the ones your page makes, so the gate would never open anything here. A newer Node usually mends that: the LTS version from nodejs.org.");
-  const { key, frozen } = await readPage(page, ctx);
+  const { key, frozen, clock } = await readPage(page, ctx);
+  if (clock) stop(clock);
   say(`Your page: ${page} answers, and has a key.${frozen ? " It is frozen now, so every gate says no until you unfreeze it." : ""}`);
 
   // Rules that are there already keep their key, their page and their seats, and have to be the ones that Claude's
@@ -447,7 +462,7 @@ async function putIn(ctx) {
   for (const f of files) say(`Claude's settings: ${f.shown} (${!f.there ? "not there yet" : others(f) === 0 ? "no other server in it" : `${others(f)} other server${others(f) === 1 ? "" : "s"} in it, not touched`})`);
   if (files.length > 1) say("  Claude reads one of these files, and which one can't be seen from here, so each gets the same entries.");
   say(`The gate's rules: ${!old ? "none yet" : added.length ? `there, version ${old.version}; new: ${added.join(", ")}` : `there, version ${old.version}, for ${old.members.join(", ")}`}`);
-  const more = old ? beyondUsual(old, REFEREE_KEY) : [];
+  const more = old ? beyondUsual(old, REFEREE_KEY, Object.keys(JSON.parse(inForce))) : [];
   if (more.length) say(`  They say more than the setup's own rules do: ${more.join("; ")}. Go on only if you wrote that.`);
   if (certificates) say("Your network's own certificate file (NODE_EXTRA_CA_CERTS) goes into the entries too, since Claude doesn't hand it on by itself.");
   const inPlace = policyText === g.policyText && !plans.length;
@@ -456,7 +471,7 @@ async function putIn(ctx) {
     if (inPlace) return "LOOKED: everything is in place already. To see the log too, run setup --check.";
     const open = await ctx.isOpen(ctx);
     say(`Next: 1. On your phone, open ${page}/pubkey and read the 16 characters after "key_id".`);
-    say(`      2. ${open === false ? "Leave Claude closed" : "Quit Claude: right-click its icon beside the clock, then Quit"}.`);
+    say(`      2. ${open === false ? "Leave Claude closed" : `Quit Claude: ${howToQuit(ctx)}`}.`);
     say("      3. Run the same line again, with this at its end:  --key <those 16 characters>");
     return "LOOKED: nothing was changed.";
   }
@@ -502,8 +517,9 @@ async function rulesInForce(g, entries) {
 }
 const CHANGED = "The gate's rules (policy.json) aren't the ones that it was set up with: something changed them, or took them away. If that wasn't you, don't go on, and find out what did. If it was you, run setup --off and then the setup line again: it says what the rules allow now, before it takes them on.";
 
-/** What rules that are there already say beyond the setup's own, in words. */
-function beyondUsual(p, refereeKey) {
+/** What rules that are there already say beyond the setup's own, in words; a part that has none here, by its name. */
+const TOLD = ["format", "version", "members", "actions", "approval_keys", "receipt_keys", "approval_max_hours", "steps", "budgets"];
+function beyondUsual(p, refereeKey, parts) {
   const open = Object.keys(p.actions).filter((a) => p.actions[a] === "open");
   return [
     open.length && `no yes of yours is needed for ${open.join(", ")}`,
@@ -512,6 +528,7 @@ function beyondUsual(p, refereeKey) {
     p.approval_max_hours > 24 && `an approval may last ${p.approval_max_hours} hours`,
     Object.keys(p.steps).length && `the gate itself runs ${Object.keys(p.steps).join(", ")}`,
     (p.budgets.default_daily_usd > 0 || Object.values(p.budgets.daily_usd).some((v) => v > 0)) && "seats may reserve money each day",
+    ...parts.filter((n) => !TOLD.includes(n)).map((n) => `a part that the setup never writes, ${n.replace(/[^\x20-\x7e]/g, "?").slice(0, 40)}`),
   ].filter(Boolean);
 }
 
@@ -548,7 +565,7 @@ async function check(ctx) {
   say(`Claude's settings: ${policy.members.map((m) => ENTRY + m).join(", ")}, each with the right rules.`);
   if (pages.size !== 1) stop("The entries in Claude's settings name different pages. Run setup --off, then the setup line again.");
   const page = pageAddress([...pages][0]);
-  const { key, frozen } = await readPage(page, ctx);
+  const { key, frozen, clock } = await readPage(page, ctx);
   if (!policy.approval_keys.includes(key)) stop(`${page} has another key now than the gate's rules name, so no approval from it counts here.`);
   say(`Your page: ${page} answers, with the same key.${frozen ? " It is frozen now, so every gate says no until you unfreeze it." : ""}`);
   const log = await readRegular(join(g.stateDir, "decisions.jsonl")).catch((e) => (e?.code === "ENOENT" ? "" : stop(`The gate's log can't be read (${e?.code ?? "error"}).`)));
@@ -556,6 +573,7 @@ async function check(ctx) {
   say(`The gate's log: ${lines.length} line${lines.length === 1 ? "" : "s"}${lines.length > 20 ? ", the last 20:" : lines.length ? ":" : ""}`);
   for (const l of lines.slice(-20)) say(`  ${logLine(l)}`);
   if (broken.length) stop(`The log's chain is broken at line ${broken[0]}: a line was changed or taken out by something other than the gate.`);
+  if (clock) stop(clock);
   return "READY: the gate is set up, and its log is whole.";
 }
 

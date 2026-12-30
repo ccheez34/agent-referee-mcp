@@ -28,26 +28,33 @@ It comes with the npm package `agent-referee-mcp`, as a second command, `agent-r
 
 ## On your own computer, step by step
 
-For one person whose chats run in the Claude desktop app, with one chat or several. Windows first. On a Mac the same lines work with `npm` in place of `npm.cmd` and `~/owner-gate` in place of `C:\owner-gate`; nobody has tried them there yet. About 15 minutes; nobody has timed it.
+For one person whose chats run in the Claude desktop app, with one chat or several, on Windows or on a Mac. About 15 minutes; nobody has timed it. The lines are tried on both at every change, without the app.
 
 **You need:**
 - your [approvals page](https://github.com/ccheez34/agent-referee-server/tree/main/owner-approvals), already up, its address, and the names that you gave your chats there
 - your phone, with that page open
-- Node 18.17 or newer: `node --version` in PowerShell shows yours. If there is none, take the LTS version from nodejs.org, then open a new PowerShell.
+- Node 18.17 or newer: `node --version` in PowerShell (on a Mac: in Terminal) shows yours. If there is none, take the LTS version from nodejs.org, then open a new window.
 
 **1. Put the gate in a folder of its own.** Never connect this folder, or the whole drive, to a chat. In PowerShell, not as administrator:
 ```powershell
 npm.cmd install --prefix C:\owner-gate --save-exact agent-referee-mcp@0.8.7
 ```
-(`npm.cmd`, not `npm`: many Windows computers block the other one.)
+(`npm.cmd`, not `npm`: many Windows computers block the other one.) On a Mac, in Terminal:
+```zsh
+npm install --prefix ~/owner-gate --save-exact agent-referee-mcp@0.8.7
+```
 
 **2. Look first.** This line changes nothing. Put in your page's address, and the name of each chat that will use the gate, up to 10 letters each (for three chats: `--seats one two three`):
 ```powershell
 node C:\owner-gate\node_modules\agent-referee-mcp\gate\bin\agent-referee-gate.mjs setup --page https://owner-approvals.YOURNAME.workers.dev --seats builder
 ```
+On a Mac:
+```zsh
+node ~/owner-gate/node_modules/agent-referee-mcp/gate/bin/agent-referee-gate.mjs setup --page https://owner-approvals.YOURNAME.workers.dev --seats builder
+```
 It ends with `LOOKED: nothing was changed.` If it ends with STOP, that line says what to mend.
 
-**3. Set it up.** On your phone, open your page's address with `/pubkey` at its end, and read the 16 characters after `key_id`. Quit Claude: right-click its icon beside the clock, then Quit. Closing the window isn't enough. Then run the line of step 2 again, with `--key` and those 16 characters at its end. They are the fingerprint of the page's key: the key itself never leaves the page, and this computer gets only its public half. It ends with `READY: first your page, as the line above says; then open Claude again and ask for the test step.`
+**3. Set it up.** On your phone, open your page's address with `/pubkey` at its end, and read the 16 characters after `key_id`. Quit Claude: right-click its icon beside the clock, then Quit (on a Mac: Quit Claude, in the menu with its name). Closing the window isn't enough. Then run the line of step 2 again, with `--key` and those 16 characters at its end. They are the fingerprint of the page's key: the key itself never leaves the page, and this computer gets only its public half. It ends with `READY: first your page, as the line above says; then open Claude again and ask for the test step.`
 
 **4. Look at your page.** The line before READY names a version and the members: your page has to have the same under "Policy". On your phone, type your token at the top and press "Show them": the line that appears says what it has. If that is something else, type the two under "Policy" and press "Set it".
 
@@ -63,13 +70,13 @@ If the chat has no such tool, quit Claude by its icon and open it again.
 
 **7. See it for yourself,** without asking a chat: the line of step 2, with only `setup --check` after the file's name. It shows the gate's own log (the setup's own try for each chat first, then your questions), and ends with `READY: the gate is set up, and its log is whole.`
 
-**What is on your computer now:** the folder `C:\owner-gate` (the gate, its rules in `policy.json`, its log and used approvals in `state`), one entry for each chat in Claude's settings, and beside those a copy of the settings as they were. The settings file is in one of several places on Windows, and Claude's own "Edit Config" button may open one that Claude doesn't read, so the setup looks in all of them.
+**What is on your computer now:** the folder `C:\owner-gate`, on a Mac `~/owner-gate` (the gate, its rules in `policy.json`, its log and used approvals in `state`), one entry for each chat in Claude's settings, and beside those a copy of the settings as they were. The settings file is in one of several places on Windows, and Claude's own "Edit Config" button may open one that Claude doesn't read, so the setup looks in all of them.
 
 **Later:**
 - **One more chat:** steps 2 to 5 again, with every name, the old ones too. The version goes up by one, on your page too, and approvals signed before it stop counting, though the page still shows them.
 - **A newer gate:** quit Claude, then step 1 with the new version. Nothing else changes.
 - **Other rules** (money, open actions, [steps with a key](#steps-the-gate-runs-with-a-key-it-holds-steps)): `setup --off`, change `policy.json` and its `version`, then steps 2 to 4. A gate whose `policy.json` was changed any other way doesn't start.
-- **Take it off again:** quit Claude, run it with `setup --off`, and open Claude. It takes the gate's entries out and leaves everything else in Claude's settings as it is. Then delete the folder `C:\owner-gate` yourself, once you don't need its log. The copies of Claude's settings stay beside the file, with any keys that other servers keep in there: delete those too when you don't need them.
+- **Take it off again:** quit Claude, run it with `setup --off`, and open Claude. It takes the gate's entries out and leaves everything else in Claude's settings as it is. Then delete the gate's folder yourself, once you don't need its log. The copies of Claude's settings stay beside the file, with any keys that other servers keep in there: delete those too when you don't need them.
 
 **What this gate stops, and what it doesn't:**
 - It answers the chat that asks it. A chat that never asks isn't stopped, unless the step needs a key that only the gate holds ([`steps`](#steps-the-gate-runs-with-a-key-it-holds-steps)). So your rules have to say: ask before every such step.

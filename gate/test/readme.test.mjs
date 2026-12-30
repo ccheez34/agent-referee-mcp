@@ -65,7 +65,11 @@ test("the gate says its package's version", () => {
 test("the steps for one's own computer name this very version, and quote what the setup and the gate really say", async () => {
   const steps = part("## On your own computer, step by step", "## The tools");
   const code = read("../src/setup.mjs");
-  assert.deepEqual([...steps.matchAll(/agent-referee-mcp@([\d.]+)/g)].map((m) => m[1]), [GATE_VERSION]);
+  assert.deepEqual([...steps.matchAll(/agent-referee-mcp@([\d.]+)/g)].map((m) => m[1]), [GATE_VERSION, GATE_VERSION]);
+  // The Mac's two lines are the Windows ones, in a Mac's spelling and nothing else.
+  const lines = (shell) => [...steps.matchAll(new RegExp(`\`\`\`${shell}\\n(.+)\\n\`\`\``, "g"))].map((m) => m[1]);
+  assert.deepEqual(lines("zsh"), lines("powershell").map((l) => l.replace("npm.cmd", "npm").replace(/C:\\\S*/, (path) => path.replace("C:", "~").replaceAll("\\", "/"))));
+  assert.equal(lines("zsh").length, 2);
   const quoted = [...steps.matchAll(/`((?:LOOKED|READY|OFF): [^`]+)`/g)].map((m) => m[1]);
   assert.equal(quoted.length, 3);
   for (const q of quoted) assert.ok(code.includes(`"${q}"`), q);

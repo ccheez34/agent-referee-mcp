@@ -90,10 +90,15 @@ jobs:
       - name: Test the gate
         run: node test/run-each.mjs test:gate ${{ matrix.os == 'windows-latest' && 45 || 10 }}
 
-  # The gate's steps for one's own computer, pasted line by line out of its README into Windows PowerShell.
-  readme-on-windows:
-    runs-on: windows-latest
+  # The gate's steps for one's own computer, pasted line by line out of its README into Windows PowerShell and into a Mac's
+  # Terminal shell. The Mac also runs the gate's own tests, since no other job has one.
+  readme-lines:
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -109,4 +114,7 @@ jobs:
         run: mkdir packed && npm pack --pack-destination packed && npm pack ./node_modules/agent-referee-client --pack-destination packed && ls packed
       - name: The README's own lines
         shell: bash
-        run: node gate/test/readme-on-windows.mjs packed/agent-referee-mcp-*.tgz packed/agent-referee-client-*.tgz
+        run: node gate/test/readme-lines.mjs packed/agent-referee-mcp-*.tgz packed/agent-referee-client-*.tgz
+      - name: The gate's tests, on a Mac
+        if: runner.os == 'macOS'
+        run: npm run test:gate

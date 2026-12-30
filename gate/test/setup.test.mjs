@@ -22,9 +22,9 @@ const SECRET = "sk-made-up-value-of-another-server";
 const OTHER = { command: "npx", args: ["-y", "other"], env: { OTHER_TOKEN: SECRET } };
 
 /** Answers as the approvals page does. */
-const answers = ({ key = page.pub, pubkey, approvals = { approvals: [] }, status = 200 } = {}) => async (url) => {
+const answers = ({ key = page.pub, pubkey, approvals = { approvals: [] }, status = 200, date } = {}) => async (url) => {
   const [code, body] = url === `${PAGE}/pubkey` ? [200, pubkey ?? { public_key: key, key_id: "not used", algorithm: "Ed25519" }] : url === `${PAGE}/approvals` ? [status, approvals] : [404, {}];
-  return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: code });
+  return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: code, headers: date ? { date: date.toUTCString() } : {} });
 };
 
 const COPY = "Claude-Data/claude_pzs8sxrjxfjjc";
@@ -180,6 +180,24 @@ test("each refusal says STOP and leaves every byte as it was", async () => {
   assert.deepEqual([unknown.code, unknown.text.startsWith("Use one of:")], [2, true]);
 });
 
+test("a clock that isn't the page's stops the setup before the gate is started once, since that start would stay in the gate's mind", async () => {
+  const now = Date.now();
+  const at = (minutes) => ({ now: () => new Date(now + minutes * 60_000), fetchImpl: answers({ date: new Date(now) }) });
+  for (const [minutes, said] of [[420, "7 hours ahead of"], [61, "1 hour and 1 minute ahead of"], [4, "4 minutes ahead of"], [-90, "1 hour and 30 minutes behind"]]) {
+    const c = computer();
+    const before = c.all();
+    for (const line of [LINE, DO]) {
+      const r = await c.run(line, at(minutes));
+      assert.equal(r.last, `STOP: This computer's clock is ${said} your page's. Set it right first, and its time zone, then run this line again: the gate tells by the time whether a yes of yours still counts.`);
+      assert.deepEqual([r.code, c.asked, c.all()], [1, [], before], line);
+    }
+  }
+  const c = computer();
+  for (const minutes of [-2, 2, 0]) assert.equal((await c.run(DO, at(minutes))).code, 0, `${minutes} minutes`); // what the gate lets pass
+  const late = await c.run("--check", at(420));
+  assert.match(late.text, /The gate's log: 0 lines\nSTOP: This computer's clock is 7 hours ahead/);
+});
+
 test("the gate's folder has to be one of its own, where chats aren't usually let in", async () => {
   for (const [folder, why] of [["Documents/owner-gate", /Documents/], ["npm-cache/_npx/0a1b", /folder of its own/]]) {
     const c = computer({ folder });
@@ -190,6 +208,9 @@ test("the gate's folder has to be one of its own, where chats aren't usually let
   const c = computer();
   writeFileSync(join(c.gate, "index.js"), "");
   assert.match((await c.run(DO)).last, /^STOP: .*holds something else/);
+  const left = computer(); // a state folder without its rules is no empty start: another gate's times and used approvals stand in it
+  mkdirSync(join(left.gate, "state"));
+  assert.match((await left.run(DO)).last, /^STOP: .*holds something else/);
   const node = join(computer({ settings: {} }).home, "Downloads", "node");
   mkdirSync(dirname(node));
   writeFileSync(node, "");
@@ -209,6 +230,8 @@ test("every settings file that is there gets the entries, since Windows installs
   assert.deepEqual([...c.files.map(has), has(join(c.env.APPDATA, "Claude", "claude_desktop_config.json"))], [true, true, false, false, false]);
   for (const [platform, dir] of [["darwin", "Claude"], ["linux", "Claude"]]) {
     const other = computer({ platform, settings: { [dir]: old } });
+    const look = await other.run(LINE, { isOpen: async () => true });
+    assert.match(look.text, platform === "darwin" ? /2\. Quit Claude: choose Quit Claude in the menu with its name/ : /2\. Quit Claude: right-click its icon/);
     assert.equal((await other.run(DO)).code, 0);
     assert.deepEqual(Object.keys(other.json(other.files[0]).mcpServers), ["other", "agent-referee-gate-builder"]);
   }
@@ -266,7 +289,7 @@ test("rules that something changed after the setup are never taken on, and are r
   const c = computer();
   await c.run(DO);
   const mine = readFileSync(join(c.gate, "policy.json"), "utf8");
-  writeFileSync(join(c.gate, "policy.json"), JSON.stringify({ ...JSON.parse(mine), actions: { ...JSON.parse(mine).actions, merge: "open" }, approval_keys: [page.pub, forger.pub], budgets: { daily_usd: { builder: 5 } } }));
+  writeFileSync(join(c.gate, "policy.json"), JSON.stringify({ ...JSON.parse(mine), actions: { ...JSON.parse(mine).actions, merge: "open" }, approval_keys: [page.pub, forger.pub], budgets: { daily_usd: { builder: 5 } }, clock_skew_seconds: 900 }));
   const before = c.all();
   for (const line of [LINE, DO, DO.replace("builder", "builder second"), "--check"]) {
     const r = await c.run(line);
@@ -275,7 +298,7 @@ test("rules that something changed after the setup are never taken on, and are r
     assert.deepEqual(c.all(), before, line);
   }
   assert.equal((await c.run("--off")).code, 0);
-  assert.match((await c.run(LINE)).text, /They say more than the setup's own rules do: no yes of yours is needed for merge; 2 keys can sign approvals; seats may reserve money each day\. Go on only if you wrote that\./);
+  assert.match((await c.run(LINE)).text, /They say more than the setup's own rules do: no yes of yours is needed for merge; 2 keys can sign approvals; seats may reserve money each day; a part that the setup never writes, clock_skew_seconds\. Go on only if you wrote that\./);
   unlinkSync(join(c.gate, "policy.json"));
   await c.run(DO);
   unlinkSync(join(c.gate, "policy.json"));
@@ -401,7 +424,7 @@ test("--off takes out this gate's entries and nothing else, and keeps the folder
 
 test("the gate's folder is closed to the computer's other accounts, and the owner is told where it can't be", async () => {
   const c = computer();
-  if (process.platform !== "win32") { // on Windows, readme-on-windows.mjs looks at the real thing
+  if (process.platform !== "win32") { // on Windows, readme-lines.mjs looks at the real thing
     assert.equal(await closeFolder(c.gate, { platform: process.platform, env: process.env }), null);
     assert.equal(statSync(c.gate).mode & 0o777, 0o700);
     assert.equal(await closeFolder(c.gate, { platform: "win32", env: { SYSTEMROOT: "/nowhere" } }), "this account's number can't be read");
