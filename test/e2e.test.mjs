@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { startFakeService, fakePayingFetch, serverAvailable, SERVER_DIR } from "./fake-service.mjs";
+import { startFakeService, fakePayingFetch, modelSettings, serverAvailable, SERVER_DIR } from "./fake-service.mjs";
 import { spawnServer, inProcess, tempDir } from "./helpers.mjs";
 import { createServer, loadConfig } from "../src/server.mjs";
 
@@ -266,7 +266,10 @@ test("sealed_review: pays once, returns a checked verdict, saves the receipt, co
 
 test("sealed_review review-3: three companies' votes, majority recomputed, split reported", { skip }, async () => {
   const c = await reviewServer();
-  const answers = { "claude-opus-5-5": "pass", "openai/gpt-6-luna": "fail", "google/gemini-3.7-flash": "needs_changes" };
+  // The three reviewers are the service's own setting, which changes: one of each answer, whoever they are.
+  const models = modelSettings().REVIEW_3_MODELS.split(",");
+  assert.equal(models.length, 3);
+  const answers = { [models[0]]: "pass", [models[1]]: "fail", [models[2]]: "needs_changes" };
   const restore = globalThis.fetch;
   const inner = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -287,7 +290,7 @@ test("sealed_review review-3: three companies' votes, majority recomputed, split
     assert.equal(r.data.verdict, "split");
     assert.ok(r.data.split, "a split explains itself");
     assert.equal(r.data.votes.length, 3);
-    assert.deepEqual(r.data.votes.map((v) => v.model), ["claude-opus-5-5", "openai/gpt-6-luna", "google/gemini-3.7-flash"]);
+    assert.deepEqual(r.data.votes.map((v) => v.model), models);
     assert.equal(r.data.check.ok, true, r.data.check.problems.join(" "));
     assert.equal(r.data.paid.amount, "$0.20");
     assert.match(r.data.summary, /1 pass, 1 needs_changes, 1 fail|1 pass, 1 fail, 1 needs_changes|split/);
