@@ -12,11 +12,12 @@
 // Up to 0.8.4 the tool opened an invite match through POST /team/host/join/<tier>, a route the service never had.
 import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { canonicalJson, RefereeError, sha256Hex, verifySignature } from "agent-referee-client";
+import { canonicalJson, RefereeError, sha256Hex } from "agent-referee-client";
 import { ToolError } from "./protocol.mjs";
 import { validate } from "./validate.mjs";
 import { ReceiptStore, usd } from "./store.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
+import { checked, checkWarning, signatureOf } from "./signed.mjs";
 
 /** Price per seat, in micro-USDC (GET /pricing). The allowance pays both seats. */
 export const JUDGE_SEAT_PRICES = { "judge-2": 200_000, "judge-3": 350_000 };
@@ -173,11 +174,11 @@ function decisionProblems(p, seats) {
  * tier, title, dispute (its message's name), label (of a match the owner approved; "" for none), these rules, positions
  * ([{seat, text}]) and judges. The winner is worked out again from the votes.
  */
-export async function checkJudgement(receipt, { tier, title, dispute, label, rules, positions, panel } = {}, { publicKeys, signed } = {}) {
+export async function checkJudgement(receipt, { tier, title, dispute, label, rules, positions, panel } = {}, { publicKeys, sig } = {}) {
   const p = receipt?.payload && typeof receipt.payload === "object" ? receipt.payload : {};
   const problems = [];
-  if (signed === undefined) signed = await verifySignature(receipt, publicKeys).catch(() => false);
-  if (!signed) problems.push("The receipt's signature doesn't check out against the service's key.");
+  sig ??= await signatureOf(receipt, publicKeys);
+  if (sig.problem) problems.push(sig.problem);
   if (p.type !== "team-judgement") problems.push('The receipt\'s type isn\'t "team-judgement".');
   if (!["judge", "judge-2", "judge-3"].includes(p.tier)) problems.push(`The receipt's tier is ${JSON.stringify(p.tier ?? null).slice(0, 60)}, not a judge tier this version knows.`);
   if (tier !== undefined && p.tier !== tier) problems.push(`The receipt is for ${String(p.tier).slice(0, 40)}, not ${tier}.`);
@@ -202,7 +203,7 @@ export async function checkJudgement(receipt, { tier, title, dispute, label, rul
     if (own.slice(0, 12) !== kind.fingerprint) problems.push("The fingerprint in the receipt's title isn't this match's: the owner's yes was for other judges, rules, positions or another label.");
   }
   problems.push(...decisionProblems(p, seats));
-  return { ok: problems.length === 0, signature_valid: signed, problems, judges };
+  return { ...checked(sig, problems), judges };
 }
 
 /** A judgement's result in one sentence. A receipt someone hands over may be forged, so only a plain label is repeated. */
@@ -308,7 +309,7 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
   const cameTo = (was) => {
     const by = was.member === team.member ? "" : `, played by member ${name(was.member)}`;
     if (was.charge !== "charged") return `job ${name(was.job_id)}${by}, sent ${name(was.sent_at)}: still running, or it never got a clear answer (check team_allowance)`;
-    const end = was.result === "verdict" ? (winnerOf(was) ? `, which ${winnerOf(was)} won` : "") : was.result === "mistrial" ? ", a mistrial" : ", whose receipt didn't check out";
+    const end = was.result === "verdict" ? (winnerOf(was) ? `, which ${winnerOf(was)} won` : "") : was.result === "mistrial" ? ", a mistrial" : was.result === "not_checked" ? ", whose receipt couldn't be checked where it arrived" : ", whose receipt didn't check out"; // "unchecked" in a record of 0.8.6 or older is either
     return `judgement ${name(was.judgement_id)}${end}${by}`;
   };
   /** An earlier match as the answers list it. Of its title the kind and the fingerprint are shown, never the label: those are another session's words. */
@@ -517,8 +518,8 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
     const check = await checkJudgement(r.receipt, { tier: args.tier, title: job.title, rules: args.rules, positions: args.positions, panel: args.panel }, { publicKeys: pinned });
     // Everything shown is read from the signed receipt, never from the answer around it.
     const out = p.outcome ?? {};
-    await settle(job, { charge: "charged", judgement_id: id.slice(0, 64), result: !check.ok ? "unchecked" : out.mistrial ? "mistrial" : "verdict", ...(check.ok && !out.mistrial ? { winner: out.winner } : {}) });
-    const record = { summary: `${args.tier}: ${judgementResult(p)} (${KINDS[job.kind.kind]}) ${job.kind.dispute_message ?? job.kind.label ?? ""}`.trim(), judgement_id: id, tier: args.tier, match_kind: job.kind, title: job.title, outcome: out, receipt: r.receipt, check: { ok: check.ok, problems: check.problems } };
+    await settle(job, { charge: "charged", judgement_id: id.slice(0, 64), result: check.unchecked ? "not_checked" : !check.ok ? "failed" : out.mistrial ? "mistrial" : "verdict", ...(check.ok && !out.mistrial ? { winner: out.winner } : {}) });
+    const record = { summary: `${args.tier}: ${judgementResult(p)} (${KINDS[job.kind.kind]}) ${job.kind.dispute_message ?? job.kind.label ?? ""}`.trim(), judgement_id: id, tier: args.tier, match_kind: job.kind, title: job.title, outcome: out, receipt: r.receipt, check: { ok: check.ok, problems: check.problems, ...(check.unchecked ? { unchecked: check.unchecked } : {}) } };
     let receiptFile = null;
     let saveProblem = null;
     try {
@@ -527,7 +528,7 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
       saveProblem = `Couldn't save the receipt to disk (${String(e?.message ?? e).slice(0, 200)}). Save the receipt from this response yourself: the service keeps no copy.`;
     }
     return {
-      summary: `${check.ok ? "" : "WARNING: the receipt check FAILED (see check.problems); don't rely on this verdict. "}${judgementResult(p)} ${out.mistrial ? "Fix what caused it and agree again before another match, or ask the owner to decide." : "The verdict is advice: the owner decides."}`,
+      summary: `${checkWarning(check, "verdict")}${judgementResult(p)} ${out.mistrial ? "Fix what caused it and agree again before another match, or ask the owner to decide." : "The verdict is advice: the owner decides."}`,
       judgement_id: id,
       tier: args.tier,
       kind: job.kind,
@@ -536,7 +537,7 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
       ...(out.mistrial ? { mistrial: true, mistrial_code: out.mistrial_code ?? null, mistrial_reason: out.mistrial_reason ?? null } : {}),
       tally: out.tally,
       votes: out.votes,
-      check: { ok: check.ok, problems: check.problems },
+      check: { ok: check.ok, problems: check.problems, ...(check.unchecked ? { unchecked: check.unchecked } : {}) },
       ...(typeof p.advisory === "string" ? { advisory: p.advisory } : {}),
       ...(p.human_review ? { human_review: p.human_review } : {}),
       ...(job.earlier.length ? { earlier_matches: job.earlier } : {}),

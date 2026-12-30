@@ -826,3 +826,25 @@ test("every team route this package calls is one the real service has", { skip }
   }
   assert.equal((await fetch(`${svc.url}/team/host/join/judge-3`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 404, "(control) the route this tool called up to 0.8.4");
 });
+
+test("an earlier match whose receipt couldn't be checked here is told apart from one whose receipt is bad", async () => {
+  const { webcrypto } = await import("node:crypto"), subtle = (globalThis.crypto ?? webcrypto).subtle;
+  assert.equal((await (await stub()).call("judge_match", decideArgs())).check.ok, true); // the client has its way to check now
+  const dark = await stub();
+  subtle.verify = async () => { throw new Error("out of memory"); };
+  let first;
+  try {
+    first = await dark.call("judge_match", decideArgs());
+  } finally {
+    delete subtle.verify;
+  }
+  assert.match(first.summary, /^NOT CHECKED: /);
+  await assert.rejects(dark.call("judge_match", decideArgs()), (e) => /whose receipt couldn't be checked/.test(e.message) && !/didn't check out/.test(e.message));
+  const next = await dark.call("judge_match", { ...decideArgs(), action: "prepare" });
+  assert.equal(next.earlier_matches[0].result, "not_checked");
+  const other = generateKeyPairSync("ed25519").privateKey;
+  const bad = await stub((body, path) => { const r = signed(judgement(body, path)); return { receipt: { ...r, signature: sign(null, Buffer.from(canonicalJson(r.payload)), other).toString("base64") } }; });
+  assert.match((await bad.call("judge_match", decideArgs())).summary, /^WARNING: the receipt check FAILED/);
+  await assert.rejects(bad.call("judge_match", decideArgs()), /whose receipt didn't check out/);
+  assert.equal((await bad.call("judge_match", { ...decideArgs(), action: "prepare" })).earlier_matches[0].result, "failed");
+});

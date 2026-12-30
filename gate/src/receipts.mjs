@@ -6,6 +6,7 @@
 //   4. freshness: issued_at (L0), observed_at (L1), created_at (L2) within the window
 //   5. once per gate: accepted receipt ids are recorded and refused the second time (done in tools.mjs)
 import { verifySignature, verifyReviewOutcome } from "agent-referee-client";
+import { uncheckable } from "./approvals.mjs";
 
 export const PROOF_FORMAT = "agent-referee-proof-v1";
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -67,7 +68,13 @@ function ageProblem(timeText, maxAgeMinutes, now, skewMs, label) {
  */
 export async function receiptProblem(receipt, req, subject, { receiptKeys, now, skewMs }) {
   if (!receipt || typeof receipt !== "object" || !receipt.payload) return "not a signed receipt (no payload)";
-  if (!(await verifySignature(receipt, receiptKeys))) return "the signature doesn't check out against the gate's pinned receipt key";
+  let signed;
+  try {
+    signed = await verifySignature(receipt, receiptKeys);
+  } catch (e) {
+    return `its signature couldn't be checked on this computer (${uncheckable(e) ?? String(e?.message ?? e).slice(0, 160)}): that says nothing against the receipt, but the gate accepts only what it has checked`;
+  }
+  if (signed !== true) return "the signature doesn't check out against the gate's pinned receipt key";
   const p = receipt.payload;
 
   if (req.level === "L2") {

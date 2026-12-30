@@ -4,7 +4,7 @@
 // L2 is a review-3 receipt with three "pass" votes; it comes from sealed_review, not from here.
 // A receipt proves a fact. It never stands in for the owner's yes: deploys, payments, deletes, secrets, installing
 // skills or servers, rule changes.
-import { verifySignature } from "agent-referee-client";
+import { checked, signatureOf } from "./signed.mjs";
 
 export const PROOF_FORMAT = "agent-referee-proof-v1";
 export const NEVER_AN_APPROVAL =
@@ -43,8 +43,8 @@ export function proofRequest(args, sha256OfText) {
 export async function checkProof(receipt, { pinned, expect = {} }) {
   const problems = [];
   const p = receipt?.payload ?? {};
-  const signed = await verifySignature(receipt, pinned).catch(() => false);
-  if (!signed) problems.push("The signature doesn't check out against Agent Referee's pinned key: don't rely on this receipt.");
+  const sig = await signatureOf(receipt, pinned);
+  if (sig.problem) problems.push(sig.unchecked ? sig.problem : "The signature doesn't check out against Agent Referee's pinned key: don't rely on this receipt.");
   // The service signs the format as receipt_format (as review-multi-v1 does); a receipt without it isn't one we know.
   if (p.receipt_format !== PROOF_FORMAT || p.type !== "proof") problems.push(`Not a proof receipt this tool knows (receipt_format ${String(p.receipt_format).slice(0, 40)}).`);
   const level = p.level;
@@ -80,9 +80,7 @@ export async function checkProof(receipt, { pinned, expect = {} }) {
   if (expect.check !== undefined && check !== expect.check) problems.push(`This is ${check}, not ${expect.check}.`);
   const time = level === "L1" ? p.observed?.observed_at : p.issued_at;
   return {
-    ok: problems.length === 0,
-    signature_valid: signed,
-    problems,
+    ...checked(sig, problems),
     level,
     check,
     receipt_id: p.receipt_id,

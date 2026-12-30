@@ -1,5 +1,5 @@
-# Runs the package's tests, the gate's tests and the hosted server's tests on Linux and Windows with Node 22, at every
-# push and pull request. The package's end-to-end tests use the public server repo's own code as a stand-in service
+# Runs the package's tests, the gate's tests and the hosted server's tests on Linux and Windows with Node 22, and the
+# package's and the gate's on Node 18.17.0 (the oldest that package.json names), 20 and 24, at every push and pull request. The package's end-to-end tests use the public server repo's own code as a stand-in service
 # (test/fake-service.mjs), and for some its whole app (test/real-service.mjs), so it is checked out beside this one and its
 # packages are installed. Nothing here spends money or needs a secret. Keep the
 # job's name ("test") stable: required checks, once he sets them, name it.
@@ -17,6 +17,7 @@ permissions:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90 # 40 minutes at most by the runs so far; without a limit a test that hangs stands for six hours
     strategy:
       fail-fast: false
       matrix:
@@ -30,8 +31,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install
-        run: npm install --no-audit --no-fund
+      - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
+        run: |
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
+          npm install --no-audit --no-fund
+          git checkout -- package.json
       - name: Install the service's packages (its own app runs in some tests)
         working-directory: server-src
         run: npm install --no-audit --no-fund --omit=dev --ignore-scripts
@@ -48,3 +52,40 @@ jobs:
       - name: Test the hosted server
         working-directory: remote
         run: npm test
+
+  # One file at a time (test/run-each.mjs). Before Node 22.18 the stand-in service's TypeScript needs a loader, tsx, in the
+  # test's own process; the package itself never gets it.
+  other-nodes:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["18.17.0", "20", "24"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ccheez34/agent-referee-server
+          path: server-src
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
+        run: |
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
+          npm install --no-audit --no-fund
+          git checkout -- package.json
+      - name: Install the tests' loader
+        run: npm install --no-save --no-audit --no-fund --ignore-scripts tsx@4.23.18
+      - name: Install the service's packages (its own app runs in some tests)
+        working-directory: server-src
+        run: npm install --no-audit --no-fund --omit=dev --ignore-scripts
+      - name: Test the package
+        env:
+          AGENT_REFEREE_SERVER_DIR: ${{ github.workspace }}/server-src
+          AGENT_REFEREE_SERVER_APP: required
+        run: node test/run-each.mjs test
+      - name: Test the gate
+        run: node test/run-each.mjs test:gate ${{ matrix.os == 'windows-latest' && 45 || 10 }}
