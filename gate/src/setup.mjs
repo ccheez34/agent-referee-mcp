@@ -372,12 +372,13 @@ const HANDED_ON = {
   win32: ["APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PROCESSOR_ARCHITECTURE", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERNAME", "USERPROFILE", "PROGRAMFILES"],
   other: ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"],
 };
+const OWN_TRY = "setup-own-try";
 /** Starts the gate once, as the app will, with a question that has no approval: it has to start, and to say no. Gives
  * back what went wrong, or null. Its target is one that nobody signs, so an approval for another test can't fit it. */
 export function askOnce(entry, { env, platform }) {
   const handed = Object.fromEntries((HANDED_ON[platform] ?? HANDED_ON.other).filter((n) => env[n] !== undefined).map((n) => [n, env[n]]));
   return new Promise((done) => {
-    execFile(entry.command, [...entry.args, "check", "deploy", "setup-own-try", "--dry-run"], { env: { ...handed, ...entry.env }, timeout: 60_000, windowsHide: true }, (e, out, err) => {
+    execFile(entry.command, [...entry.args, "check", "deploy", OWN_TRY, "--dry-run"], { env: { ...handed, ...entry.env }, timeout: 60_000, windowsHide: true }, (e, out, err) => {
       let answer = null;
       try {
         answer = JSON.parse(String(out));
@@ -483,7 +484,7 @@ async function putIn(ctx) {
     throw e;
   }
   say(`Now, on your phone, on your page, under "Policy": version  ${version}  and members  ${rules.members.join(", ")}  (the other two fields stay empty). Press "Set it".`);
-  return "READY: open Claude again, and ask your chat for the test step.";
+  return "READY: first your page, as the line above says; then open Claude again and ask for the test step.";
 }
 
 /** The rules that Claude's settings name: policy.json as it is, or, where a run ended between the two, the copy that it
@@ -549,8 +550,8 @@ async function check(ctx) {
   say(`Your page: ${page} answers, with the same key.${frozen ? " It is frozen now, so every gate says no until you unfreeze it." : ""}`);
   const log = await readRegular(join(g.stateDir, "decisions.jsonl")).catch((e) => (e?.code === "ENOENT" ? "" : stop(`The gate's log can't be read (${e?.code ?? "error"}).`)));
   const { lines, broken } = checkChain(log);
-  say(`The gate's log: ${lines.length} line${lines.length === 1 ? "" : "s"}${lines.length > 5 ? ", the last five:" : lines.length ? ":" : ""}`);
-  for (const l of lines.slice(-5)) say(`  ${logLine(l)}`);
+  say(`The gate's log: ${lines.length} line${lines.length === 1 ? "" : "s"}${lines.length > 20 ? ", the last 20:" : lines.length ? ":" : ""}`);
+  for (const l of lines.slice(-20)) say(`  ${logLine(l)}`);
   if (broken.length) stop(`The log's chain is broken at line ${broken[0]}: a line was changed or taken out by something other than the gate.`);
   return "READY: the gate is set up, and its log is whole.";
 }
@@ -567,7 +568,7 @@ function logLine(text) {
   const when = Number.isNaN(at.getTime()) ? "(no time)" : `${day(at)} ${two(at.getHours())}:${two(at.getMinutes())}`;
   const verdict = e.allowed === true ? "YES" : e.allowed === false ? "NO" : "";
   const by = e.allowed === true && e.approval_nonce ? `, by your approval ${word(e.approval_nonce, 8)}` : "";
-  return `${when}  ${word(e.member, 40)}  ${word(e.action ?? e.tool, 40)}  ${word(e.target, 60)}  ${verdict}${by}${e.dry_run ? " (only asked, nothing used up)" : ""}`.trimEnd();
+  return `${when}  ${word(e.member, 40)}  ${word(e.action ?? e.tool, 40)}  ${word(e.target, 60)}  ${verdict}${by}${e.target === OWN_TRY ? " (the setup's own try)" : e.dry_run ? " (only asked, nothing used up)" : ""}`.trimEnd();
 }
 
 async function takeOut(ctx) {

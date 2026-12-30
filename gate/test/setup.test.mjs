@@ -115,7 +115,7 @@ test("a first run looks and changes nothing; with the key from the phone it writ
   assert.deepEqual([c.all(), c.asked, c.closed], [before, [], []]);
 
   const done = await c.run(DO, { now: () => new Date(2027, 0, 13, 9, 5, 7) });
-  assert.deepEqual([done.code, done.last], [0, "READY: open Claude again, and ask your chat for the test step."], done.text);
+  assert.deepEqual([done.code, done.last], [0, "READY: first your page, as the line above says; then open Claude again and ask for the test step."], done.text);
   assert.match(done.text, /version {2}1 {2}and members {2}helper /);
   const text = readFileSync(join(c.gate, "policy.json"), "utf8");
   const policy = loadPolicy(text, sha256OfText(text));
@@ -354,6 +354,10 @@ test("--check reads it all back, the last lines of the log in plain words, and s
   const r = await c.run("--check");
   assert.equal(r.code, 0, r.text);
   assert.match(r.text, /3 lines:\n {2}2027-01-13 \d\d:\d\d {2}helper {2}deploy {2}\?\[2J\?wiped {2}NO\n.* {2}setup-test {2}NO \(only asked, nothing used up\)\n.* {2}YES, by your approval 1a2b3c4d\n/);
+  while (lines.length < 30) line({ action: "deploy", target: `step-${lines.length}`, allowed: false });
+  writeFileSync(log, `${lines.join("\n")}\n`);
+  const many = await c.run("--check");
+  assert.match(many.text, /30 lines, the last 20:\n.*step-10 {2}NO\n/);
   writeFileSync(log, `${[lines[0], lines[2]].join("\n")}\n`);
   assert.match((await c.run("--check")).last, /^STOP: The log's chain is broken at line 2/);
   writeFileSync(log, "");
@@ -447,7 +451,7 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   assert.match(look.out, new RegExp(`^The gate: version ${GATE_VERSION.replaceAll(".", "\\.")}, in `));
   const done = await terminal("--page", address, "--seats", "helper", "--key", idOf(page));
   assert.equal(done.code, 0, done.out + done.err);
-  assert.match(done.out, /READY: open Claude again, and ask your chat for the test step\.\s*$/);
+  assert.match(done.out, /READY: first your page, as the line above says; then open Claude again and ask for the test step\.\s*$/);
   t.diagnostic(`What the terminal says on ${process.platform}:\n${look.out}\n${done.out}`);
 
   const chat = client(c.json(c.files[0]).mcpServers["agent-referee-gate-helper"], env);
@@ -467,7 +471,7 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   const back = await terminal("--check");
   assert.equal(back.code, 0, back.out + back.err);
   t.diagnostic(back.out);
-  assert.match(back.out, /4 lines:\r?\n.*setup-own-try {2}NO \(only asked.*\r?\n.*setup-test {2}NO\r?\n.*setup-test {2}YES, by your approval [0-9a-f]{8}\r?\n.*setup-test {2}NO\r?\nREADY: /);
+  assert.match(back.out, /4 lines:\r?\n.*setup-own-try {2}NO \(the setup's own try\)\r?\n.*setup-test {2}NO\r?\n.*setup-test {2}YES, by your approval [0-9a-f]{8}\r?\n.*setup-test {2}NO\r?\nREADY: /);
   const off = await terminal("--off");
   assert.deepEqual([off.code, Object.keys(c.json(c.files[0]).mcpServers)], [0, ["other"]], off.out + off.err);
   assert.ok(statSync(join(c.gate, "state", "decisions.jsonl")).size > 0);

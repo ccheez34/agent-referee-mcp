@@ -47,11 +47,11 @@ node C:\owner-gate\node_modules\agent-referee-mcp\gate\bin\agent-referee-gate.mj
 ```
 It ends with `LOOKED: nothing was changed.` If it ends with STOP, that line says what to mend.
 
-**3. Set it up.** On your phone, open your page's address with `/pubkey` at its end, and read the 16 characters after `key_id`. Quit Claude: right-click its icon beside the clock, then Quit. Closing the window isn't enough. Then run the line of step 2 again, with `--key` and those 16 characters at its end. It ends with `READY: open Claude again, and ask your chat for the test step.`
+**3. Set it up.** On your phone, open your page's address with `/pubkey` at its end, and read the 16 characters after `key_id`. Quit Claude: right-click its icon beside the clock, then Quit. Closing the window isn't enough. Then run the line of step 2 again, with `--key` and those 16 characters at its end. It ends with `READY: first your page, as the line above says; then open Claude again and ask for the test step.`
 
-**4. Tell your page.** On your phone, on your page, under "Policy": type the version and the members that the line before READY names, and press "Set it". Without this, the page signs nothing.
+**4. Tell your page.** On your phone, on your page: type your token at the top, then under "Policy" the version and the members that the line before READY names, and press "Set it". Without this, the page signs nothing.
 
-**5. A step without your yes.** Open Claude and write to your chat:
+**5. A step without your yes.** Open Claude and write to your chat (with several chats: to each, with its own name in place of `helper`):
 > Call check_action of agent-referee-gate-helper with action deploy and target setup-test, and show me its summary as it is. It's a test: deploy nothing.
 
 The gate says no:
@@ -59,22 +59,22 @@ The gate says no:
 
 If the chat has no such tool, quit Claude by its icon and open it again.
 
-**6. The same step with your yes.** On your phone: type your token, press "Show them", choose the seat `helper` and the action `deploy`, type the target `setup-test`, and press "Sign this approval". Send your chat the message of step 5 again: now it is allowed, once. Send it a third time: not allowed, because the approval is used up.
+**6. The same step with your yes.** On your phone: choose the seat `helper` (the page calls a chat a seat) and the action `deploy`, type the target `setup-test`, and press "Sign this approval". If the two lists are empty, press "Show them" first. Send your chat the message of step 5 again: now it is allowed, once. Send it a third time: not allowed, because the approval is used up. The page goes on showing the approval until its time is up: only the gate knows that it was used.
 
-**7. See it for yourself,** without asking a chat: the line of step 2, with only `setup --check` after the file's name. It shows the gate's own log, your three questions in it, and ends with `READY: the gate is set up, and its log is whole.`
+**7. See it for yourself,** without asking a chat: the line of step 2, with only `setup --check` after the file's name. It shows the gate's own log, with your questions in it (the first line is the setup's own try), and ends with `READY: the gate is set up, and its log is whole.`
 
 **What is on your computer now:** the folder `C:\owner-gate` (the gate, its rules in `policy.json`, its log and used approvals in `state`), one entry for each chat in Claude's settings, and beside those a copy of the settings as they were. The settings file is in one of several places on Windows, and Claude's own "Edit Config" button may open one that Claude doesn't read, so the setup looks in all of them.
 
 **Later:**
-- **One more chat:** steps 2 to 4 again, with every name, the old ones too. The rules get the next version number, and approvals signed before it stop counting.
+- **One more chat:** steps 2 to 5 again, with every name, the old ones too. The rules get the next version number, and approvals signed before it stop counting, though the page still shows them.
 - **A newer gate:** quit Claude, then step 1 with the new version. Nothing else changes.
 - **Other rules** (money, open actions, [steps with a key](#steps-the-gate-runs-with-a-key-it-holds-steps)): `setup --off`, change `policy.json` and its `version`, then steps 2 to 4. A gate whose `policy.json` was changed any other way doesn't start.
-- **Take it off again:** quit Claude, run it with `setup --off`, and open Claude. It takes the gate's entries out and leaves everything else in Claude's settings as it is. Then delete the folder `C:\owner-gate` yourself, once you don't need its log.
+- **Take it off again:** quit Claude, run it with `setup --off`, and open Claude. It takes the gate's entries out and leaves everything else in Claude's settings as it is. Then delete the folder `C:\owner-gate` yourself, once you don't need its log. The copies of Claude's settings stay beside the file, with any keys that other servers keep in there: delete those too when you don't need them.
 
 **What this gate stops, and what it doesn't:**
 - It answers the chat that asks it. A chat that never asks isn't stopped, unless the step needs a key that only the gate holds ([`steps`](#steps-the-gate-runs-with-a-key-it-holds-steps)). So your rules have to say: ask before every such step.
 - A chat in the cloud can't change the gate, because it reaches only the folders that you connect. Claude starts the gate under your own Windows account, so whatever else runs there as you can change it: an agent with a shell on this computer, a connector with one, a chat that controls your screen. The setup closes the folder to this computer's other accounts, except its administrators.
-- Every chat sees every chat's gate, and the gate can't tell which of them asks. Give each chat the name of its own.
+- Every chat sees every chat's gate, and the gate can't tell which of them asks. So a chat that asks another one's gate can use the other one's approval: that each uses only its own is a rule, not a wall.
 
 ## The tools
 
