@@ -243,7 +243,7 @@ async function writeSettings(plans, ctx) {
       if (file.there && (await readFile(file.path, "utf8")) !== file.text) throw Object.assign(new Error(), { code: "another program changed them just now" });
       const copy = file.there ? await copyBeside(file.path, stamp(ctx.now())) : null;
       done.push({ file, copy });
-      if (file.there) copies.push(basename(copy));
+      if (file.there) copies.push(ctx.show(copy));
       await writeFile(file.path, text, file.there ? {} : { flag: "wx" });
       if ((await readFile(file.path, "utf8")) !== text) throw Object.assign(new Error(), { code: "they read back otherwise" });
     }
@@ -253,9 +253,9 @@ async function writeSettings(plans, ctx) {
     for (const { file, copy } of done) await writeFile(file.path, file.there ? file.text : "{}\n").catch(() => file.there && left.push(`copy ${basename(copy)} over ${file.shown}`));
     stop(`Claude's settings couldn't be written (${e?.code ?? "error"})${left.length ? `, and not all of them could be put back. By hand: ${left.join("; ")}.` : ". They are as they were."}`);
   }
-  return [...new Set(copies)];
+  return copies;
 }
-const beside = (copies) => (copies.length ? ` The old settings are beside them: ${copies.join(", ")}.` : "");
+const kept = (copies) => (copies.length ? ` The old settings are kept in ${copies.join(" and ")} .` : "");
 
 /** Stops while the app is open: it keeps its settings in mind and may write them over ours. */
 async function mustBeClosed(ctx) {
@@ -478,7 +478,7 @@ async function putIn(ctx) {
       if (wrong) stop(`The gate was started once, as Claude will start it (${name}), and it didn't answer as it should: ${wrong} Claude's settings weren't changed.`);
     }
     say("Tried: the gate starts on this computer, and says no to a step that has no yes from you.");
-    if (plans.length) say(`Written: ${names.join(", ")}, in Claude's settings.${beside(await writeSettings(plans, ctx))}`);
+    if (plans.length) say(`Written: ${names.join(", ")}, in Claude's settings.${kept(await writeSettings(plans, ctx))}`);
     else say("Claude's settings have every entry already.");
   } catch (e) {
     // The entries still name the old rules, so those come back: the seats that worked before go on working.
@@ -518,9 +518,9 @@ function beyondUsual(p, refereeKey) {
 /** Keeps the rules that a new version replaces, under their own version's name. A copy from an earlier try is enough. */
 const KEPT = /^policy-[\w.-]{1,64}\.json$/;
 async function keepOldRules(g, version, text) {
-  const kept = join(g.folder, `policy-${version.replace(/[^\w.-]/g, "_")}.json`); // a colon can't stand in a file's name on Windows
-  await writeFile(kept, text, { flag: "wx" }).catch(async (e) => {
-    if (e?.code !== "EEXIST" || (await readRegular(kept)) !== text) stop(`The old rules couldn't be kept beside the new ones (${e?.code ?? "error"}), so nothing was changed.`);
+  const copy = join(g.folder, `policy-${version.replace(/[^\w.-]/g, "_")}.json`); // a colon can't stand in a file's name on Windows
+  await writeFile(copy, text, { flag: "wx" }).catch(async (e) => {
+    if (e?.code !== "EEXIST" || (await readRegular(copy)) !== text) stop(`The old rules couldn't be kept beside the new ones (${e?.code ?? "error"}), so nothing was changed.`);
   });
 }
 
@@ -586,7 +586,7 @@ async function takeOut(ctx) {
   }
   await mustBeClosed(ctx);
   const plans = files.map((file) => ({ file, text: withServers(file.text, Object.fromEntries(ourEntries(file, g.stateDir, platform).map(([name]) => [name, undefined]))) })).filter((p) => p.text !== null);
-  say(`Taken out of Claude's settings: ${names.join(", ")}.${beside(await writeSettings(plans, ctx))}`);
+  say(`Taken out of Claude's settings: ${names.join(", ")}.${kept(await writeSettings(plans, ctx))}`);
   say(left);
   return "OFF: open Claude again. From now on nothing asks for your approval here.";
 }

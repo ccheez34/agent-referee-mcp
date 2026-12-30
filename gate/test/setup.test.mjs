@@ -126,6 +126,7 @@ test("a first run looks and changes nothing; with the key from the phone it writ
   assert.deepEqual(entry, { command: realpathSync(process.execPath), args: [c.program], env: { GATE_MEMBER: "builder", GATE_POLICY: join(c.gate, "policy.json"), GATE_POLICY_SHA256: policy.sha256, GATE_STATE_DIR: join(c.gate, "state"), GATE_APPROVALS_URL: `${PAGE}/approvals` } });
   assert.deepEqual(c.asked, [entry], "the gate was started once, by the very entry that Claude gets");
   assert.deepEqual(c.closed, [c.gate]);
+  assert.match(done.text, /The old settings are kept in %LOCALAPPDATA%.Claude-Data.claude_pzs8sxrjxfjjc.claude_desktop_config\.json\.before-gate-20270113-090507 \./); // a place that File Explorer takes
   assert.equal(readFileSync(`${c.files[0]}.before-gate-20270113-090507`, "latin1"), before[relative(c.root, c.files[0])]);
 
   const after = c.all();
