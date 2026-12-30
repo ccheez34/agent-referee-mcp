@@ -37,7 +37,7 @@ const paste = (line) => new Promise((done) => {
 });
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const [install, setup] = [...readme.matchAll(windows ? /```powershell\n(.+)\n```/g : /```zsh\n(.+)\n```/g)].map((m) => m[1]);
-assert.match(setup, /YOURNAME\.workers\.dev --seats builder$/);
+assert.match(setup, /YOURNAME\.workers\.dev --seats agent$/);
 const line = setup.replace(/https:\S+/, address);
 const check = line.replace(/ --page .*/, " --check");
 
@@ -49,8 +49,8 @@ assert.equal(readFileSync(settings, "utf8"), before);
 assert.match((await paste(`${line} --key ${keyId}`)).last, /^READY: /);
 assert.match((await paste(check)).last, /^READY: /);
 // Several names, with commas or without: PowerShell makes two words of one,two, and the setup takes them both ways.
-for (const names of ["builder,second", "builder second third"]) assert.match((await paste(`${line.replace(/builder$/, names)} --key ${keyId}`)).last, /^READY: /, names);
-assert.deepEqual(Object.keys(JSON.parse(readFileSync(settings, "utf8")).mcpServers), ["other", "agent-referee-gate-builder", "agent-referee-gate-second", "agent-referee-gate-third"]);
+for (const names of ["agent,second", "agent second third"]) assert.match((await paste(`${line.replace(/agent$/, names)} --key ${keyId}`)).last, /^READY: /, names);
+assert.deepEqual(Object.keys(JSON.parse(readFileSync(settings, "utf8")).mcpServers), ["other", "agent-referee-gate-agent", "agent-referee-gate-second", "agent-referee-gate-third"]);
 // Only this account, the system and the administrators are let in, to the files that were there before the setup too.
 if (!windows) assert.equal(statSync(gate).mode & 0o777, 0o700);
 const inside = "C:\\owner-gate\\node_modules\\agent-referee-mcp\\gate\\bin\\agent-referee-gate.mjs";

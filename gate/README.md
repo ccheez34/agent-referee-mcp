@@ -44,13 +44,13 @@ npm.cmd install --prefix C:\owner-gate --save-exact agent-referee-mcp@0.8.7
 npm install --prefix ~/owner-gate --save-exact agent-referee-mcp@0.8.7
 ```
 
-**2. Look first.** This line changes nothing. Put in your page's address, and the name of each chat that will use the gate, up to 10 letters each (for three chats: `--seats one two three`):
+**2. Look first.** This line changes nothing. Put in your page's address, and the name of each chat that will use the gate, up to 10 letters each (for three chats, for instance: `--seats planner builder checker`):
 ```powershell
-node C:\owner-gate\node_modules\agent-referee-mcp\gate\bin\agent-referee-gate.mjs setup --page https://owner-approvals.YOURNAME.workers.dev --seats builder
+node C:\owner-gate\node_modules\agent-referee-mcp\gate\bin\agent-referee-gate.mjs setup --page https://owner-approvals.YOURNAME.workers.dev --seats agent
 ```
 On a Mac:
 ```zsh
-node ~/owner-gate/node_modules/agent-referee-mcp/gate/bin/agent-referee-gate.mjs setup --page https://owner-approvals.YOURNAME.workers.dev --seats builder
+node ~/owner-gate/node_modules/agent-referee-mcp/gate/bin/agent-referee-gate.mjs setup --page https://owner-approvals.YOURNAME.workers.dev --seats agent
 ```
 It ends with `LOOKED: nothing was changed.` If it ends with STOP, that line says what to mend.
 
@@ -58,15 +58,15 @@ It ends with `LOOKED: nothing was changed.` If it ends with STOP, that line says
 
 **4. Look at your page.** The line before READY names a version and the members: your page has to have the same under "Policy". On your phone, type your token at the top and press "Show them": the line that appears says what it has. If that is something else, type the two under "Policy" and press "Set it".
 
-**5. A step without your yes.** Open Claude and write to your chat (with several chats: to each, with its own name in place of `builder`):
-> Call check_action of agent-referee-gate-builder with action deploy and target setup-test, and show me its summary as it is. It's a test: deploy nothing.
+**5. A step without your yes.** Open Claude and write to your chat (with several chats: to each, with its own name in place of `agent`):
+> Call check_action of agent-referee-gate-agent with action deploy and target setup-test, and show me its summary as it is. It's a test: deploy nothing.
 
 The gate says no:
 > Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target.
 
 If the chat has no such tool, quit Claude by its icon and open it again.
 
-**6. The same step with your yes.** On your phone: choose the seat `builder` (the page calls a chat a seat) and the action `deploy`, type the target `setup-test`, and press "Sign this approval". If the two lists are empty, press "Show them" first. Send your chat the message of step 5 again: now it is allowed, once. Send it a third time: not allowed, because the approval is used up. The page goes on showing the approval until its time is up: only the gate knows that it was used.
+**6. The same step with your yes.** On your phone: choose the seat `agent` (the page calls a chat a seat) and the action `deploy`, type the target `setup-test`, and press "Sign this approval". If the two lists are empty, press "Show them" first. Send your chat the message of step 5 again: now it is allowed, once. Send it a third time: not allowed, because the approval is used up. The page goes on showing the approval until its time is up: only the gate knows that it was used.
 
 **7. See it for yourself,** without asking a chat: the line of step 2, with only `setup --check` after the file's name. It shows the gate's own log (the setup's own try for each chat first, then your questions), and ends with `READY: the gate is set up, and its log is whole.`
 
