@@ -14,7 +14,7 @@
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
-import { copyFile, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -332,6 +332,17 @@ async function gateFolder({ program, platform, env }) {
   return { folder, policyPath, stateDir: join(folder, "state"), policyText: text };
 }
 
+/** Closes the gate's folder to the computer's other accounts, the system's and the administrators' apart: a new folder on
+ * C:\ is open to all of them. Its files take it over from the folder. Gives back what went wrong, or null. */
+export async function closeFolder(folder, { platform, env }) {
+  if (platform !== "win32") return chmod(folder, 0o700).then(() => null, (e) => String(e?.code ?? "error"));
+  const run = (program, ...args) => new Promise((done) => execFile(join(env.SYSTEMROOT || env.WINDIR || "C:\\Windows", "System32", program), args, { timeout: 60_000, windowsHide: true }, (e, out) => done(e ? null : String(out))));
+  const me = /S-1-(5-21|12-1)(-\d+){4}/.exec((await run("whoami.exe", "/user", "/fo", "csv", "/nh")) ?? "")?.[0];
+  if (!me) return "this account's number can't be read";
+  const all = [me, "S-1-5-18", "S-1-5-32-544"].map((account) => `*${account}:(OI)(CI)F`);
+  return (await run("icacls.exe", folder, "/inheritance:r", "/grant:r", ...all)) === null ? "Windows refused it" : null;
+}
+
 /** The policy as it is in the folder, by the gate's own loader; or null. */
 function policyThere(text) {
   if (text === null) return null;
@@ -443,6 +454,8 @@ async function putIn(ctx) {
   if (args.key !== keyId(key)) stop("The key_id you typed isn't the one that this computer got from the page. Read it once more on your phone. If you typed it right, don't go on: something between this computer and your page hands out another key.");
   say("The key: the same on your phone and on this computer.");
   if (!inPlace) await mustBeClosed(ctx);
+  const notClosed = await ctx.close(g.folder, ctx);
+  say(notClosed ? `The gate's folder couldn't be closed to this computer's other accounts (${notClosed}), so each of them can change the gate.` : "Closed: the gate's folder, to this computer's other accounts.");
 
   try {
     if (policyText !== g.policyText) {
@@ -570,7 +583,7 @@ async function takeOut(ctx) {
 
 /** Runs one setup line. `say` gets each line of its answer. Returns the exit code: 0 done, 1 STOP, 2 a line that it doesn't know. */
 export async function setup(argv, given = {}) {
-  const ctx = { say: (l) => process.stdout.write(`${l}\n`), env: process.env, platform: process.platform, home: homedir(), node: process.execPath, program: PROGRAM, fetchImpl: fetch, isOpen: claudeIsOpen, ask: askOnce, now: () => new Date(), ...given };
+  const ctx = { say: (l) => process.stdout.write(`${l}\n`), env: process.env, platform: process.platform, home: homedir(), node: process.execPath, program: PROGRAM, fetchImpl: fetch, isOpen: claudeIsOpen, close: closeFolder, ask: askOnce, now: () => new Date(), ...given };
   // A folder is shown by the setting that holds it, since a home folder's name is often its owner's.
   ctx.show = (path) => {
     for (const [name, base] of [["%LOCALAPPDATA%", ctx.env.LOCALAPPDATA], ["%APPDATA%", ctx.env.APPDATA], ["%USERPROFILE%", ctx.env.USERPROFILE], ["~", ctx.home]]) {

@@ -46,7 +46,14 @@ assert.match((await paste(check)).last, /^READY: /);
 // Several names: PowerShell makes two words of one,two, and the setup takes them both ways.
 for (const names of ["helper,second", "helper second third"]) assert.match((await paste(`${line.replace(/helper$/, names)} --key ${keyId}`)).last, /^READY: /, names);
 assert.deepEqual(Object.keys(JSON.parse(readFileSync(settings, "utf8")).mcpServers), ["other", "agent-referee-gate-helper", "agent-referee-gate-second", "agent-referee-gate-third"]);
-await paste("icacls C:\\owner-gate"); // who else on this computer can write there: the README says so
+// Only this account, the system and the administrators are let in, to the files that were there before the setup too.
+const inside = "C:\\owner-gate\\node_modules\\agent-referee-mcp\\gate\\bin\\agent-referee-gate.mjs";
+for (const path of ["C:\\owner-gate", "C:\\owner-gate\\policy.json", "C:\\owner-gate\\state\\decisions.jsonl", inside]) {
+  const { out } = await paste(`icacls ${path}`);
+  const accounts = [...out.matchAll(/([^\s\\][^\\\r\n]*\\[^:\r\n]+):\(/g)].map((m) => m[1].replace(path, "").trim().toLowerCase());
+  const me = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`.toLowerCase();
+  assert.deepEqual([...new Set(accounts)].sort(), ["builtin\\administrators", "nt authority\\system", me].sort(), path);
+}
 assert.match((await paste(check.replace("--check", "--off"))).last, /^OFF: /);
 assert.equal(readFileSync(settings, "utf8"), before, "the settings are the old ones again, byte for byte");
 server.close();

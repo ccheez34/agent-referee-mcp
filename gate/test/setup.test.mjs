@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { askOnce, claudeIsOpen, readArguments, setup, withServers } from "../src/setup.mjs";
+import { askOnce, claudeIsOpen, closeFolder, readArguments, setup, withServers } from "../src/setup.mjs";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { GATE_VERSION } from "../src/server.mjs";
 import { forger, hex, iso, keypair, signDoc, testRoot } from "./helpers.mjs";
@@ -47,12 +47,12 @@ function computer({ platform = "win32", settings = { [COPY]: { mcpServers: { oth
   mkdirSync(dirname(program), { recursive: true });
   writeFileSync(program, "// a stand-in\n");
   writeFileSync(join(gate, "package.json"), "{}\n");
-  const asked = [];
+  const [asked, closed] = [[], []];
   const run = async (line, given = {}) => {
     const said = [];
     const code = await setup(Array.isArray(line) ? line : line.split(" ").filter(Boolean), {
       say: (l) => said.push(l), env, platform, home, program, fetchImpl: answers(), isOpen: async () => false,
-      ask: async (entry) => (asked.push(entry), null), ...given,
+      ask: async (entry) => (asked.push(entry), null), close: async (dir) => (closed.push(dir), null), ...given,
     });
     const text = said.join("\n");
     // Whatever it says, it can be shown to others: nothing of another server's, and no home folder's name.
@@ -66,7 +66,7 @@ function computer({ platform = "win32", settings = { [COPY]: { mcpServers: { oth
     return seen;
   };
   const json = (path) => JSON.parse(readFileSync(path, "utf8"));
-  return { root, env, home, files, gate, program, run, all, json, asked, rules: () => json(join(gate, "policy.json")) };
+  return { root, env, home, files, gate, program, run, all, json, asked, closed, rules: () => json(join(gate, "policy.json")) };
 }
 const LINE = `--page ${PAGE} --seats helper`;
 const DO = `${LINE} --key ${idOf(page)}`;
@@ -112,7 +112,7 @@ test("a first run looks and changes nothing; with the key from the phone it writ
   assert.deepEqual([look.code, look.last], [0, "LOOKED: nothing was changed."], look.text);
   assert.ok(!look.text.includes(idOf(page)) && !look.text.includes(page.pub), "the key is to be read on the phone, so it isn't shown here");
   assert.match(look.text, /%LOCALAPPDATA%.Claude-Data.claude_pzs8sxrjxfjjc.claude_desktop_config\.json \(1 other server in it, not touched\)/);
-  assert.deepEqual([c.all(), c.asked.length], [before, 0]);
+  assert.deepEqual([c.all(), c.asked, c.closed], [before, [], []]);
 
   const done = await c.run(DO, { now: () => new Date(2027, 0, 13, 9, 5, 7) });
   assert.deepEqual([done.code, done.last], [0, "READY: open Claude again, and ask your chat for the test step."], done.text);
@@ -125,6 +125,7 @@ test("a first run looks and changes nothing; with the key from the phone it writ
   const entry = mcpServers["agent-referee-gate-helper"];
   assert.deepEqual(entry, { command: realpathSync(process.execPath), args: [c.program], env: { GATE_MEMBER: "helper", GATE_POLICY: join(c.gate, "policy.json"), GATE_POLICY_SHA256: policy.sha256, GATE_STATE_DIR: join(c.gate, "state"), GATE_APPROVALS_URL: `${PAGE}/approvals` } });
   assert.deepEqual(c.asked, [entry], "the gate was started once, by the very entry that Claude gets");
+  assert.deepEqual(c.closed, [c.gate]);
   assert.equal(readFileSync(`${c.files[0]}.before-gate-20270113-090507`, "latin1"), before[relative(c.root, c.files[0])]);
 
   const after = c.all();
@@ -374,6 +375,18 @@ test("--off takes out this gate's entries and nothing else, and keeps the folder
   assert.deepEqual(readdirSync(c.gate), folder);
   assert.match((await c.run("--off")).last, /^OFF: no entry of this gate/);
   assert.equal((await c.run(DO.replace("helper", "one two three"))).code, 0, "and it can be set up again");
+});
+
+test("the gate's folder is closed to the computer's other accounts, and the owner is told where it can't be", async () => {
+  const c = computer();
+  if (process.platform !== "win32") { // on Windows, readme-on-windows.mjs looks at the real thing
+    assert.equal(await closeFolder(c.gate, { platform: process.platform, env: process.env }), null);
+    assert.equal(statSync(c.gate).mode & 0o777, 0o700);
+    assert.equal(await closeFolder(c.gate, { platform: "win32", env: { SYSTEMROOT: "/nowhere" } }), "this account's number can't be read");
+  }
+  assert.equal(await closeFolder(join(c.root, "nothing"), { platform: process.platform, env: process.env }), process.platform === "win32" ? "Windows refused it" : "ENOENT");
+  const r = await c.run(DO, { close: async () => "Windows refused it" });
+  assert.deepEqual([r.code, /couldn't be closed to this computer's other accounts \(Windows refused it\), so each of them can change the gate\./.test(r.text)], [0, true], r.text);
 });
 
 test("whether Claude is open is asked of the system, and a question that fails is no answer", async () => {

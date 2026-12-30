@@ -73,7 +73,7 @@ If the chat has no such tool, quit Claude by its icon and open it again.
 
 **What this gate stops, and what it doesn't:**
 - It answers the chat that asks it. A chat that never asks isn't stopped, unless the step needs a key that only the gate holds ([`steps`](#steps-the-gate-runs-with-a-key-it-holds-steps)). So your rules have to say: ask before every such step.
-- A chat in the cloud can't change the gate, because it reaches only the folders that you connect. Claude starts the gate under your own Windows account, so whatever else runs there as you can change it: an agent with a shell on this computer, a connector with one, a chat that controls your screen. Other accounts on this computer can change the folder too, by Windows' own default for a new folder on `C:\`.
+- A chat in the cloud can't change the gate, because it reaches only the folders that you connect. Claude starts the gate under your own Windows account, so whatever else runs there as you can change it: an agent with a shell on this computer, a connector with one, a chat that controls your screen. The setup closes the folder to this computer's other accounts, except its administrators.
 - Every chat sees every chat's gate, and the gate can't tell which of them asks. Give each chat the name of its own.
 
 ## The tools
