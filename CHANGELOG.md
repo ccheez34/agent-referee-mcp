@@ -17,6 +17,9 @@
 - **The gate's own files are closed to every other account, whatever mask it is started with** (Linux and macOS). A gate
   that was started with the mask 777 left records that no later gate could read. A step's program still gets the mask
   that the gate was given, except one that takes away the account's own rights.
+- **The pages say what `judge_match` does: it compares.** AI evaluators compare two positions by rules that both sides
+  agreed to, and the result is advice to the owner. Only the words in the README and in the tools' titles and descriptions
+  changed: every name in the code, in settings and in receipts is as it was.
 
 ## 0.8.7 (2026-12-29)
 

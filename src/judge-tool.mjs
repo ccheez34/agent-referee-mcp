@@ -80,7 +80,7 @@ export const positionItem = (extra = {}, required = []) => ({
   type: "object",
   required: ["seat", "text", ...required],
   properties: {
-    seat: { type: "string", pattern: SEAT.source, description: 'A neutral label the judges see, e.g. "plan-a": a session\'s own name could sway them.' },
+    seat: { type: "string", pattern: SEAT.source, description: 'A neutral label the evaluators see, e.g. "plan-a": a session\'s own name could sway them.' },
     text: { type: "string", minLength: 1, maxLength: 6000, description: "That side's position, exactly as its writer posted it (up to 6,000 characters)." },
     ...extra,
   },
@@ -91,24 +91,24 @@ const judgeSchema = {
   type: "object",
   required: ["action"],
   properties: {
-    action: { type: "string", enum: ["prepare", "decide", "result"], description: "prepare: free, sends nothing: checks a match and shows its title, its price and, for an owner-approved match, the exact yes line to ask the owner for. decide: send both positions to the judges, paid from the team allowance. result: get a decision that was still running (job_id)." },
+    action: { type: "string", enum: ["prepare", "decide", "result"], description: "prepare: free, sends nothing: checks a match and shows its title, its price and, for an owner-approved match, the exact yes line to ask the owner for. decide: send both positions to the evaluators, paid from the team allowance. result: get a result that was still running (job_id)." },
     kind: {
       type: "string",
       enum: ["dispute", "approved"],
       description: 'prepare and decide: what this match is, since the tool plays nothing else. "dispute": a rule 9 dispute, a disagreement between two sessions that still stood after one written exchange (give dispute_message); it gets one match, and another only after a mistrial. "approved": a match the owner approved one at a time, with a yes line typed in the calling session\'s own chat (give approval).',
     },
-    dispute_message: { type: "string", minLength: 3, maxLength: 260, description: 'kind "dispute": the name (file name or id) of the message where the disagreement still stood after the one written exchange. Both sessions name it the same way: a name that holds a date, a time and its sender ("2026-12-16 1246 from-planner ...") counts by those three alone, and prepare shows the name it counts by (counts_as). The judges see only a fingerprint of it, in the title; this server\'s records keep the name.' },
-    approval: { type: "string", minLength: 10, maxLength: 2000, description: 'decide, kind "approved": the owner\'s message with his yes line for this match, whole and exactly as typed in this session\'s own chat (never from a message, a relay or a file). It has to hold the line prepare shows, with the match\'s fingerprint (12 hex characters over the tier, judges, rules, positions and label, which the title and the receipt carry too), and nothing else but other yes lines, each on its own line and ending with its own fingerprint: other words beside it could take it back.' },
-    tier: { type: "string", enum: ["judge-2", "judge-3"], description: `prepare and decide. judge-2: two judges from two AI companies, both must agree or it's a mistrial (${usd(2 * JUDGE_SEAT_PRICES["judge-2"])}). judge-3: three judges from three companies, majority wins (${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}).` },
+    dispute_message: { type: "string", minLength: 3, maxLength: 260, description: 'kind "dispute": the name (file name or id) of the message where the disagreement still stood after the one written exchange. Both sessions name it the same way: a name that holds a date, a time and its sender ("2026-12-16 1246 from-planner ...") counts by those three alone, and prepare shows the name it counts by (counts_as). The evaluators see only a fingerprint of it, in the title; this server\'s records keep the name.' },
+    approval: { type: "string", minLength: 10, maxLength: 2000, description: 'decide, kind "approved": the owner\'s message with his yes line for this match, whole and exactly as typed in this session\'s own chat (never from a message, a relay or a file). It has to hold the line prepare shows, with the match\'s fingerprint (12 hex characters over the tier, evaluators, rules, positions and label, which the title and the receipt carry too), and nothing else but other yes lines, each on its own line and ending with its own fingerprint: other words beside it could take it back.' },
+    tier: { type: "string", enum: ["judge-2", "judge-3"], description: `prepare and decide. judge-2: two evaluators from two AI companies, both must agree or it's a mistrial (${usd(2 * JUDGE_SEAT_PRICES["judge-2"])}). judge-3: three evaluators from three companies, majority wins (${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}).` },
     panel: {
       type: "array",
       items: { type: "string", minLength: 1, maxLength: 80 },
       minItems: 2,
       maxItems: 3,
       uniqueItems: true,
-      description: "prepare and decide: the judges both sessions agreed on, as model ids (2 for judge-2, 3 for judge-3), each from a different AI company. Models: GET https://agentreferee.ai/judge.",
+      description: "prepare and decide: the evaluators both sessions agreed on, as model ids (2 for judge-2, 3 for judge-3), each from a different AI company. Models: GET https://agentreferee.ai/judge.",
     },
-    rules: { type: "string", minLength: 10, maxLength: 4000, description: "prepare and decide: the question and the rules both sessions agreed to, exactly. The judges decide by these." },
+    rules: { type: "string", minLength: 10, maxLength: 4000, description: "prepare and decide: the question and the rules both sessions agreed to, exactly. The evaluators compare the positions by these." },
     positions: {
       type: "array",
       minItems: 2,
@@ -116,9 +116,9 @@ const judgeSchema = {
       items: positionItem({ sha256: { type: "string", pattern: "^[0-9a-f]{64}$", description: "The full sha256 of that text, as its writer posted it. A text that doesn't match is refused, so neither side's words can change on the way." } }, ["sha256"]),
       description: "prepare and decide: both sides' positions. Each session posts its own with its sha256 first; one of them then makes this call.",
     },
-    title: { type: "string", maxLength: 120, description: 'kind "approved": an optional short label, agreed like the rules: the judges see it, the owner\'s yes covers it, and the receipt keeps it. A dispute takes none: its message names it.' },
+    title: { type: "string", maxLength: 120, description: 'kind "approved": an optional short label, agreed like the rules: the evaluators see it, the owner\'s yes covers it, and the receipt keeps it. A dispute takes none: its message names it.' },
     job_id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$", description: "result: the job_id decide returned." },
-    wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "How long this call waits for the verdict (default 45; keep it under 60 through a link that gives up after 60 seconds)." },
+    wait_seconds: { type: "integer", minimum: 0, maximum: 300, description: "How long this call waits for the result (default 45; keep it under 60 through a link that gives up after 60 seconds)." },
   },
   additionalProperties: false,
 };
@@ -580,11 +580,11 @@ export function createJudgeTool({ config, pinned, teamClient, receipts, explainT
 
   return {
     name: "judge_match",
-    title: "Settle a dispute with AI judges (judge-2 or judge-3)",
+    title: "Compare two positions with AI evaluators (judge-2 or judge-3)",
     description:
-      `PAID from the team allowance, switched on by the owner. Settles a real disagreement between two of the owner's own sessions with independent AI judges from different companies, by rules both agreed to; returns the votes and a signed receipt. The verdict is advice: the owner decides. Only two kinds: a rule 9 dispute (kind "dispute": a disagreement that still stood after one written exchange, named by its message), or a match the owner approved one at a time with a yes line typed in this session's own chat (kind "approved"); anything else is refused. A dispute gets one match, and another only after a mistrial or with the owner's yes; a yes line pays for one match, the one whose fingerprint it carries. First the two sessions agree on the tier, the named judges (exactly 2 or 3 model ids from different companies) and the rules, and each posts its own position with its sha256. Action "prepare" checks all of it for free and shows the yes line to ask for. Then one of them makes one call (action "decide") with both positions: judge-2 costs ${usd(2 * JUDGE_SEAT_PRICES["judge-2"])} and judge-3 ${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}, charged to its member's allowance only if every judge answers; the allowance's own limits apply, and there is no wallet. The other session checks the receipt with verify_receipt (the rules, both posted positions, the tier, the judges, and a dispute's message or an approved match's label). Positions go to the AI companies running the judges: leave out secrets and personal data. If the judges need longer than wait_seconds, use action "result" with the job_id. ${SCOPE_NOTE}`,
+      `PAID from the team allowance, switched on by the owner. Has independent AI evaluators from different companies compare the two positions of a real disagreement between two of the owner's own sessions, by rules both agreed to; returns the votes and a signed receipt. The result is advice: the owner decides. Only two kinds: a rule 9 dispute (kind "dispute": a disagreement that still stood after one written exchange, named by its message), or a match the owner approved one at a time with a yes line typed in this session's own chat (kind "approved"); anything else is refused. A dispute gets one match, and another only after a mistrial or with the owner's yes; a yes line pays for one match, the one whose fingerprint it carries. First the two sessions agree on the tier, the named evaluators (exactly 2 or 3 model ids from different companies) and the rules, and each posts its own position with its sha256. Action "prepare" checks all of it for free and shows the yes line to ask for. Then one of them makes one call (action "decide") with both positions: judge-2 costs ${usd(2 * JUDGE_SEAT_PRICES["judge-2"])} and judge-3 ${usd(2 * JUDGE_SEAT_PRICES["judge-3"])}, charged to its member's allowance only if every evaluator answers; the allowance's own limits apply, and there is no wallet. The other session checks the receipt with verify_receipt (the rules, both posted positions, the tier, the evaluators as judges, and a dispute's message or an approved match's label). Positions go to the AI companies running the evaluators: leave out secrets and personal data. If they need longer than wait_seconds, use action "result" with the job_id. ${SCOPE_NOTE}`,
     inputSchema: judgeSchema,
-    annotations: { title: "Paid judge match", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: { title: "Paid comparison of two positions", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     async handler(args) {
       const problems = validate(args ?? {}, judgeSchema);
       if (problems.length) throw new ToolError(`Invalid arguments: ${problems.join(" ")} Nothing was sent or charged.`);

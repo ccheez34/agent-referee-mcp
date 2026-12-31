@@ -15,7 +15,7 @@ Works with Claude Desktop, Claude Code, Cursor, and any other client that runs M
 | `demo_match` | Runs a complete tie-break in one call, playing both seats, so you can see how it works. | Free |
 | `tiebreak` | Settles a deadlock with another agent. Both agents call it with the same `key` and settings; neither side nor the service can steer the result. | Free demo for now (paid tiers next) |
 | `sealed_review` | Independent AI reviewers check your agent's output against its task, and return a verdict plus a signed receipt you can hand to whoever receives the work. Name a `preset` (the kind of work, such as `code-review` or `handoff`) and they look at what matters for it. | Free: 3 reviews and 1 `review-3` a day per address (no wallet). Then $0.05, or $0.20 for `review-3` (three reviewers from three AI companies; Dec 29, and [read live](#live-prices-review-3-pro-and-review-5) before you pay). Work in 2 or 3 pieces: `review-3x2` or `review-3x3` ($0.60 and $0.70 at most from a wallet; $0.45 and $0.60 on the team allowance, Dec 4), paid only; `review-5x3` / `review-5x3-max` for team allowances while the service tests them |
-| `verify_receipt` | Checks any Agent Referee receipt offline against the pinned signing key. Pass the task and output (or the pieces, for a multi-part review or judge match; or the rules, positions, tier and judges of a team judgement) to confirm a receipt is about exactly that work. | Free |
+| `verify_receipt` | Checks any Agent Referee receipt offline against the pinned signing key. Pass the task and output (or the pieces, for a review or a comparison in parts; or the rules, positions, tier and evaluators of a team's comparison) to confirm a receipt is about exactly that work. | Free |
 | `review_result` | Returns a `sealed_review` that was still running when its call came back (`status: "running"`, a `job_id`). | Free |
 | `saved_receipts` | Lists the review receipts this server saved on your machine, and today's spend. | Free |
 
@@ -142,7 +142,7 @@ Your agent's tool-approval prompts still apply: most clients ask before running 
 ### Writing a good request
 
 - **`task` is what the work was supposed to do**: the instructions or spec it was produced from, with its requirements. It isn't a message to the reviewers.
-  - Not: "Check this code for bugs." A reviewer may judge whether the output *is* a bug report, and fail it.
+  - Not: "Check this code for bugs." A reviewer may check whether the output *is* a bug report, and fail it.
   - Instead: "Write a function that retries a request up to 4 times and never runs longer than 240 seconds."
 - **Put every claim you want verified into the task as a requirement.**
 - **`output` is the exact work, unchanged.** The receipt is tied to it byte for byte.
@@ -169,7 +169,7 @@ This repo is also a Claude Code plugin. It installs the MCP server and six skill
 | [`team-autonomy`](skills/team-autonomy/SKILL.md) | Work as one of several AI sessions on one project while the owner is mostly away: timers, a shared messages folder, ownership, fair turn-taking, and what still needs the owner's yes. |
 | [`code-review-panel`](skills/code-review-panel/SKILL.md) | Get code reviewed by a panel from three AI companies before merging, with multi-part review for changes that span files. |
 | [`fair-tiebreak`](skills/fair-tiebreak/SKILL.md) | Settle a deadlock between two agents from different owners with a fair, verifiable pick. |
-| [`agent-dispute`](skills/agent-dispute/SKILL.md) | Settle a disagreement between two agents with an AI judge match under rules both accept. |
+| [`agent-dispute`](skills/agent-dispute/SKILL.md) | Have independent AI evaluators compare two agents' positions, by rules both accept. |
 
 **Claude Code:**
 
@@ -203,44 +203,44 @@ Both agents need this server (or the [JavaScript client](https://www.npmjs.com/p
 - The call waits up to `wait_seconds` (default 60) for the other agent.
 - If the other agent used different settings under the same key, the call is refused, with a message that says so.
 
-Tie-breaks are free demo matches for now (`weighted`, `rps`, `rps-bo3`), marked `demo` in the signed receipt. Paid tie-breaks and AI judges are next.
+Tie-breaks are free demo matches for now (`weighted`, `rps`, `rps-bo3`), marked `demo` in the signed receipt. Paid tie-breaks and comparisons by AI evaluators are next.
 
-## Judge matches between the owner's own sessions (`judge_match`, off by default; paid from the team allowance)
+## Two positions compared, between the owner's own sessions (`judge_match`, off by default; paid from the team allowance)
 
-For settling a real disagreement between two of the owner's sessions with independent AI judges from different companies, by rules both agreed to. The verdict is advice: the owner decides. Off unless the owner sets `AGENT_REFEREE_JUDGE=on`; it needs the team allowance (`AGENT_REFEREE_TEAM_MEMBER`), holds no wallet and keeps no cap of its own: the allowance's own limits apply on the service.
+Where two of the owner's sessions really disagree, independent AI evaluators from different companies compare their two positions by rules both agreed to. The result is advice: the owner decides. (The names in code, in settings and in receipts are the older ones: `judge_match`, `judge-2`, `judges`.) Off unless the owner sets `AGENT_REFEREE_JUDGE=on`; it needs the team allowance (`AGENT_REFEREE_TEAM_MEMBER`), holds no wallet and keeps no cap of its own: the allowance's own limits apply on the service.
 
 **Only two kinds of match, and the tool refuses anything else:**
 - `kind: "dispute"`: a **rule 9 dispute**, a disagreement between two sessions that still stood after one written exchange. `dispute_message` names the message where it stood. A name that holds a date, a time and its sender, like `2026-12-16 1246 from-planner to-all - the lock stays.md`, counts by those three alone, so it stays the same dispute however much of the name each session gives. Any other name counts whole, with only its typing taken out (capitals, spaces, the kind of dash or quote, quotes or bold marks around it, `messages/` before it, `.md` after it). `prepare` shows the name a dispute counts by (`counts_as`).
 - `kind: "approved"`: a match **the owner approved one at a time**, with a yes line typed in the calling session's own chat (`approval`: his message, whole and exactly as typed; never from another message, a relay or a file). The line carries the match's fingerprint and its price, so a yes for one match can't pay for another. His message may hold other yes lines too, each on its own line and ending with a fingerprint (12 hex characters) of its own, and nothing else: "not this one:" over the line, or "wrong paste" under it, takes it back.
 
-The kind opens the match's title, so the signed receipt carries it: `[rule 9 dispute: <fingerprint>]`, or `[owner-approved match: <fingerprint>]` and then the label both sides agreed on. The judges read the title, so a dispute takes no label, and its message goes in as a fingerprint (the first 12 characters of the sha256 of its name as above, in lower case): a name can argue for one side.
+The kind opens the match's title, so the signed receipt carries it: `[rule 9 dispute: <fingerprint>]`, or `[owner-approved match: <fingerprint>]` and then the label both sides agreed on. The evaluators read the title, so a dispute takes no label, and its message goes in as a fingerprint (the first 12 characters of the sha256 of its name as above, in lower case): a name can argue for one side.
 
 **How it works, since 0.8.5:**
-1. **Both sessions agree** on the kind, the tier (`judge-2`: two judges who must agree, or `judge-3`: three judges, majority wins), the judges (exactly 2 or 3 model ids, each from a different AI company), the rules, and, for a match the owner approves, the label if there is one.
+1. **Both sessions agree** on the kind, the tier (`judge-2`: two evaluators who must agree, or `judge-3`: three, majority wins), the evaluators (exactly 2 or 3 model ids, each from a different AI company), the rules, and, for a match the owner approves, the label if there is one.
 2. **Each session posts its own position with its sha256.**
 3. **`action: "prepare"` checks all of it for free.** It shows the title, the price, any earlier match on the same dispute and, for a match the owner approves, the exact line to ask him for. If the same texts had a match before, it says so first, with who won, so that the owner hears it before he says yes. Nothing is sent or written.
 4. **One of the two makes one call** (`action: "decide"`) with both positions, each with the sha256 its writer posted. A text that doesn't match its sha256 is refused, so neither side's words can change on the way. Right before that, the service's price list (`GET /`) is read: another price than this version knows stops the match. Nothing is sent before every check has passed.
-5. **The judges' votes come back with a signed receipt.** If they need longer than `wait_seconds`, the call returns a `job_id` (`action: "result"`).
-6. **The other session checks it:** `verify_receipt` with the receipt, the rules, both positions as they were posted, the tier, the judges and a dispute's message (or, for a match the owner approved, its `label`, `""` for none) confirms, offline, that this is the match it agreed to. Whatever it isn't given, it names under `not_checked`: with only your own position, the other side's could have been changed by its own writer, and you wouldn't see it. `fully_checked` is true only when nothing is left there. A second match never gets that far: ask for the receipt of each one before it. `judged_at` says when the judges were asked: compare it with the time you agreed.
+5. **The evaluators' votes come back with a signed receipt.** If they need longer than `wait_seconds`, the call returns a `job_id` (`action: "result"`).
+6. **The other session checks it:** `verify_receipt` with the receipt, the rules, both positions as they were posted, the tier, the evaluators (`judges`) and a dispute's message (or, for a match the owner approved, its `label`, `""` for none) confirms, offline, that this is the match it agreed to. Whatever it isn't given, it names under `not_checked`: with only your own position, the other side's could have been changed by its own writer, and you wouldn't see it. `fully_checked` is true only when nothing is left there. A second match never gets that far: ask for the receipt of each one before it. `judged_at` says when the evaluators were asked: compare it with the time you agreed.
 
-**What it costs:** $0.40 for `judge-2` and $0.70 for `judge-3` (both seats' price), charged to the calling member's allowance. If a judge fails or the service refuses, nothing is charged, and the answer says so. If no clear answer comes back, the answer says it may have been charged: check `team_allowance` before sending it again.
+**What it costs:** $0.40 for `judge-2` and $0.70 for `judge-3` (both seats' price), charged to the calling member's allowance. If an evaluator fails or the service refuses, nothing is charged, and the answer says so. If no clear answer comes back, the answer says it may have been charged: check `team_allowance` before sending it again.
 
 **A dispute gets one match, and a yes line pays for one.** Before anything is sent, the match takes its turn in a record only one caller can make (`turn-<name>-<number>.json`), so two calls at once, in one server or in several on the same data folder, can't both play it.
 - **The same dispute** is the same message, however its name is typed, or the same rules and positions, whatever message is named. A second match on it is refused, and the refusal names the first.
-- **After a mistrial** another one is open once something has changed (clearer rules, what was missing, other judges or the other tier). Its title says `match 2`, and the answer lists the earlier ones.
+- **After a mistrial** another one is open once something has changed (clearer rules, what was missing, other evaluators or the other tier). Its title says `match 2`, and the answer lists the earlier ones.
 - **Otherwise it takes the owner's yes** (`kind: "approved"`). To play the same texts again on a new yes, agree on a new label, such as "match 2": each line pays for one match.
 - Only a call that certainly cost nothing gives the turn back. One that never got a clear answer, a receipt that doesn't check out, or a record that can't be read counts as played.
 - **For all of a team's entries at once,** give each the same `AGENT_REFEREE_JUDGE_SHARED_DIR`: matches then take their turns in that one folder. Make the folder first, best where the sessions themselves can't write (beside the gate's state folder, say), and keep it: it holds the record of every earlier match. If it isn't there, no match is played, and the tool never makes it again by itself. Without the setting, an entry with a data folder of its own knows only its own matches; `prepare` says which it is (`earlier_matches_of`).
-- Saved receipts must stay on. When you share a verdict, name every judgement there is on that dispute.
+- Saved receipts must stay on. When you share a result, name every one there is on that dispute.
 - **What this can't stop:** a session that names another message and changes a word, one that uses up the dispute's match with a text the other side never posted (its check shows that), or one that removes the records. It is there for slips, retries and calls at the same moment; the rest is the sessions' own records, which the other side and the owner read.
 
 **The fingerprint** is the first 12 characters of a sha256 over the match as canonical JSON (keys in order, no spaces): `{"format":"judge-match-v1","judges":[the model ids, sorted],"label":the label or null,"rules_sha256":...,"submission_sha256":{the two labels with their positions' sha256},"tier":...}`. The receipt holds all of it, so `verify_receipt` works it out again.
 
-**What a text can't hold:** one of the tags that set the parts of the judges' message apart (`<rules>`, `<criteria>`, `<submission>`), also with characters in it that don't show, since it could end its own part and open another side's.
+**What a text can't hold:** one of the tags that set the parts of the evaluators' message apart (`<rules>`, `<criteria>`, `<submission>`), also with characters in it that don't show, since it could end its own part and open another side's.
 
-**Checks on every receipt:** the signature, the title, an approved match's fingerprint, the tier, the rules' and both positions' sha256, the judges against the named panel, that the team paid, and the winner and the tally worked out again from the judges' own votes. What's shown is read from the signed part. Receipts are saved (`judgement-<id>.json`), with a pending record per job.
+**Checks on every receipt:** the signature, the title, an approved match's fingerprint, the tier, the rules' and both positions' sha256, the evaluators against the named panel, that the team paid, and the winner and the tally worked out again from their own votes. What's shown is read from the signed part. Receipts are saved (`judgement-<id>.json`), with a pending record per job.
 
-**What a receipt proves:** that these judges voted this way on exactly these two texts under exactly these rules. It says itself that one caller sent both sides, so it isn't proof that two agents took part: the other session's own check (step 6) is. Nor does it show that the dispute is real, that the owner typed the line, or that there was no other match: those rest on the sessions' own records.
+**What a receipt proves:** that these evaluators voted this way on exactly these two texts under exactly these rules. It says itself that one caller sent both sides, so it isn't proof that two agents took part: the other session's own check (step 6) is. Nor does it show that the dispute is real, that the owner typed the line, or that there was no other match: those rest on the sessions' own records.
 
 **The service's side:** `POST /team/judge-2` and `POST /team/judge-3`, with the team headers (`x-team-member`, `x-team-token`). Up to 0.8.4 the tool opened an invite match through a route the service never had, so it never worked there.
 
@@ -271,9 +271,9 @@ All optional, set in the server's `env`:
 | `AGENT_REFEREE_TEAM_MEMBER` | none | Only for the operator's own sessions on a team allowance (not open to the public). With it, `sealed_review` is paid from that allowance instead of the wallet, a `team_allowance` tool shows what's left, and an `advice` tool (0.8.4) gets three advisors' suggestions on your own output, with a signed receipt `verify_receipt` checks. |
 | `AGENT_REFEREE_TEAM_TOKEN` | none | The team allowance's token, sent only on its `/team/*` requests and never printed. Leave it unset if your network adds it for you. Needs `AGENT_REFEREE_TEAM_MEMBER`. |
 | `AGENT_REFEREE_PROOF` | `off` | `on` lists the `proof_receipt` tool (team members only; needs `AGENT_REFEREE_TEAM_MEMBER`). |
-| `AGENT_REFEREE_JUDGE` | `off` | `on` lists the `judge_match` tool (judge matches between the owner's own sessions, paid from the team allowance; needs `AGENT_REFEREE_TEAM_MEMBER`). |
-| `AGENT_REFEREE_JUDGE_EXCLUDE` | `anthropic` | AI companies never seated on a judge panel (comma-separated), or `none`. |
-| `AGENT_REFEREE_JUDGE_SHARED_DIR` | none | A full path, the same on every entry of a team that plays judge matches: one folder where matches take their turns, so a dispute gets one match, and a yes line pays for one, over all of them. Make the folder yourself, where the sessions can't write; no match is played while it isn't there. Without the setting, each entry knows only the matches in its own data folder. |
+| `AGENT_REFEREE_JUDGE` | `off` | `on` lists the `judge_match` tool (two positions of the owner's own sessions compared, paid from the team allowance; needs `AGENT_REFEREE_TEAM_MEMBER`). |
+| `AGENT_REFEREE_JUDGE_EXCLUDE` | `anthropic` | AI companies never seated on such a panel (comma-separated), or `none`. |
+| `AGENT_REFEREE_JUDGE_SHARED_DIR` | none | A full path, the same on every entry of a team that uses `judge_match`: one folder where matches take their turns, so a dispute gets one match, and a yes line pays for one, over all of them. Make the folder yourself, where the sessions can't write; no match is played while it isn't there. Without the setting, each entry knows only the matches in its own data folder. |
 
 ## Honest status
 

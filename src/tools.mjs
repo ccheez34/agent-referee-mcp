@@ -423,7 +423,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         minLength: 10,
         maxLength: 4000,
         description:
-          "What the work was supposed to do: the instructions or spec it was produced from, with its requirements (10-4,000 characters). Reviewers judge the output against this. It is NOT a message to the reviewers: don't write \"check this for X\" (a reviewer may then fail the output for not being a check). Write \"Write a function that does A and B and never takes longer than C\", and put any claims to verify in as requirements.",
+          "What the work was supposed to do: the instructions or spec it was produced from, with its requirements (10-4,000 characters). Reviewers check the output against this. It is NOT a message to the reviewers: don't write \"check this for X\" (a reviewer may then fail the output for not being a check). Write \"Write a function that does A and B and never takes longer than C\", and put any claims to verify in as requirements.",
       },
       output: { type: "string", minLength: 1, maxLength: 12000, description: "The exact work to review (up to 12,000 characters), for review and review-3. The receipt is tied to this exact text." },
       pieces: {
@@ -1120,18 +1120,18 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
           { type: "object", additionalProperties: { type: "array", items: { type: "string" } } },
         ],
         description:
-          "Multi-part review (review-3x2, review-3x3), instead of output: every piece you received, [{name?, text}], with the names and in the order given. Multi-part judge match (judge-3x2, judge-3x3): the pieces you hold by seat, {\"seller\": [\"text 1\", \"text 2\"]}. Without them, the check can't confirm the receipt is about the work you have.",
+          "Multi-part review (review-3x2, review-3x3), instead of output: every piece you received, [{name?, text}], with the names and in the order given. A comparison in parts (judge-3x2, judge-3x3): the pieces you hold by seat, {\"seller\": [\"text 1\", \"text 2\"]}. Without them, the check can't confirm the receipt is about the work you have.",
       },
       acks: { type: "array", items: { type: "object" }, description: "Match: the signed step acknowledgments that came with the receipt (optional). Any contradiction between them and the receipt is reported." },
       sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$", description: "Proof receipt (L0 stamp): the sha256 you hold, to confirm the stamp is about it." },
       repo: { type: "string", maxLength: 140, description: 'Proof receipt (L1): the repository you expect, "owner/name".' },
       sha: { type: "string", pattern: "^[0-9a-fA-F]{40}$", description: "Proof receipt (L1): the full commit sha you expect." },
-      rules: { type: "string", maxLength: 4000, description: "Team judgement (judge_match): the exact rules you agreed to." },
-      positions: { type: "array", minItems: 1, maxItems: 2, items: positionItem(), description: "Team judgement (judge_match): both positions as their writers posted them, to confirm the judges read exactly these words. Your own alone leaves the other one unchecked." },
-      tier: { type: "string", enum: ["judge", "judge-2", "judge-3"], description: "Team judgement (judge_match): the tier you agreed to." },
-      dispute_message: { type: "string", minLength: 3, maxLength: 260, description: "Team judgement (judge_match), for a dispute: the name of the message it's named by, to confirm the receipt is for that dispute (the title holds only its fingerprint)." },
-      label: { type: "string", maxLength: 120, description: 'Team judgement (judge_match), for a match the owner approved: the label you agreed to, which the judges read, or "" for none.' },
-      judges: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 80 }, description: "Team judgement (judge_match): the judges you agreed to, as model ids, in any order." },
+      rules: { type: "string", maxLength: 4000, description: "Team comparison (judge_match): the exact rules you agreed to." },
+      positions: { type: "array", minItems: 1, maxItems: 2, items: positionItem(), description: "Team comparison (judge_match): both positions as their writers posted them, to confirm the evaluators read exactly these words. Your own alone leaves the other one unchecked." },
+      tier: { type: "string", enum: ["judge", "judge-2", "judge-3"], description: "Team comparison (judge_match): the tier you agreed to." },
+      dispute_message: { type: "string", minLength: 3, maxLength: 260, description: "Team comparison (judge_match), for a dispute: the name of the message it's named by, to confirm the receipt is for that dispute (the title holds only its fingerprint)." },
+      label: { type: "string", maxLength: 120, description: 'Team comparison (judge_match), for a match the owner approved: the label you agreed to, which the evaluators read, or "" for none.' },
+      judges: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 80 }, description: "Team comparison (judge_match): the evaluators you agreed to, as model ids, in any order." },
     },
     additionalProperties: false,
   };
@@ -1369,7 +1369,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       name: "verify_receipt",
       title: "Check an Agent Referee receipt",
       description:
-        "Free and offline: checks an Agent Referee receipt (a sealed review, a match or a team judgement) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work; for a team judgement, the rules, both posted positions, the tier, the judges you agreed to and a dispute's message. Flags demo receipts.",
+        "Free and offline: checks an Agent Referee receipt (a sealed review, a match or a team's comparison) against the service's pinned signing key, recomputes what can be recomputed, and lists any problems. For a sealed review someone handed you, pass the exact task and output you have, so the check confirms the review is about that exact work; for a team's comparison, the rules, both posted positions, the tier, the evaluators you agreed to (judges) and a dispute's message. Flags demo receipts.",
       inputSchema: verifySchema,
       annotations: { title: "Check a receipt", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: verifyReceiptTool,
