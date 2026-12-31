@@ -76,8 +76,8 @@ export async function checkProof(receipt, { pinned, expect = {} }) {
   if (want.sha256 !== undefined && subject.sha256 !== want.sha256) problems.push("This stamp is for a different sha256 than the one you have.");
   if (want.repo !== undefined && subject.repo !== want.repo) problems.push("This observation is for a different repository.");
   if (want.sha !== undefined && subject.sha !== want.sha) problems.push("This observation is for a different commit.");
-  if (expect.level !== undefined && level !== expect.level) problems.push(`This is ${level}, not ${expect.level}.`);
-  if (expect.check !== undefined && check !== expect.check) problems.push(`This is ${check}, not ${expect.check}.`);
+  if (expect.level !== undefined && level !== expect.level) problems.push(`This is ${String(level).slice(0, 10)}, not ${expect.level}.`);
+  if (expect.check !== undefined && check !== expect.check) problems.push(`This is ${String(check).slice(0, 30)}, not ${expect.check}.`);
   const time = level === "L1" ? p.observed?.observed_at : p.issued_at;
   return {
     ...checked(sig, problems),

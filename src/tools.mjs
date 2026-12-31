@@ -7,7 +7,7 @@ import { usd } from "./store.mjs";
 import { checkJudgement, createJudgeTool, judgementResult, kindOfTitle, positionItem } from "./judge-tool.mjs";
 import { proofRequest, checkProof, checksLine, PROOF_FORMAT, NEVER_AN_APPROVAL } from "./proof.mjs";
 import { SCOPE_NOTE } from "./scope.mjs";
-import { addProblem, checked, checkWarning, signatureNote, signatureOf, validity } from "./signed.mjs";
+import { addProblem, checked, checkWarning, ownSentences, ownWord, signatureNote, signatureOf, validity } from "./signed.mjs";
 
 /** The advice tier's signed payload formats this version accepts (the service's advice-3, team allowance only for now).
  * v2 is the same payload from a service whose prompt fences the work with a random boundary token; both are taken so
@@ -1045,13 +1045,14 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (r.level === "L0" && expect.sha256 === undefined) notChecked.push("sha256 (pass the sha256 you hold to confirm the stamp is about it)");
     if (r.level === "L1" && (expect.repo === undefined || expect.sha === undefined)) notChecked.push("repo and sha (pass the commit you expect)");
     const what = r.level === "L0" ? `stamp of ${String(r.subject?.sha256 ?? "?").slice(0, 12)}… at ${r.time}` : `${r.check} of ${r.subject?.repo}@${String(r.subject?.sha ?? "?").slice(0, 7)} observed at ${r.time}`;
+    const told = r.signature_valid === true ? `: ${what}, member ${r.member ?? "?"}.${r.check === "github_checks" && r.observed ? ` ${checksLine(r.observed)}` : ""}` : ".";
     return {
-      summary: `${validity(r)} proof receipt (${r.level} ${r.check}): ${what}, member ${r.member ?? "?"}.${r.check === "github_checks" && r.observed ? ` ${checksLine(r.observed)}` : ""}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" (")[0]).join(" and ")}.` : ""}`,
+      summary: `${validity(r)} proof receipt (${ownWord(r, r.level)} ${ownWord(r, r.check)})${told}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" (")[0]).join(" and ")}.` : ""}`,
       kind: "proof",
       ...r,
       not_checked: notChecked,
       trusts: [
-        ...(r.limits ? [r.limits] : []),
+        ...ownSentences(r, r.limits),
         "The member name was declared by the caller with the team token, not verified by the service.",
         r.level === "L0" ? "The claim is the caller's own words, signed as received: Agent Referee didn't check it. What's proven is that this claim and hash reached the service at issued_at from a holder of the team token." : "Agent Referee read these facts from GitHub itself at observed_at. It doesn't say the work is good, or which checks matter.",
         NEVER_AN_APPROVAL,
@@ -1162,7 +1163,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (args.output === undefined) notChecked.push("output (pass output to confirm the advice is about the exact work you have)");
       const counts = adviceCounts(p.advice);
       return {
-        summary: `${validity(c)} advice receipt (${p.tier}): ${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s).${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
+        summary: `${validity(c)} advice receipt (${ownWord(sig, p.tier)}): ${counts.suggestions} suggestion(s) from ${counts.advisors} advisor(s).${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
         kind: "advice",
         ok: c.ok,
         signature_valid: c.signature_valid,
@@ -1187,7 +1188,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       } else if (args.output === undefined) notChecked.push("output (pass output to confirm the review is about the exact work you received)");
       const far = c.signature_valid === true ? howFar(p.result) : {}; // a receipt that nobody signed says nothing here
       return {
-        summary: `${validity(c)} sealed review (${p.tier}): verdict ${far.line ?? `${p.result?.verdict}.`}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
+        summary: `${validity(c)} sealed review (${ownWord(sig, p.tier)}): verdict ${far.line ?? `${ownWord(sig, p.result?.verdict)}.`}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
         kind: "review",
         ok: c.ok,
         signature_valid: c.signature_valid,
@@ -1243,7 +1244,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
           "The title's word for what this match was, a dispute or one the owner approved, is the sender's: the service doesn't check it.",
           "A receipt can't show that there was no other match on this dispute: ask the session that sent it for every one.",
           "Nor can it show that you had agreed when the judges were asked: compare judged_at with the time of your own message.",
-          ...[p.note, p.advisory].filter((x) => typeof x === "string" && x.trim()),
+          ...ownSentences(sig, p.note, p.advisory),
         ],
         ...(p.human_review ? { human_review: p.human_review } : {}),
         signature: keyNote,
@@ -1265,14 +1266,15 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     const out = p.outcome ?? {};
     // Judge tiers (judge spec §9): the receipt's own signed advisory sentence and human-review marker, read from the
     // payload so they show with any installed client version, and never a copy kept here.
-    const advisory = typeof p.advisory === "string" && p.advisory.trim() ? p.advisory : undefined;
-    const humanReview = typeof p.human_review === "string" ? p.human_review : undefined;
-    const trusts = [...(res.trusts ?? [])];
+    // Only a signed one is shown as the service's: the client's own check of the outcome doesn't look at the signature.
+    const [advisory] = ownSentences(sig, p.advisory);
+    const humanReview = typeof p.human_review === "string" ? ownWord(sig, p.human_review) : undefined;
+    const trusts = (res.trusts ?? []).filter((t) => advisory || t !== p.advisory);
     if (advisory && !trusts.includes(advisory)) trusts.push(advisory);
     if (humanReview === "required" && !trusts.some((t) => /person's review/.test(t)))
       trusts.push("The service marks this verdict for a person's review (human_review: required). Don't act on it in a step that can't be undone until someone has reviewed it.");
     return {
-      summary: `${validity(c)} ${p.demo ? "DEMO " : ""}${p.tier} match receipt: ${out.picked_option !== undefined ? `picked "${out.picked_option}"` : `winner ${out.winner ?? "none"}`}${out.mistrial ? " (mistrial)" : ""}.${res.recomputed ? " The result was recomputed from the agents' own commitments and reveals." : ""}${humanReview === "required" ? " The verdict is advice: a person should review it before anyone acts on it (see advisory)." : ""}`,
+      summary: `${validity(c)} ${p.demo ? "DEMO " : ""}${ownWord(sig, p.tier)} match receipt: ${out.picked_option !== undefined ? `picked "${ownWord(sig, out.picked_option)}"` : `winner ${out.winner === undefined || out.winner === null ? "none" : ownWord(sig, out.winner)}`}${out.mistrial ? " (mistrial)" : ""}.${res.recomputed ? " The result was recomputed from the agents' own commitments and reveals." : ""}${humanReview === "required" ? " The verdict is advice: a person should review it before anyone acts on it (see advisory)." : ""}`,
       kind: "match",
       ok: c.ok,
       demo: p.demo === true,
