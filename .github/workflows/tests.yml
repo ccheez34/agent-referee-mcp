@@ -17,6 +17,7 @@ permissions:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90 # 40 minutes at most by the runs so far; without a limit a test that hangs stands for six hours
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +33,7 @@ jobs:
           node-version: "22"
       - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
         run: |
-          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#c684bc84d9159153116094056ad79aeb31733a67"
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
           npm install --no-audit --no-fund
           git checkout -- package.json
       - name: Install the service's packages (its own app runs in some tests)
@@ -56,6 +57,7 @@ jobs:
   # test's own process; the package itself never gets it.
   other-nodes:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -72,7 +74,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
         run: |
-          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#c684bc84d9159153116094056ad79aeb31733a67"
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
           npm install --no-audit --no-fund
           git checkout -- package.json
       - name: Install the tests' loader
@@ -86,4 +88,4 @@ jobs:
           AGENT_REFEREE_SERVER_APP: required
         run: node test/run-each.mjs test
       - name: Test the gate
-        run: node test/run-each.mjs test:gate 45
+        run: node test/run-each.mjs test:gate ${{ matrix.os == 'windows-latest' && 45 || 10 }}

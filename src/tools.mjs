@@ -1,5 +1,5 @@
 // The Agent Referee tools: what each one accepts, what it tells the agent, and what it does.
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt, webcrypto } from "node:crypto";
 import { DEFAULT_URL, RefereeError, Seat, sha256Hex, verifyOutcome, verifyReviewOutcome } from "agent-referee-client";
 import { ToolError } from "./protocol.mjs";
 import { validate } from "./validate.mjs";
@@ -1424,6 +1424,9 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
 
 /** Build an x402 paying fetch from a private key, capped at `maxMicro` per request, that remembers the last settlement. */
 export async function defaultPayingFetch(privateKey, maxMicro, { load = () => import("x402-fetch"), baseFetch = globalThis.fetch.bind(globalThis) } = {}) {
+  // Node 18 has no global crypto. x402-fetch 1.2.0 asks for one to sign a payment, and its way round is a require() that
+  // its ES module can't do ("Dynamic require of "crypto" is not supported"). So it's given here, in this server's process.
+  if (!globalThis.crypto) Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true, writable: true });
   let mod;
   try {
     mod = await load();

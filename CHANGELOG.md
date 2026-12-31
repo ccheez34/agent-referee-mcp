@@ -29,10 +29,14 @@ From 0.8.6. Brings agent-referee-client 0.13.2.
 - **"Couldn't be checked" is an answer of its own.** On a computer that can't check an Ed25519 signature, or where that
   check stops with an error, no tool says that the signature is bad any more. `verify_receipt` and `proof_receipt` open
   with "NOT CHECKED", `signature_valid` is `null`, and `unchecked` holds the reason, when nothing else is wrong. A
-  review, advice or a verdict that was paid for comes back with its receipt and that note. `ok` is false in all of them.
+  review, advice or a verdict that was paid for comes back with its receipt and that note. `ok` is false in all of them. The
+  next call of `judge_match` tells an earlier match whose receipt couldn't be checked apart from one whose receipt is bad.
 - **The gate says so too, and still opens nothing.** `check_action`, `run_step` and `active_batch` answer that the owner's
   signatures can't be checked on this computer, that it says nothing against the approval, and that nothing was spent.
   The decision log's line has `why: "signature unchecked"`. `submit_done` says the same of a receipt.
+- **A wallet can pay on Node 18 too.** `x402-fetch` 1.2.0 asks for a global `crypto`, which Node 18 lacks. A paid review
+  stopped there with `Dynamic require of "crypto" is not supported`, before anything was paid, and still counted against
+  the day's limit.
 - **Tested on more Nodes.** Every push runs the package's and the gate's tests on Node 18.17.0, 20 and 24 as well as 22,
   on Linux and Windows. One test of the gate was out of date on Node 24, where the platform itself now refuses a made-up
   signature that Node 22 takes; the gate has refused it on every Node since 0.8.4.
