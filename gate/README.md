@@ -75,6 +75,8 @@ If the chat has no such tool, quit Claude by its icon and open it again.
 **Later:**
 - **One more chat:** steps 2 to 5 again, with every name, the old ones too. The version goes up by one, on your page too, and approvals signed before it stop counting, though the page still shows them.
 - **A newer gate:** quit Claude, then step 1 with the new version. Nothing else changes.
+- **A second computer** needs an approvals page of its own. Two gates that read one page would each count a signature once, since neither sees what the other has used up.
+- **The gate thrown away and set up again:** its rules begin with a version that nothing on your page was signed under which still counts, so a used-up signature doesn't come back. The line before READY names the version; put it on your page as in step 4.
 - **Other rules** (money, open actions, [steps with a key](#steps-the-gate-runs-with-a-key-it-holds-steps)): `setup --off`, change `policy.json` and its `version`, then steps 2 to 4. A gate whose `policy.json` was changed any other way doesn't start.
 - **Take it off again:** quit Claude, run it with `setup --off`, and open Claude. It takes the gate's entries out and leaves everything else in Claude's settings as it is. Then delete the gate's folder yourself, once you don't need its log. The copies of Claude's settings stay beside the file, with any keys that other servers keep in there: delete those too when you don't need them.
 

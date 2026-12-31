@@ -40,6 +40,8 @@ From 0.8.6. Brings agent-referee-client 0.13.2.
   with a copy of the old ones beside them. `setup --check` reads it back and shows the log in plain words; `setup --off`
   takes the entries out again. It stops where a mistake would open something: a page whose key isn't the one on your
   phone, rules that something changed since, a folder that chats are usually let into, a clock that isn't the page's.
+  A gate that was thrown away and is set up again begins with a version that nothing on your page was signed under which
+  still counts, so a signature that the old one had used up opens nothing at the new one.
 - **A wallet can pay on Node 18 too.** `x402-fetch` 1.2.0 asks for a global `crypto`, which Node 18 lacks. A paid review
   stopped there with `Dynamic require of "crypto" is not supported`, before anything was paid, and still counted against
   the day's limit.

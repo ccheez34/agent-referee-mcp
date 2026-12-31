@@ -33,7 +33,7 @@ const ENTRY = "agent-referee-gate-"; // and the seat's name
 // Claude names a tool mcp__remote-devices__<the entry>__<the tool>, and where that is longer than 64 characters it can
 // refuse the whole list of tools, so that no chat starts at all.
 const LONGEST_SEAT = 64 - `mcp__remote-devices__${ENTRY}__`.length - Math.max(...Object.keys(GATE_TOOL_ACCESS).map((t) => t.length));
-const FIRST_VERSION = "my-gate-1"; // the one that the approvals page's own guide has the owner type there
+const VERSIONS = "my-gate-"; // and a number: my-gate-1 is the one that the approvals page's own guide has the owner type there
 // The approvals page's usual ten, so its field for the actions can stay empty.
 const ACTIONS = [...BASELINE_OWNER_ONLY, "tag", "rollback", "feature_on"];
 export const USAGE = `Use one of:
@@ -310,12 +310,22 @@ async function readPage(page, { fetchImpl, now }) {
     stop(`The page's key can't be read from ${page}/pubkey (${why}). Open that address on your phone: if it shows nothing there either, the page isn't up yet.`);
   }
   if (typeof key !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, "base64").toString("base64") !== key || weakKeyReason(key)) stop(`${page}/pubkey didn't give a usable key, so this isn't your approvals page, or it isn't set up right.`);
-  let frozen = false;
-  await loadApprovalRecords({ url: `${page}/approvals`, fetchImpl }).catch((e) => {
+  const records = await loadApprovalRecords({ url: `${page}/approvals`, fetchImpl }).catch((e) => {
     if (!e?.frozen) stop(`The page's list of approvals can't be read (${page}/approvals), so the gate would say no to everything.`);
-    frozen = true;
+    return null;
   });
-  return { key, frozen, clock: clockProblem(served, now().getTime()) };
+  return { key, frozen: records === null, records, clock: clockProblem(served, now().getTime()) };
+}
+
+/** The version that a new gate's rules begin with. A gate that is set up anew knows nothing of what an earlier one for
+ * this page has used up, and the page goes on listing that until its time is up. So the number is one higher than the
+ * highest under which something there was signed that still counts: at this gate it opens nothing. */
+async function firstVersion(records, key, now) {
+  if (records === null) stop("Your page is frozen, so what you have signed there can't be seen, and a new gate has to know it. Unfreeze the page on your phone, then run this line again.");
+  const { approvals, revoked } = await sortRecords(records, [key]);
+  const live = approvals.filter((a) => !revoked.has(a.nonce) && Date.parse(a.expires_at) > now);
+  const numbers = live.map((a) => (a.policy_version.startsWith(VERSIONS) ? Number(/^\d{1,6}$/.exec(a.policy_version.slice(VERSIONS.length))?.[0] ?? 0) : 0));
+  return `${VERSIONS}${Math.max(0, ...numbers) + 1}`;
 }
 
 /** Whether this computer can check a signature like the owner's: tried on a made-up approval, whole and changed. */
@@ -426,7 +436,7 @@ async function putIn(ctx) {
   const { REFEREE_KEY } = await import("../../src/server.mjs");
   say(`The gate: version ${GATE_VERSION}, in ${ctx.show(g.folder)}`);
   if (!(await canCheckSignatures())) stop("This computer can't check a signature like the ones your page makes, so the gate would never open anything here. A newer Node usually mends that: the LTS version from nodejs.org.");
-  const { key, frozen, clock } = await readPage(page, ctx);
+  const { key, frozen, records, clock } = await readPage(page, ctx);
   if (clock) stop(clock);
   say(`Your page: ${page} answers, and has a key.${frozen ? " It is frozen now, so every gate says no until you unfreeze it." : ""}`);
 
@@ -445,7 +455,7 @@ async function putIn(ctx) {
   const added = old ? args.seats.filter((m) => !old.members.includes(m)) : args.seats;
   const counted = old && added.length ? /^([\w.:-]*?)(\d{1,6})$/.exec(old.version) : null; // my-gate-1, then my-gate-2
   if (old && added.length && !counted) stop(`To add a seat, the gate's rules need a new version, and "${String(old.version).replace(/[^\x20-\x7e]/g, "?").slice(0, 40)}" doesn't end with a number that can be counted up. Add the seat to policy.json by hand.`);
-  const version = !old ? FIRST_VERSION : counted ? `${counted[1]}${Number(counted[2]) + 1}` : old.version;
+  const version = !old ? await firstVersion(records, key, ctx.now().getTime()) : counted ? `${counted[1]}${Number(counted[2]) + 1}` : old.version;
   const rules = old
     ? { ...JSON.parse(inForce), version, members: [...old.members, ...added] }
     : { format: POLICY_FORMAT, version, members: args.seats, actions: Object.fromEntries(ACTIONS.map((a) => [a, "owner_only"])), approval_keys: [key], receipt_keys: [REFEREE_KEY], approval_max_hours: 24 };
@@ -462,6 +472,7 @@ async function putIn(ctx) {
   for (const f of files) say(`Claude's settings: ${f.shown} (${!f.there ? "not there yet" : others(f) === 0 ? "no other server in it" : `${others(f)} other server${others(f) === 1 ? "" : "s"} in it, not touched`})`);
   if (files.length > 1) say("  Claude reads one of these files, and which one can't be seen from here, so each gets the same entries.");
   say(`The gate's rules: ${!old ? "none yet" : added.length ? `there, version ${old.version}; new: ${added.join(", ")}` : `there, version ${old.version}, for ${old.members.join(", ")}`}`);
+  if (!old && version !== `${VERSIONS}1`) say(`  Your page still lists what you signed for an earlier gate. That doesn't count at this one: its rules begin with version ${version}.`);
   const more = old ? beyondUsual(old, REFEREE_KEY, Object.keys(JSON.parse(inForce))) : [];
   if (more.length) say(`  They say more than the setup's own rules do: ${more.join("; ")}. Go on only if you wrote that.`);
   if (certificates) say("Your network's own certificate file (NODE_EXTRA_CA_CERTS) goes into the entries too, since Claude doesn't hand it on by itself.");

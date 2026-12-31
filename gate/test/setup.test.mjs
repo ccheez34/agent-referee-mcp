@@ -152,6 +152,7 @@ test("each refusal says STOP and leaves every byte as it was", async () => {
     "a page that answers with something else": [DO, { fetchImpl: answers({ pubkey: "<html>" }) }, /isn't the page's own/],
     "a key that anyone could sign for": [DO, { fetchImpl: answers({ key: Buffer.from([1, ...Array(31).fill(0)]).toString("base64") }) }, /usable key/],
     "a list that can't be read": [DO, { fetchImpl: answers({ status: 503 }) }, /list of approvals can't be read/],
+    "a frozen page, for a new gate": [DO, { fetchImpl: answers({ status: 423, approvals: { frozen: true } }) }, /Unfreeze the page/],
     "Agent Referee's own key": [DO, { fetchImpl: answers({ key: "vM2GY6ZEYc/omRlIFrzu0TaMGtjHXQtchg9d7lPKkTY=" }) }, /isn't your approvals page/],
     "a gate of that name in another folder": [DO, {}, /isn't this gate's/, { [COPY]: { mcpServers: { "agent-referee-gate-builder": { command: "node", env: { GATE_STATE_DIR: "/elsewhere" } } } } }],
     "settings that aren't JSON": [DO, {}, /isn't valid JSON/, { [COPY]: `{"mcpServers": {"other": "${SECRET}",}}` }],
@@ -258,6 +259,41 @@ test("a new seat brings a new version of the rules; an old seat can't be dropped
   const { mcpServers } = c.json(c.files[0]);
   const pin = sha256OfText(readFileSync(join(c.gate, "policy.json"), "utf8"));
   assert.deepEqual(["builder", "second"].map((s) => mcpServers[`agent-referee-gate-${s}`].env.GATE_POLICY_SHA256), [pin, pin]);
+});
+
+test("a new gate begins with a version under which nothing on the page was signed that still counts", async () => {
+  // A gate that was thrown away and set up again: the page still lists what the old one has used up.
+  const now = Date.now();
+  const sign = (over, key = page) => signDoc({ format: "agent-referee-owner-approval-v2", issued_at: iso(now - 3_600_000), nonce: hex(16), ...over }, key);
+  const signed = (policy_version, { ends = 900_000, nonce = hex(16) } = {}, key) => sign({ type: "approval", member: "builder", action: "deploy", target: "x", target_sha256: null, policy_version, expires_at: iso(now + ends), nonce, max_uses: 1 }, key);
+  const nonce = hex(16);
+  const takenBack = [signed("my-gate-4", { nonce }), sign({ type: "revocation", nonce })];
+  const cases = {
+    "nothing signed": [[], 1],
+    "one for an earlier gate": [[signed("my-gate-1")], 2],
+    "the highest of three": [[signed("my-gate-2"), signed("my-gate-11"), signed("my-gate-3")], 12],
+    "one whose time is up": [[signed("my-gate-1", { ends: -1000 })], 1],
+    "one taken back": [takenBack, 1],
+    "one taken back, and one not": [[...takenBack, signed("my-gate-1")], 2],
+    "one by another key": [[signed("my-gate-7", {}, forger)], 1],
+    "versions of the owner's own": [["prod-9", "my-gate-", "my-gate-x", "my-gate-8b", "my-gate--3", "not-my-gate-5"].map((v) => signed(v)), 1],
+  };
+  for (const [what, [approvals, number]] of Object.entries(cases)) {
+    const c = computer();
+    const given = { fetchImpl: answers({ approvals: { approvals } }) };
+    for (const line of [LINE, DO]) {
+      const r = await c.run(line, given);
+      assert.equal(r.code, 0, `${what}: ${r.text}`);
+      assert.equal(r.text.includes(`signed for an earlier gate. That doesn't count at this one: its rules begin with version my-gate-${number}.`), number > 1, what);
+      if (line === DO) assert.ok(r.text.includes(`there have to be: version  my-gate-${number}  and members  builder .`), `${what}: ${r.text}`);
+    }
+    assert.equal(c.rules().version, `my-gate-${number}`, what);
+    // Once it is there, what is signed for this gate changes nothing, and a frozen page doesn't either.
+    const after = c.all();
+    const again = await c.run(DO, { fetchImpl: answers({ approvals: { approvals: [...approvals, signed(`my-gate-${number}`)] } }) });
+    const frozen = await c.run(DO, { fetchImpl: answers({ status: 423, approvals: { frozen: true } }) });
+    assert.deepEqual([again.code, frozen.code, frozen.text.includes("It is frozen now, so every gate says no until you unfreeze it."), c.all()], [0, 0, true, after], what);
+  }
 });
 
 test("a version of the owner's own is counted up at its last number, and one without a number is his to raise", async () => {
@@ -474,10 +510,12 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   const modules = join(c.gate, "node_modules");
   for (const part of ["gate", "src", "package.json"]) cpSync(join(REPO, part), join(modules, "agent-referee-mcp", part), { recursive: true });
   for (const dep of ["agent-referee-client", "undici"]) cpSync(realpathSync(join(REPO, "node_modules", dep)), join(modules, dep), { recursive: true });
-  // One live approval from the start, so the setup's own try meets a signature too.
+  // One live approval from the start, for the very step that is asked for below, and signed for an earlier gate that was
+  // thrown away: nothing here can tell whether it was used, so it must not open the step at this one.
   const now = Date.now();
-  const approval = (target) => signDoc({ format: "agent-referee-owner-approval-v2", type: "approval", member: "builder", action: "deploy", target, target_sha256: null, policy_version: "my-gate-1", issued_at: iso(now), expires_at: iso(now + 900_000), nonce: hex(16), max_uses: 1 }, page);
-  const records = [approval("another-step")];
+  const step = { action: "deploy", target: "setup-test" };
+  const approval = (policy_version) => signDoc({ format: "agent-referee-owner-approval-v2", type: "approval", member: "builder", ...step, target_sha256: null, policy_version, issued_at: iso(now), expires_at: iso(now + 900_000), nonce: hex(16), max_uses: 1 }, page);
+  const records = [approval("my-gate-1")];
   const { address, server } = await standInPage({ key: page, records, certificateFile: join(c.root, "ca.pem") });
   t.after(() => server.close());
   const { HOME, ...sys } = Object.fromEntries(["PATH", "SYSTEMROOT", "SYSTEMDRIVE", "HOME", "TEMP", "TMP"].filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
@@ -495,11 +533,10 @@ test("from zero, step by step: the package in a folder of its own, setup, then a
   const chat = client(c.json(c.files[0]).mcpServers["agent-referee-gate-builder"], env);
   t.after(() => chat.kill()); // a check that fails below leaves no gate running
   assert.equal((await chat.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "a test", version: "1" } })).serverInfo.name, "agent-referee-gate");
-  const step = { action: "deploy", target: "setup-test" };
   const no = await chat.call("check_action", step);
   assert.equal(no.allowed, false);
-  assert.match(no.summary, /^Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target \(approval [0-9a-f]{8} is for target "another-step", not this one\)\. Ask the owner;/);
-  records.push(approval(step.target));
+  assert.match(no.summary, /^Not allowed: "deploy" is owner-only and no approval from the owner fits this exact target \(approval [0-9a-f]{8} was made under policy my-gate-1, not my-gate-2\)\. Ask the owner;/);
+  records.push(approval("my-gate-2"));
   const yes = await chat.call("check_action", step);
   const twice = await chat.call("check_action", step);
   assert.deepEqual([yes.allowed, twice.allowed, twice.reasons.some((r) => /is used up/.test(r))], [true, false, true], twice.summary);
