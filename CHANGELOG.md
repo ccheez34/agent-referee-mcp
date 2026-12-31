@@ -50,6 +50,8 @@ From 0.8.6. Brings agent-referee-client 0.13.2.
 - **The pages say what `judge_match` does: it compares.** AI evaluators compare two positions by rules that both sides
   agreed to, and the result is advice to the owner. Only the words in the README and in the tools' titles and descriptions
   changed: every name in the code, in settings and in receipts is as it was.
+- **A refusal names the reason of what you signed last.** With several approvals on the page for one step, the gate's
+  short answer gave the reason of the oldest, which says nothing about the yes that you have just given.
 - **A receipt that nobody signed can't speak in the service's name.** `verify_receipt` repeats a receipt's own words in its
   summary, and lists its note or its limits among what it vouches for, only once the service's signature holds. Before,
   whoever made a receipt up could write a whole sentence where its tier or its verdict belongs.

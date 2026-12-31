@@ -370,6 +370,19 @@ test("a nonce reused in a new signed approval is refused once the first is used 
   assert.equal((await g.call("check_action", DEPLOY)).allowed, false);
 });
 
+test("a refusal names the reason of the approval that was signed last, wherever it stands in the list", async () => {
+  const older = approval({ policy_version: "an-older-one", issued_at: iso(NOW - 3_600_000) });
+  const newer = approval({ issued_at: iso(NOW - 60_000) });
+  for (const records of [[older, newer], [newer, older]]) {
+    const g = await gate({ records });
+    assert.equal((await g.call("check_action", DEPLOY)).allowed, true);
+    const no = await g.call("check_action", DEPLOY);
+    assert.ok(no.summary.includes(`(approval ${newer.payload.nonce.slice(0, 8)} is used up (1 of 1))`), no.summary);
+    assert.equal(no.reasons.length, 2);
+    assert.match(no.reasons[1], /was made under policy an-older-one/);
+  }
+});
+
 // ---------------- submit_done: receipts ----------------
 
 const commit = { repo: REPO, sha: SHA };
