@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { readInsideFolder, runContained } from "../src/steprun.mjs";
 import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
-import { gate, approval, policyObject, holdLog, NOW, iso, owner, testRoot } from "./helpers.mjs";
+import { gate, approval, policyObject, holdLog, NOW, iso, owner, testRoot, needsStepFile } from "./helpers.mjs";
 
 const KEY = "npm_TESTKEY_" + "x".repeat(24);
 process.env.GATE_TEST_SETTING = "a setting of the gate's own"; // must not reach the step's program
@@ -72,7 +72,7 @@ test("with no approval nothing runs and the key stays unread", async () => {
   assert.ok(!existsSync(s.marker));
 });
 
-test("a fitting approval runs the step once with the key; the output hides it; a second run is refused", async () => {
+test("a fitting approval runs the step once with the key; the output hides it; a second run is refused", needsStepFile, async () => {
   const s = await setup({ printKey: true, stepOver: { show_output: true } });
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
@@ -100,7 +100,7 @@ test("a fitting approval runs the step once with the key; the output hides it; a
   assert.equal(r.approval_key, fp);
 });
 
-test("a file whose own name holds a placeholder, or a replacement's own sign, reaches the program as the gate's copy, under that name", async () => {
+test("a file whose own name holds a placeholder, or a replacement's own sign, reaches the program as the gate's copy, under that name", needsStepFile, async () => {
   for (const name of ["x{target}.tgz", "x{sha256}-{sha12}-{file}.tgz", "x$&y.tgz"]) { // "$&" in a text put in by replace() means what was found
     const s = await setup({ moreArgs: ["{sha256}={target}={sha12}={target}"] });
     const file = join(s.outbox, name);
@@ -116,7 +116,7 @@ test("a file whose own name holds a placeholder, or a replacement's own sign, re
   }
 });
 
-test("a file by one of the gate's own names in a run's folder runs like any other", async () => {
+test("a file by one of the gate's own names in a run's folder runs like any other", needsStepFile, async () => {
   for (const name of ["ar-gate-read.ps1", "ar-gate-launch.ps1", "AR-GATE-LAUNCH.PS1", "ar-gate-started", "in-ar-gate-read.ps1", "file", "home", "temp"]) {
     const s = await setup();
     const file = join(s.outbox, name);
@@ -129,7 +129,7 @@ test("a file by one of the gate's own names in a run's folder runs like any othe
   }
 });
 
-test("every refusal before the decision says that no approval was spent, and it's so", async () => {
+test("every refusal before the decision says that no approval was spent, and it's so", needsStepFile, async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const good = { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg };
@@ -144,6 +144,17 @@ test("every refusal before the decision says that no approval was spent, and it'
   const h = await gate({ policy: none.policy, records: [pub({ target_sha256: null })] });
   const extra = await h.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: none.pkg });
   assert.equal(extra.summary, "Not run: this step takes no file. No approval was spent.");
+});
+
+test("on a Mac a step that takes a file is refused, says why, and spends nothing", { skip: !needsStepFile.skip && "this system runs one" }, async () => {
+  const s = await setup();
+  const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
+  const step = { target: "npm:pkg@1.0.0" };
+  const r = await g.call("run_step", { ...step, step: "npm_publish", file: s.pkg });
+  assert.deepEqual([r.allowed, r.ran, existsSync(s.marker)], [false, false, false]);
+  assert.match(r.summary, /^Not run: this computer has no race-free way .* runs on Linux or Windows\. No approval was spent\.$/);
+  const still = await g.call("check_action", { ...step, action: "publish", target_sha256: s.pkgSha, dry_run: true });
+  assert.deepEqual([still.allowed, still.uses_left], [true, 1], still.summary);
 });
 
 test("a program's own exit code 124 is told as its own, not as the time limit", async () => {
@@ -248,7 +259,7 @@ test("a gate started with a mask that shuts everybody out, or lets everybody in,
   }
 });
 
-test("a refused file, and a run that fails halfway through its preparing, leave no folder of the run behind", async () => {
+test("a refused file, and a run that fails halfway through its preparing, leave no folder of the run behind", needsStepFile, async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const runs = join(g.dir, "state", "runs");
@@ -287,7 +298,7 @@ test("a changed byte after the approval runs nothing", async () => {
   assert.ok(!existsSync(s.marker));
 });
 
-test("a file outside the step's folder, a missing file, or none at all runs nothing", async () => {
+test("a file outside the step's folder, a missing file, or none at all runs nothing", needsStepFile, async () => {
   const s = await setup();
   const outside = join(s.root, "elsewhere.tgz");
   await writeFile(outside, "the package bytes");
@@ -332,7 +343,7 @@ test("an unreadable key runs nothing and says so", async () => {
   assert.ok(!existsSync(s.marker));
 });
 
-test("a run whose decision-log line can't be written says so, and the approval's use stays spent", async () => {
+test("a run whose decision-log line can't be written says so, and the approval's use stays spent", needsStepFile, async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
   const letGo = await holdLog(g);
@@ -346,7 +357,7 @@ test("a run whose decision-log line can't be written says so, and the approval's
   assert.match(again.summary, /used up/);
 });
 
-test("a key emptied after the approval is spent, with its decision-log line unwritten, says both", async () => {
+test("a key emptied after the approval is spent, with its decision-log line unwritten, says both", needsStepFile, async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })], logWaitMs: 150 });
   const log = g.state.log;
@@ -392,7 +403,7 @@ test("policy: a step must name an owner-only action, a full program path and a k
   }
 });
 
-test("a session can't name the program, its arguments, the key or the folder: only the policy's step runs", async () => {
+test("a session can't name the program, its arguments, the key or the folder: only the policy's step runs", needsStepFile, async () => {
   const s = await setup();
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   for (const extra of [{ program: process.execPath }, { args: ["-e", "console.log(process.env.NODE_AUTH_TOKEN)"] }, { key_env: "X" }, { file_dir: s.root }, { key_file: "/k" }]) {
@@ -404,7 +415,7 @@ test("a session can't name the program, its arguments, the key or the folder: on
 });
 
 
-test("by default the output stays in the gate's folder, the key hidden there too; the answer gives only its size", async () => {
+test("by default the output stays in the gate's folder, the key hidden there too; the answer gives only its size", needsStepFile, async () => {
   const s = await setup({ printKey: true });
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
   const r = await g.call("run_step", { step: "npm_publish", target: "npm:pkg@1.0.0", file: s.pkg });
@@ -438,7 +449,7 @@ test("a link, a hard link or a linked folder inside the step's folder runs nothi
   assert.ok(!existsSync(s.marker));
 });
 
-test("a file flipped between a plain file and a link to the key never gets the key read", { skip: !posix && "links need extra rights on Windows" }, async () => {
+test("a file flipped between a plain file and a link to the key never gets the key read", { skip: needsStepFile.skip || (!posix && "links need extra rights on Windows") }, async () => {
   const s = await setup();
   const secret = join(s.root, "keys", "npm.token");
   const secretSha = sha(Buffer.from(KEY + "\n"));
@@ -490,13 +501,13 @@ await new Promise((r) => setTimeout(r, ${parentSleepsMs}));
   return { r, leaked: existsSync(leak) ? await readFile(leak, "utf8") : null };
 }
 
-test("a detached child the step leaves behind doesn't outlive it with the key", { timeout: 180_000 }, async () => {
+test("a detached child the step leaves behind doesn't outlive it with the key", { ...needsStepFile, timeout: 180_000 }, async () => {
   const { r, leaked } = await leftBehind({ timeout: 30, detachedAfterMs: 1500, parentSleepsMs: 200 });
   assert.equal(r.exit_code, 0, JSON.stringify(r));
   assert.equal(leaked, null, "the left-behind child wrote the key");
 });
 
-test("a step stopped at its time limit takes its children with it", { timeout: 180_000 }, async () => {
+test("a step stopped at its time limit takes its children with it", { ...needsStepFile, timeout: 180_000 }, async () => {
   const { r, leaked } = await leftBehind({ timeout: 1, detachedAfterMs: 3000, parentSleepsMs: 10_000 });
   assert.equal(r.timed_out, true, JSON.stringify(r));
   assert.equal(leaked, null, "a child of the stopped step wrote the key");

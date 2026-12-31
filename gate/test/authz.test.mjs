@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { loadPolicy, sha256OfText } from "../src/policy.mjs";
 import { GATE_TOOL_ACCESS, toolAccessProblem } from "../src/tools.mjs";
 import { readInsideFolder, fileNameProblem, StepFileError } from "../src/steprun.mjs";
-import { gate, approval, policyObject, testRoot } from "./helpers.mjs";
+import { gate, approval, policyObject, testRoot, needsStepFile } from "./helpers.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const KEY = "npm_PLANTED_" + "k".repeat(28);
@@ -152,7 +152,7 @@ test("Windows: run_step takes the step's folder in another letter case, and refu
 
 // ---------- 3. a planted key, searched for on every output path ----------
 
-test("a planted key printed to both streams, in pieces, on a failing exit: never in the answer, the decision log or any file in the gate's folder", async () => {
+test("a planted key printed to both streams, in pieces, on a failing exit: never in the answer, the decision log or any file in the gate's folder", needsStepFile, async () => {
   const body = `const key = process.env.NODE_AUTH_TOKEN ?? "";
 console.log("out " + key);
 console.error("err " + key);
@@ -187,7 +187,7 @@ test("a step whose program can't start: the error answer and the gate's folder h
 
 // ---------- 4. the step's environment ----------
 
-test("the step's program sees only the minimal environment: the fixed list, the owner's env_pass, the key and the run's mark", async () => {
+test("the step's program sees only the minimal environment: the fixed list, the owner's env_pass, the key and the run's mark", needsStepFile, async () => {
   const body = `console.log("ENV " + JSON.stringify(Object.keys(process.env)));`;
   const s = await stepSetup({ body, stepOver: { show_output: true, env_pass: ["AR_TEST_PASSED"] } });
   const g = await gate({ policy: s.policy, records: [pub({ target_sha256: s.pkgSha })] });
@@ -227,7 +227,7 @@ test("C1 control characters are refused everywhere, and a relative or drive-rela
   assert.equal(asked, 0);
 });
 
-test("a key that isn't plain ASCII, written with one character split across two writes, is still hidden", async () => {
+test("a key that isn't plain ASCII, written with one character split across two writes, is still hidden", needsStepFile, async () => {
   const keyText = "npm_\u043a\u043b\u044e\u0447_" + "z".repeat(24);
   const body = `const key = Buffer.from(process.env.NODE_AUTH_TOKEN ?? "", "utf8");
 const cut = 5; // inside the first two-byte letter (bytes 4 and 5)

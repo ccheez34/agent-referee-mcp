@@ -25,6 +25,10 @@ export const testRoot = () => root;
 process.env.TMPDIR = process.env.TEMP = process.env.TMP = mkdtempSync(join(root, "gate-tests-temp-"));
 if (process.platform !== "win32") process.umask(0o077);
 
+/** For a test whose step takes a file: that runs on Linux and Windows. A Mac has no race-free way to read the file, so the
+ * gate refuses there (README, file_dir), which a test of its own holds. */
+export const needsStepFile = { skip: !["linux", "win32"].includes(process.platform) && "a step that takes a file is refused on this system" };
+
 export function keypair() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const raw = publicKey.export({ format: "der", type: "spki" }).subarray(12);
