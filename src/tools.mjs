@@ -239,6 +239,17 @@ function summarizeVotes(votes = []) {
   });
 }
 
+/** How far a review's reviewers agreed, as the service says and signs it beside the verdict: `agreement` (who saw it
+ * otherwise, and the first problem each of them listed) and its own one line. So a pass with a warning in it doesn't read
+ * as a clean one. Passed on as they are, and only from a receipt whose signature holds; an older service sends neither. */
+function howFar(result) {
+  const { agreement, summary } = result ?? {};
+  return {
+    ...(agreement && typeof agreement === "object" && !Array.isArray(agreement) ? { agreement } : {}),
+    ...(typeof summary === "string" && summary.trim() && summary.length <= 400 && !/[\r\n]/.test(summary) ? { line: summary.trim() } : {}),
+  };
+}
+
 function matchSummary(st, mySeat) {
   const r = st.result ?? {};
   const out = { phase: st.phase, winner: r.winner ?? null };
@@ -973,12 +984,14 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     if (calls) callsFile = await receipts.save("calls", r.review_id, { summary: `reviewer calls of review ${r.review_id} (${tier})`, review_id: r.review_id, tier, calls }).catch(() => null);
     // A free review never touches the local spending cap, so it doesn't report it either.
     const today = paid ? await budget.status().catch(() => null) : null;
+    const { agreement, line } = r.check?.ok === true ? howFar(r.receipt?.payload?.result) : {}; // the signed words, or none
 
     return {
-      summary: `${checkWarning(r.check, "review")}Verdict: ${r.result.verdict}${tier !== "review" ? ` (${Object.entries(r.result.tally ?? {}).filter(([, n]) => n).map(([v, n]) => `${n} ${v}`).join(", ")})` : ""}.${viaTeam ? ` Team allowance (member ${r.member ?? team.member})${r.team?.usable_now ? `: ${r.team.usable_now} usable now` : ""}.` : paid ? "" : ` Free review${Number.isFinite(r.free?.left_today) ? ` (${r.free.left_today} of this kind left today)` : ""}.`}`,
+      summary: `${checkWarning(r.check, "review")}Verdict: ${line ?? `${r.result.verdict}${tier !== "review" ? ` (${Object.entries(r.result.tally ?? {}).filter(([, n]) => n).map(([v, n]) => `${n} ${v}`).join(", ")})` : ""}.`}${viaTeam ? ` Team allowance (member ${r.member ?? team.member})${r.team?.usable_now ? `: ${r.team.usable_now} usable now` : ""}.` : paid ? "" : ` Free review${Number.isFinite(r.free?.left_today) ? ` (${r.free.left_today} of this kind left today)` : ""}.`}`,
       verdict: r.result.verdict,
       unanimous: r.result.unanimous,
       tally: r.result.tally,
+      ...(agreement ? { agreement } : {}),
       review_id: r.review_id,
       tier,
       votes: summarizeVotes(r.votes),
@@ -1172,12 +1185,14 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (MULTI_PIECES[p.tier]) {
         if (args.pieces === undefined) notChecked.push("pieces (pass every piece, with its name and in order, to confirm the review is about the exact work you received)");
       } else if (args.output === undefined) notChecked.push("output (pass output to confirm the review is about the exact work you received)");
+      const far = c.signature_valid === true ? howFar(p.result) : {}; // a receipt that nobody signed says nothing here
       return {
-        summary: `${validity(c)} sealed review (${p.tier}): verdict ${p.result?.verdict}.${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
+        summary: `${validity(c)} sealed review (${p.tier}): verdict ${far.line ?? `${p.result?.verdict}.`}${notChecked.length ? ` Not checked: ${notChecked.map((x) => x.split(" ")[0]).join(" and ")}.` : ""}`,
         kind: "review",
         ok: c.ok,
         signature_valid: c.signature_valid,
         verdict: p.result?.verdict,
+        ...(far.agreement ? { agreement: far.agreement } : {}),
         tier: p.tier,
         review_id: p.review_id,
         reviewers: p.reviewers?.models,

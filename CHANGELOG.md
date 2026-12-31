@@ -2,6 +2,10 @@
 
 ## Not released yet
 
+- **A review says how far its reviewers agreed.** A pass can have a warning in it: one of three reviewers asked for
+  changes, or one said pass and listed problems. Where the service signs that beside the verdict (`result.agreement`),
+  `sealed_review` and `verify_receipt` give it back, with the first problem that each of the others listed, and lead with
+  its one line. Only a receipt whose signature holds is quoted.
 - **Two gates can start at the same moment on a state folder that isn't there yet.** Now and then one of them refused to
   start and blamed a link that leads nowhere, because the other had made the folder between its two looks at the path. It
   looks again now, five times at most. A link that really leads nowhere is still refused.
