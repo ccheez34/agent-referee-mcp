@@ -19,15 +19,48 @@ From 0.8.6. Brings agent-referee-client 0.13.2.
 - **The gate can be set up with one command,** for chats in the Claude desktop app, on Windows or a Mac: `agent-referee-gate
   setup` ([step by step](gate/README.md#on-your-own-computer-step-by-step)). It looks first and changes nothing, then
   writes the gate's rules, starts the gate once to see it refuse, and puts one entry for each chat into Claude's settings,
-  with a copy of the old ones beside them. `setup --check` reads it back and shows the log in plain words; `setup --off`
-  takes the entries out again. It stops where a mistake would open something: a page whose key isn't the one on your
-  phone, rules that something changed since, a folder that chats are usually let into, a clock that isn't the page's.
+  with a copy of the old ones beside them; each file changes in one step, so a stop in the middle leaves the old one or
+  the new one. `setup --check` holds every entry against what the setup writes, and the log against the gate's own
+  records, and shows its last lines in plain words; `setup --off` takes the entries out again. It stops where a mistake
+  would open something: a page whose key isn't the one on your phone, rules that something changed since, rules of your
+  own that allow more than the usual until you have had them read out, a folder that chats are usually let into, a clock
+  that isn't the page's. A gate that was thrown away and is set up again, or whose record is gone, gets a version that
+  nothing on your page was signed under which still counts, so a signature that was used up doesn't open its step again.
 - **A wallet can pay on Node 18 too.** `x402-fetch` 1.2.0 asks for a global `crypto`, which Node 18 lacks. A paid review
   stopped there with `Dynamic require of "crypto" is not supported`, before anything was paid, and still counted against
   the day's limit.
+- **The day's spending record always gives an answer.** Where a wallet pays, every copy of the server writes the day's sum
+  into one file, under a lock. On Windows that lock can answer "not permitted" for a moment while another copy is just
+  letting go of it. That was taken for a refusal, so a review that had been paid for could stay in the record as one in
+  progress. Now it is tried again for two seconds. And an old lock that couldn't be removed sent the server round in a
+  circle at full speed, for good: now each wait ends, with the file's name and what to do. After a paid review the warning
+  no longer says that nothing was charged.
 - **Tested on more Nodes, and on a Mac.** Every push runs the package's and the gate's tests on Node 18.17.0, 20 and 24 as
   well as 22, on Linux and Windows, and the gate's on a Mac. One test of the gate was out of date on Node 24, where the platform itself now refuses a made-up
   signature that Node 22 takes; the gate has refused it on every Node since 0.8.4.
+- **A review says how far its reviewers agreed.** A pass can have a warning in it: one of three reviewers asked for
+  changes, or one said pass and listed problems. Where the service signs that beside the verdict (`result.agreement`),
+  `sealed_review` and `verify_receipt` give it back, with the first problem that each of the others listed, and lead with
+  its one line. Only a receipt whose signature holds is quoted.
+- **Two gates can start at the same moment on a state folder that isn't there yet.** Now and then one of them refused to
+  start and blamed a link that leads nowhere, because the other had made the folder between its two looks at the path. It
+  looks again now, five times at most. A link that really leads nowhere is still refused.
+- **A 404 from the service is told in the service's own words.** `proof_receipt` for a commit that doesn't exist said that
+  the team allowance isn't switched on. It says that only where the service has the team routes off.
+- **A step that can't start for lack of file handles is told as one that didn't run.** With none left (`EMFILE`), the
+  approval was spent, the answer was an unexpected error, and the gate itself ended. Now the answer and the decision log
+  say that the program couldn't be started and that the approval's use is spent, and the gate goes on.
+- **The gate's own files are closed to every other account, whatever mask it is started with** (Linux and macOS). A gate
+  that was started with the mask 777 left records that no later gate could read. A step's program still gets the mask
+  that the gate was given, except one that takes away the account's own rights.
+- **The pages say what `judge_match` does: it compares.** AI evaluators compare two positions by rules that both sides
+  agreed to, and the result is advice to the owner. Only the words in the README and in the tools' titles and descriptions
+  changed: every name in the code, in settings and in receipts is as it was.
+- **A refusal names the reason of what you signed last.** With several approvals on the page for one step, the gate's
+  short answer gave the reason of the oldest, which says nothing about the yes that you have just given.
+- **A receipt that nobody signed can't speak in the service's name.** `verify_receipt` repeats a receipt's own words in its
+  summary, and lists its note or its limits among what it vouches for, only once the service's signature holds. Before,
+  whoever made a receipt up could write a whole sentence where its tier or its verdict belongs.
 
 ## 0.8.6 (2026-12-28)
 

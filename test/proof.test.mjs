@@ -112,6 +112,16 @@ test("team errors are explained, and nothing is saved", async () => {
   await assert.rejects(t.call("proof_receipt", { level: "L0", sha256: "a".repeat(64) }), /used up/);
 });
 
+test("a 404 says that the allowance is off only where the route is off; one about the commit keeps the service's words", async () => {
+  const told = async (said) => {
+    const t = await tools({ answer: () => { throw new RefereeError(said, 404); } });
+    return t.call("proof_receipt", { level: "L1", check: "github_commit", repo: "ccheez34/agent-referee-mcp", sha: COMMIT }).then(() => assert.fail("it was answered"), (e) => e.message);
+  };
+  for (const said of ["not found: the repository is private or doesn't exist, or the commit isn't in it", "not found: the repository isn't public", "No such match. It may have expired."])
+    assert.equal(await told(said), `${said.replace(/\.$/, "")} (404). Nothing was used.`);
+  for (const said of ["Not found. GET / for how to use this service.", "HTTP 404"]) assert.equal(await told(said), "The team allowance isn't switched on at this service (404). Nothing was used.");
+});
+
 test("verify_receipt: proof receipts checked against the subject you hold; claimed and observed never mixed", async () => {
   const t = await tools();
   const stamp = signDoc(payloadFor({ level: "L0", check: "stamp", sha256: "b".repeat(64), claim: "c" }));

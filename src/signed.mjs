@@ -43,6 +43,13 @@ export const checkWarning = (check, what) =>
       ? `NOT CHECKED: the receipt's signature couldn't be checked on this computer (see check.problems). Keep the receipt, and have it checked before you rely on this ${what}. `
       : `WARNING: the receipt check FAILED (see check.problems); don't rely on this ${what}. `;
 
+/** A word that a receipt says of itself, for a summary. Whoever hands a receipt over may have written it, a whole sentence
+ * where a tier or a winner belongs too. So until the service's signature holds, only a plain label is repeated. */
+export const ownWord = (sig, v) => ((sig.signed ?? sig.signature_valid) === true ? String(v) : typeof v === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(v) ? v : "something odd");
+
+/** The sentences that a receipt brings along (its note, its limits), for what an answer vouches for: only signed ones. */
+export const ownSentences = (sig, ...list) => ((sig.signed ?? sig.signature_valid) === true ? list.filter((x) => typeof x === "string" && x.trim()) : []);
+
 /** Adds something that is wrong to a check: from then on it isn't merely unchecked. */
 export function addProblem(check, problem) {
   check.problems = [...(Array.isArray(check.problems) ? check.problems : []), problem];

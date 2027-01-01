@@ -2,7 +2,7 @@
 // The session never sees the key, so it has nothing to run the step with outside the gate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir, symlink, link, rm, rename } from "node:fs/promises";
+import { mkdtemp, realpath, writeFile, readFile, readdir, mkdir, symlink, link, rm, rename, stat } from "node:fs/promises";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -187,6 +187,75 @@ test("the Windows launcher: a program that it never started didn't run, however 
   } finally {
     if (before === undefined) delete process.env.SYSTEMROOT;
     else process.env.SYSTEMROOT = before;
+  }
+});
+
+// A script of its own process, started by a shell that sets a limit or a mask first (Windows has neither). It prints JSON.
+const inShell = (before, script, args = []) =>
+  new Promise((done) => {
+    const c = spawn("/bin/sh", ["-c", `${before}; exec "$0" --input-type=module -e "$1" "$2" "$3"`, process.execPath, script, new URL("../src/steprun.mjs", import.meta.url).href, JSON.stringify(args)], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.stderr.on("data", (d) => (err += d));
+    c.on("close", (code) => done({ code, err, said: out.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) }));
+  });
+
+test("with no file handle left, the program doesn't start and the gate lives on", { skip: process.platform === "win32" && "no such limit on Windows" }, async () => {
+  const script = `import { openSync, closeSync } from "node:fs";
+    const { runContained } = await import(process.argv[1]);
+    const run = () => runContained({ program: "/bin/sh", args: ["-c", "echo ran"], env: {}, cwd: "/", timeoutMs: 20_000, mark: "m" });
+    const say = (x) => console.log(JSON.stringify(x));
+    say(await run());
+    const held = [];
+    let full = null;
+    while (!full) try { held.push(openSync("/dev/null", "r")); } catch (e) { full = e.code; }
+    const none = await run();
+    held.forEach((h) => closeSync(h));
+    say(full); say(none); say(await run());`;
+  const r = await inShell("ulimit -n 80", script);
+  assert.equal(r.code, 0, r.err); // before the mend the error had no listener, and the whole gate ended
+  const [first, full, none, after] = r.said;
+  assert.equal(first.stdout, "ran\n");
+  assert.equal(full, "EMFILE");
+  assert.equal(none.not_started, true);
+  assert.equal(none.code, null);
+  assert.equal(none.error, "the program couldn't be started (EMFILE)");
+  assert.equal(after.stdout, "ran\n");
+});
+
+test("the gate's own files are closed to others whatever mask it was given; a step's program gets the given one", { skip: process.platform === "win32" && "no such mask on Windows" }, async () => {
+  const script = `const { closeOwnFiles, runContained } = await import(process.argv[1]);
+    closeOwnFiles(); closeOwnFiles();
+    const run = () => runContained({ program: "/bin/sh", args: ["-c", "umask"], env: {}, cwd: "/", timeoutMs: 20_000, mark: "m" });
+    const step = parseInt((await run()).stdout, 8);
+    const missing = await runContained({ program: "/no/such/program", args: [], env: {}, cwd: "/", timeoutMs: 20_000, mark: "m" });
+    const between = process.umask();
+    const thrown = await runContained({ program: "/bin/sh", args: ["a\\0b"], env: {}, cwd: "/", timeoutMs: 20_000, mark: "m" });
+    console.log(JSON.stringify([step, missing.not_started, between, thrown.not_started, process.umask()]));`;
+  for (const [given, step] of [["022", 0o022], ["002", 0o002], ["000", 0], ["027", 0o027], ["077", 0o077], ["777", 0o077], ["100", 0o077]]) {
+    const r = await inShell(`umask ${given}`, script);
+    assert.deepEqual(r.said[0], [step, true, 0o077, true, 0o077], `given ${given}: ${r.err}`);
+  }
+});
+
+test("a gate started with a mask that shuts everybody out, or lets everybody in, leaves files that only this account can read", { skip: process.platform === "win32" && "no such mask on Windows" }, async () => {
+  const root = await realpath(await mkdtemp(join(testRoot(), "mask-")));
+  const text = JSON.stringify(policyObject());
+  await writeFile(join(root, "policy.json"), text);
+  await writeFile(join(root, "approvals.json"), JSON.stringify({ approvals: [approval({ issued_at: iso(Date.now() - 60_000), expires_at: iso(Date.now() + 3_600_000) })] }));
+  const bin = new URL("../bin/agent-referee-gate.mjs", import.meta.url).pathname;
+  for (const mask of ["777", "000", "022"]) {
+    const env = { PATH: process.env.PATH, GATE_MEMBER: "3.0", GATE_POLICY: join(root, "policy.json"), GATE_POLICY_SHA256: sha256OfText(text), GATE_STATE_DIR: join(root, `state-${mask}`), GATE_APPROVALS_FILE: join(root, "approvals.json") };
+    const c = spawn("/bin/sh", ["-c", `umask ${mask}; exec "$@"`, "sh", process.execPath, bin, "check", "deploy", "agent-referee-server:production", "a".repeat(64)], { env, stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    c.stderr.on("data", (d) => (err += d));
+    const code = await new Promise((done) => c.on("close", done));
+    assert.equal(code, 0, err);
+    const names = await readdir(env.GATE_STATE_DIR);
+    assert.ok(names.some((n) => n.startsWith("use-")) && names.includes("decisions.jsonl"), names.join(" "));
+    assert.equal((await stat(env.GATE_STATE_DIR)).mode & 0o777, 0o700);
+    for (const n of names) assert.equal((await stat(join(env.GATE_STATE_DIR, n))).mode & 0o777, 0o600, `${n} after ${mask}`);
   }
 });
 

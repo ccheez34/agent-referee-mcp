@@ -33,7 +33,7 @@ jobs:
           node-version: "22"
       - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
         run: |
-          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#7f89d7478c20769baf28e6cc5f9ae97c9424a840"
           npm install --no-audit --no-fund
           git checkout -- package.json
       - name: Install the service's packages (its own app runs in some tests)
@@ -74,7 +74,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
         run: |
-          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#7f89d7478c20769baf28e6cc5f9ae97c9424a840"
           npm install --no-audit --no-fund
           git checkout -- package.json
       - name: Install the tests' loader
@@ -106,7 +106,7 @@ jobs:
           node-version: "24"
       - name: Install (for now the client from its own branch, until 0.13.2 is on npm)
         run: |
-          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#5c87b4986f2fca32f6c894878b6007a20dadc9de"
+          npm pkg set "dependencies.agent-referee-client=github:ccheez34/agent-referee-client#7f89d7478c20769baf28e6cc5f9ae97c9424a840"
           npm install --no-audit --no-fund
           git checkout -- package.json
       - name: Pack both packages, as npm would send them

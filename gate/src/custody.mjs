@@ -46,7 +46,7 @@ async function present(p) {
 
 // Where a path really leads: the real path of its nearest part that exists (links, junctions and short names
 // resolved by the system), with the parts that don't exist yet added back.
-async function realOrNearest(path) {
+async function realOrNearest(path, looks = 5) {
   let cur = resolve(path);
   const rest = [];
   for (;;) {
@@ -56,8 +56,12 @@ async function realOrNearest(path) {
     } catch (e) {
       if (!ABSENT.has(e?.code)) throw e;
       // There, but not to be followed: a link (or junction) that leads nowhere yet. Where it will lead can't be judged
-      // now, so it is refused, never walked past as a part that doesn't exist.
-      if (await present(cur)) throw refusal("EDANGLING");
+      // now, so it is refused, never walked past as a part that doesn't exist. Or a part that was made between the two
+      // looks, by another gate that starts at this moment: so the whole path is looked at again, a few times at most.
+      if (await present(cur)) {
+        if (looks > 1) return realOrNearest(path, looks - 1);
+        throw refusal("EDANGLING");
+      }
       const up = dirname(cur);
       // Nothing on the whole path exists, not even its root (a drive that isn't there): nothing to judge, so refused.
       if (up === cur) throw refusal("ENOROOT");

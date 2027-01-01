@@ -230,7 +230,8 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
           ? `this computer's clock is behind the approvals page's (${new Date(served).toISOString()}), and an approval's end is judged by the page's time; set the clock`
           : `this computer's clock is behind the newest time this gate has seen (${new Date(newest).toISOString()}), and an approval's end is judged by that time; ${wayOut}`;
     const clockNote = behind ? { clock: "behind", clock_note: behind } : {};
-    const reasons = behind ? [behind] : [];
+    const unfit = []; // why each approval doesn't open this, and when it was signed
+    const doesnt = (a, why) => unfit.push({ at: Date.parse(a.issued_at), why });
     let otherSeats = 0;
     for (const a of approvals) {
       // Another seat's approval for this action isn't a candidate, and the answer doesn't name it (its nonce or target
@@ -242,13 +243,13 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
       const m = mismatch(a, req, { policyVersion: policy.version, now: clock, skewMs, revoked: remembered, maxLifeMs });
       if (m === null) continue;
       if (m) {
-        reasons.push(m);
+        doesnt(a, m);
         continue;
       }
       // A fitting approval: spend a use (or, for a dry run, only count what's left).
       const used = (await state.list(`use-${a.nonce}-`)).length;
       if (used >= a.max_uses) {
-        reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
+        doesnt(a, `approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
         continue;
       }
       if (dryRun) {
@@ -309,8 +310,11 @@ export function createGateTools({ policy, state, member, approvalsSource, now = 
           return { ...base, allowed: true, owner_only: true, approval_nonce: a.nonce, approval_key: a.key_fp, uses_left: a.max_uses - k, expires_at: a.expires_at, ...clockNote, ...(batch !== null ? { ...(recordProblem ? { record_problem: recordProblem } : { active_batch: shownBatch(active) }), batch_activated: isMine } : {}), ...logNote(logProblem), summary: `Allowed by the owner's approval ${a.nonce.slice(0, 8)}: use ${k} of ${a.max_uses}. ${batchLine}${logLine(logProblem)}` };
         }
       }
-      reasons.push(`approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
+      doesnt(a, `approval ${a.nonce.slice(0, 8)} is used up (${a.max_uses} of ${a.max_uses})`);
     }
+    // The one signed last comes first, since the summary names one reason only: the owner signs again when a yes of his
+    // didn't fit, and what was wrong with the older one says nothing about the newer.
+    const reasons = [...(behind ? [behind] : []), ...unfit.sort((a, b) => b.at - a.at).map((u) => u.why)];
     if (otherSeats) reasons.push(`${otherSeats} approval(s) for "${req.action}" belong to other seats and were ignored`);
     // A rejected record may be another seat's, so the answer gives its reason without its nonce; the decision log keeps
     // the first eight characters of the nonce, where only the owner reads them.

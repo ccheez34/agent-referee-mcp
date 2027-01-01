@@ -159,8 +159,8 @@ async function readInsideWindows(dir, name, scratchDir) {
   const r = await new Promise((done) => {
     let out = "";
     const c = spawn(launch.file, launch.argv, { env, cwd: scratchDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    c.stdout.on("data", (b) => (out += b.toString("utf8")));
-    c.stderr.on("data", (b) => (out += b.toString("utf8")));
+    c.stdout?.on("data", (b) => (out += b.toString("utf8"))); // no streams at all when no file handle was left for them
+    c.stderr?.on("data", (b) => (out += b.toString("utf8")));
     c.on("error", (e) => done({ code: null, out: String(e?.message ?? e) }));
     c.on("close", (code) => done({ code, out }));
   });
@@ -310,6 +310,28 @@ async function killMarked(mark, exceptPid) {
 
 export const RUN_MARK = "AR_STEP_RUN";
 
+// The mask that new files get. Whoever starts the gate chooses the one it starts with: one that takes away the account's
+// own rights (777) made records that no gate could read again, and an open one left them open to other accounts. So the
+// gate closes its own files to every other account, whatever it was given. A step's program still starts with the mask
+// the gate was given, since the files it makes are its own business; only one that takes away the account's own rights
+// is 077 there too. Windows has no such mask.
+let givenMask = null;
+export function closeOwnFiles({ windows = process.platform === "win32" } = {}) {
+  if (windows || givenMask !== null) return;
+  const given = process.umask(0o077);
+  givenMask = given & 0o700 ? 0o077 : given;
+}
+/** Starts a program with the mask the gate was given. The program has its own copy once spawn() returns. */
+function spawnStep(...args) {
+  if (givenMask === null) return spawn(...args);
+  const own = process.umask(givenMask);
+  try {
+    return spawn(...args);
+  } finally {
+    process.umask(own);
+  }
+}
+
 // Hides the key in one stream's text (0.8.4's authorization pass). Each stream is hidden on its own: merged as the
 // chunks arrive, a key written in two pieces to one stream, with the other stream's text arriving between them, never
 // appears whole, and a filter on the merged text missed it (a test with a planted key found this). A piece of the key at
@@ -369,7 +391,7 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
       // Never through a shell: a step's arguments are checked as they are written (argumentProblem in custody.mjs), and a
       // shell would expand a "~", a brace or a "*" into a path after that check. If that ever changes, the check has to
       // read those forms first.
-      child = spawn(launch.file, launch.argv, { env, cwd, shell: false, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawnStep(launch.file, launch.argv, { env, cwd, shell: false, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
       resolve({ code: null, error: startError("the program couldn't be started", e), not_started: true, out: both(), stdout: buf.stdout, stderr: buf.stderr, timed_out: false });
       return;
@@ -387,10 +409,12 @@ export async function runContained({ program, args, env, cwd, timeoutMs, mark, s
     };
     // Decoded as text per stream, so a character split across two chunks stays whole and a key that isn't plain ASCII
     // is still found whole.
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", take("stdout"));
-    child.stderr.on("data", take("stderr"));
+    // With no file handle left for them (EMFILE), a program that couldn't be started has no streams at all; its error
+    // comes a moment later, through the listener below.
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", take("stdout"));
+    child.stderr?.on("data", take("stderr"));
     child.on("error", (e) => finish(child.pid ? { code: null, error: startError("the program had an error", e) } : { code: null, error: startError("the program couldn't be started", e), not_started: true }));
     // On Windows the launcher starts first: until it has started the program, an exit code is the launcher's (250 to 253,
     // or 1 if Windows PowerShell itself failed), and the program never ran.

@@ -6,6 +6,9 @@
 // 1 when not allowed; 2 when the gate can't run (settings, policy). The reason goes to stderr; stdout gets one JSON line.
 // For its owner, in a terminal of his own: agent-referee-gate setup (src/setup.mjs says how).
 import { main, loadGateConfig, buildGateTools } from "../src/server.mjs";
+import { closeOwnFiles } from "../src/steprun.mjs";
+
+closeOwnFiles(); // before anything is written, whatever mask the gate was started with
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === undefined) {
