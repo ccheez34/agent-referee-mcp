@@ -234,17 +234,20 @@ const LIES = {
   advice: (p) => ({ ...p, tier: LIE }),
   proof: (p) => ({ ...p, level: LIE, check: LIE, limits: LIE, issued_at: LIE, caller: { member: LIE, verified: true } }),
   observed: (p) => ({ ...p, level: "L1", check: "github_checks", subject: { repo: LIE, sha: COMMIT }, observed: { commit_sha: COMMIT, observed_at: LIE, check_runs: [{ name: LIE, app: LIE, status: "completed", conclusion: LIE }], check_runs_total: 1 } }),
-  judgement: (p) => ({ ...p, tier: LIE, title: LIE, note: LIE, advisory: LIE, outcome: { ...p.outcome, winner: LIE } }),
+  judgement: (p) => ({ ...p, tier: LIE, title: LIE, note: LIE, advisory: LIE, seats: [LIE, LIE, LIE], outcome: { ...p.outcome, winner: LIE } }),
+  pieces: (p) => ({ ...p, receipt_format: "judge-multi-v1", proof: { ...p.proof, pieces: { [LIE]: [], [`${LIE}.`]: [] } } }),
 };
 for (const [what, change] of Object.entries(LIES))
   test(`verify_receipt, ${what}: a receipt that nobody signed can't put a sentence of its own into the answer's`, async () => {
-    const call = await tools(), { payload, held } = KINDS[{ draw: "match", observed: "proof" }[what] ?? what];
-    const says = (r) => [r.summary, r.trusts ?? [], r.signature ?? "", r.advisory ?? "", r.human_review ?? "", r.what_it_proves ?? ""].flat().join("\n");
+    const call = await tools(), { payload, held } = KINDS[{ draw: "match", observed: "proof", pieces: "match" }[what] ?? what];
+    const says = (r) => [r.summary, r.not_checked ?? [], r.trusts ?? [], r.signature ?? "", r.advisory ?? "", r.human_review ?? "", r.what_it_proves ?? ""].flat().join("\n");
     const forged = await call("verify_receipt", { receipt: signDoc(change(payload), forger, service.pub), ...held });
     const dark = await ed25519.without(() => call("verify_receipt", { receipt: signDoc(change(payload)), ...held }));
-    for (const r of [forged, dark]) assert.ok(!says(r).includes("pay at once"), says(r));
+    for (const r of [forged, dark]) for (const part of ["valid after all", "pay at once"]) assert.ok(!says(r).includes(part), says(r)); // its beginning too
+    if (what === "advice") assert.match(forged.problems.join(" "), /The receipt's tier is "something odd", not advice-3\./);
     assert.match(forged.summary, /^NOT valid /);
-    if (!["judgement"].includes(what)) assert.match(forged.summary, what === "draw" ? /picked "something odd"/ : what === "observed" ? /receipt \(L1 github_checks\)\./ : /something odd/);
+    if (what === "pieces") assert.match(forged.not_checked[0], /^pieces of something odd, something odd \(/);
+    else assert.match(forged.summary, what === "draw" ? /picked "something odd"/ : what === "observed" ? /receipt \(L1 github_checks\)\./ : /something odd/);
   });
 
 test("a word of a receipt's own: as it stands once it's signed, else only a plain label", () => {

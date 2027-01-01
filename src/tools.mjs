@@ -664,8 +664,8 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
     sig ??= await signatureOf(receipt, pinned);
     if (sig.problem) problems.push(sig.problem);
     if (p.type !== "advice") problems.push('The receipt\'s type isn\'t "advice".');
-    if (!ADVICE_FORMATS.includes(p.format_version)) problems.push(`The receipt's format is ${JSON.stringify(p.format_version ?? null)}, not one this version knows (${ADVICE_FORMATS.join(", ")}).`);
-    if (p.tier !== "advice-3") problems.push(`The receipt's tier is ${JSON.stringify(p.tier ?? null)}, not advice-3.`);
+    if (!ADVICE_FORMATS.includes(p.format_version)) problems.push(`The receipt's format is "${ownWord(sig, p.format_version)}", not one this version knows (${ADVICE_FORMATS.join(", ")}).`);
+    if (p.tier !== "advice-3") problems.push(`The receipt's tier is "${ownWord(sig, p.tier)}", not advice-3.`);
     if (!Array.isArray(p.advice)) problems.push("The receipt holds no list of advice.");
     if (task !== undefined && p.task_sha256 !== (await sha256Hex(task))) problems.push("The receipt is about another task (its task_sha256 differs from this task's).");
     if (output !== undefined && p.output_sha256 !== (await sha256Hex(output))) problems.push("The receipt is about another output (its output_sha256 differs from this output's).");
@@ -1210,7 +1210,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       const missing = (Array.isArray(p.seats) ? p.seats : []).filter((s) => !held.includes(s));
       const notChecked = [];
       if (args.rules === undefined) notChecked.push("rules (pass the rules you agreed to, to confirm the judges decided by them)");
-      if (missing.length) notChecked.push(`positions of ${missing.map((s) => String(s).slice(0, 40)).join(" and ")} (pass both as they were posted, to confirm the judges read exactly those words)`);
+      if (missing.length) notChecked.push(`positions of ${missing.slice(0, 2).map((s) => ownWord(sig, s)).join(" and ")} (pass both as they were posted, to confirm the judges read exactly those words)`);
       if (args.tier === undefined) notChecked.push("tier (pass the tier you agreed to)");
       if (args.judges === undefined) notChecked.push("judges (pass the judges you agreed to)");
       const kind = kindOfTitle(p.title);
@@ -1222,7 +1222,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
       if (p.criteria_sha256 !== undefined || (Array.isArray(out.criteria) && out.criteria.length)) notChecked.push("the criteria the judges scored by (judge_match sends none, so this match was asked for another way)");
       const unchecked = notChecked.map((x) => x.replace(/ \(.*$/, ""));
       return {
-        summary: `${validity(c)} team judgement (${String(p.tier).slice(0, 40)}): ${judgementResult(p)}${unchecked.length ? ` Not checked: ${unchecked.join("; ")}. It may be another match than the one you agreed to.` : ""}`,
+        summary: `${validity(c)} team judgement (${ownWord(sig, p.tier)}): ${judgementResult(p)}${unchecked.length ? ` Not checked: ${unchecked.join("; ")}. It may be another match than the one you agreed to.` : ""}`,
         kind: "judgement",
         ok: c.ok,
         fully_checked: c.ok && notChecked.length === 0,
@@ -1297,7 +1297,7 @@ export function createTools({ config, makeClient, makePayingFetch, budget, recei
         if (p.receipt_format !== "judge-multi-v1") return {};
         const held = args.pieces && typeof args.pieces === "object" ? Object.keys(args.pieces) : [];
         const missing = Object.keys(p.proof?.pieces ?? {}).filter((s) => !held.includes(s));
-        return missing.length ? { not_checked: [`pieces of ${missing.join(", ")} (pass the pieces you hold, by seat, to confirm the receipt is about them)`] } : {};
+        return missing.length ? { not_checked: [`pieces of ${missing.slice(0, 2).map((s) => ownWord(sig, s)).join(", ")} (pass the pieces you hold, by seat, to confirm the receipt is about them)`] } : {};
       })(),
     };
   }
