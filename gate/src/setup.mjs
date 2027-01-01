@@ -14,7 +14,7 @@
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
-import { chmod, copyFile, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, open as openFile, readFile, readdir, realpath, rename, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,8 +24,8 @@ import { APPROVAL_FORMAT, MEMBER, loadApprovalRecords, sortRecords, uncheckable 
 import { custodyProblem } from "./custody.mjs";
 import { BASELINE_OWNER_ONLY, POLICY_FORMAT, loadPolicy, sha256OfText, weakKeyReason } from "./policy.mjs";
 import { GATE_VERSION } from "./server.mjs";
-import { checkChain, readRegular } from "./state.mjs";
-import { GATE_TOOL_ACCESS } from "./tools.mjs";
+import { GateState, checkChain, readRegular } from "./state.mjs";
+import { GATE_TOOL_ACCESS, createGateTools } from "./tools.mjs";
 
 const PROGRAM = join(dirname(dirname(realpathSync(fileURLToPath(import.meta.url)))), "bin", "agent-referee-gate.mjs");
 const SETTINGS = "claude_desktop_config.json";
@@ -41,7 +41,8 @@ export const USAGE = `Use one of:
   agent-referee-gate setup --page <address> --seats <names> --key <the key_id you read on your phone>
   agent-referee-gate setup --check
   agent-referee-gate setup --off
-Add --settings "<file>" only if Claude's settings file is in an unusual place.`;
+Add --settings "<file>" only if Claude's settings file is in an unusual place, and --rules <12 characters> only where this
+program asks for it, for rules that you wrote yourself.`;
 
 class Stop extends Error {}
 const stop = (why) => {
@@ -60,7 +61,7 @@ export function readArguments(argv) {
     if (!words[i - values.length - 1].startsWith("--") || name in a) return null;
     if (name === "check" || name === "off") a[name] = values.length === 0;
     else if (name === "seats") a.seats = values.join(",").split(",").map((s) => s.trim()).filter(Boolean);
-    else if (["page", "settings"].includes(name) && values.length === 1) a[name] = values[0].trim();
+    else if (["page", "settings", "rules"].includes(name) && values.length === 1) a[name] = values[0].trim();
     else if (name === "key" && values.length) a.key = values.join("").replace(/[\s-]/g, "").toLowerCase();
     else return null;
   }
@@ -207,7 +208,9 @@ async function settingsFiles(ctx) {
   const files = [];
   for (const dir of await settingsFolders(ctx)) files.push(await read(join(dir, SETTINGS), ctx.show(join(dir, SETTINGS))));
   if (!files.length) stop('Claude\'s settings aren\'t on this computer, under this account. Install the Claude app and open it once; if it keeps them somewhere unusual, name the file with --settings "<file>".');
-  return files.filter((f, i) => i === 0 || f.there);
+  // One file can be reached in two ways, by a link that somebody made so that the app finds it: it is worked on once.
+  const real = await Promise.all(files.map((f) => realpath(f.path).catch(() => f.path)));
+  return files.filter((f, i) => (i === 0 || f.there) && real.indexOf(real[i]) === i);
 }
 
 /** Whether the app is open: true, false, or null when that can't be seen. */
@@ -234,23 +237,54 @@ async function copyBeside(path, when) {
   }
 }
 
+/** Puts a text in a file's place in one step: a stop in the middle (a closed window, no power) leaves the old file or the
+ * new one, never an empty one or half of one. Until then the text waits beside it, under `waiting`. On Windows another
+ * program can hold a file for a moment, so the last step is tried again for two seconds. */
+async function putInPlace(path, text, waiting, { isNew = false } = {}) {
+  const at = await realpath(path).catch((e) => (e?.code === "ENOENT" ? path : Promise.reject(e)));
+  const beside = join(dirname(at), waiting(basename(at)));
+  const f = await openFile(beside, "w", 0o600);
+  try {
+    await f.writeFile(text);
+    await f.sync();
+  } finally {
+    await f.close();
+  }
+  if ((await readFile(beside, "utf8")) !== text) throw Object.assign(new Error(), { code: "they read back otherwise" });
+  const old = await stat(at).catch(() => null);
+  if (old && isNew) throw Object.assign(new Error(), { code: "EEXIST" });
+  if (old) await chmod(beside, old.mode & 0o777);
+  for (let n = 1; ; n++) {
+    try {
+      return await rename(beside, at);
+    } catch (e) {
+      if (n >= 10 || !["EPERM", "EACCES", "EBUSY"].includes(e?.code)) throw e;
+      await new Promise((done) => setTimeout(done, 200));
+    }
+  }
+}
+// What waits beside Claude's settings holds what the copies hold, so it is named like them: whoever clears the copies away
+// takes it along. In the gate's own folder a name with a dot in front is one that a new start passes over.
+const LIKE_A_COPY = (name) => `${name}.before-gate-new`;
+const WITH_A_DOT = (name) => `.${name}.new`;
+
 /** Changes the files, each with a copy beside it, and reads each one back; if one fails, all are as they were. */
 async function writeSettings(plans, ctx) {
   const copies = [];
-  const done = [];
+  const done = []; // what has changed so far: a file is as it was up to the one step that changes it
   try {
     for (const { file, text } of plans) {
       if (file.there && (await readFile(file.path, "utf8")) !== file.text) throw Object.assign(new Error(), { code: "another program changed them just now" });
       const copy = file.there ? await copyBeside(file.path, stamp(ctx.now())) : null;
+      if (copy) copies.push(ctx.show(copy));
+      await putInPlace(file.path, text, LIKE_A_COPY, { isNew: !file.there });
       done.push({ file, copy });
-      if (file.there) copies.push(ctx.show(copy));
-      await writeFile(file.path, text, file.there ? {} : { flag: "wx" });
       if ((await readFile(file.path, "utf8")) !== text) throw Object.assign(new Error(), { code: "they read back otherwise" });
     }
   } catch (e) {
     const left = [];
     // A file that wasn't there before is left as an empty one, which says the same.
-    for (const { file, copy } of done) await writeFile(file.path, file.there ? file.text : "{}\n").catch(() => file.there && left.push(`copy ${basename(copy)} over ${file.shown}`));
+    for (const { file, copy } of done) await putInPlace(file.path, file.there ? file.text : "{}\n", LIKE_A_COPY).catch(() => file.there && left.push(`copy ${basename(copy)} over ${file.shown}`));
     stop(`Claude's settings couldn't be written (${e?.code ?? "error"})${left.length ? `, and not all of them could be put back. By hand: ${left.join("; ")}.` : ". They are as they were."}`);
   }
   return copies;
@@ -265,6 +299,8 @@ async function mustBeClosed(ctx) {
   if (open === null && ctx.platform !== "linux") ctx.say("It can't be seen whether Claude is open: make sure that it is closed.");
 }
 
+/** Only the characters of a plain keyboard, and not too many: what stands in a file can't move the terminal's lines. */
+const plain = (v, n = 60) => String(v).replace(/[^\x20-\x7e]/g, "?").slice(0, n);
 const two = (n) => String(n).padStart(2, "0");
 const day = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 const stamp = (d) => `${day(d).replace(/-/g, "")}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
@@ -314,18 +350,38 @@ async function readPage(page, { fetchImpl, now }) {
     if (!e?.frozen) stop(`The page's list of approvals can't be read (${page}/approvals), so the gate would say no to everything.`);
     return null;
   });
-  return { key, frozen: records === null, records, clock: clockProblem(served, now().getTime()) };
+  const time = now().getTime();
+  return { key, frozen: records === null, records, clock: clockProblem(served, time), ahead: Number.isNaN(served) ? 0 : time - served };
 }
 
-/** The version that a new gate's rules begin with. A gate that is set up anew knows nothing of what an earlier one for
- * this page has used up, and the page goes on listing that until its time is up. So the number is one higher than the
- * highest under which something there was signed that still counts: at this gate it opens nothing. */
-async function firstVersion(records, key, now) {
-  if (records === null) stop("Your page is frozen, so what you have signed there can't be seen, and a new gate has to know it. Unfreeze the page on your phone, then run this line again.");
+/** What on the page still counts: the version of the rules that each was signed under, and when, by this computer's clock.
+ * A gate that has a log can do without it while the page is frozen; any other `must` have it. */
+async function stillSigned({ records, key, ahead }, now, must) {
+  if (records === null && must) stop("Your page is frozen, so what you have signed there can't be seen, and a gate that is new, or has no log, has to know it. Unfreeze the page on your phone, then run this line again.");
+  if (records === null) return [];
   const { approvals, revoked } = await sortRecords(records, [key]);
-  const live = approvals.filter((a) => !revoked.has(a.nonce) && Date.parse(a.expires_at) > now);
-  const numbers = live.map((a) => (a.policy_version.startsWith(VERSIONS) ? Number(/^\d{1,6}$/.exec(a.policy_version.slice(VERSIONS.length))?.[0] ?? 0) : 0));
-  return `${VERSIONS}${Math.max(0, ...numbers) + 1}`;
+  return approvals.filter((a) => !revoked.has(a.nonce) && Date.parse(a.expires_at) > now).map((a) => ({ version: a.policy_version, at: Date.parse(a.issued_at) + ahead }));
+}
+
+/** Whether something that still counts under this version was signed before the gate's log began (its first line; none:
+ * all of it). It may have been used up, and nothing here would know: the log was taken away, or the whole folder state. */
+function olderThanLog(signed, version, first) {
+  let began = Infinity;
+  try {
+    began = Date.parse(JSON.parse(first).at);
+  } catch {}
+  return signed.some((s) => s.version === version && !(s.at >= began));
+}
+
+/** The version after this one, my-gate-2 after my-gate-1, and above every one that something still counts under and that
+ * begins the same way; or null where it doesn't end with a number. A gate that is set up anew knows nothing of what an
+ * earlier one for this page has used up, and the page goes on listing that until its time is up: under another version it
+ * opens nothing here. */
+function nextVersion(version, signed) {
+  const [, stem, number] = /^([\w.:-]*?)(\d{1,6})$/.exec(version) ?? [];
+  if (number === undefined) return null;
+  const same = signed.map((s) => s.version).filter((v) => v.startsWith(stem) && /^\d{1,6}$/.test(v.slice(stem.length)));
+  return `${stem}${Math.max(Number(number), ...same.map((v) => Number(v.slice(stem.length)))) + 1}`;
 }
 
 /** Whether this computer can check a signature like the owner's: tried on a made-up approval, whole and changed. */
@@ -354,11 +410,15 @@ async function gateFolder({ program, platform, env }) {
   if (problem) stop(problem);
   const policyPath = join(folder, "policy.json");
   const text = await readRegular(policyPath).catch((e) => (e?.code === "ENOENT" ? null : stop(`The gate's rules (policy.json) can't be read (${e?.code ?? "error"}).`)));
-  if (text === null) {
-    const other = (await readdir(folder)).filter((n) => !KEPT.test(n) && !/^(node_modules|package(-lock)?\.json|\..*|desktop\.ini)$/i.test(n));
-    if (other.length) stop(`The gate needs a folder of its own, and this one holds ${other.length === 1 ? "something" : `${other.length} things`} else. Install it into a new one: ${install}`);
-  }
-  return { folder, policyPath, stateDir: join(folder, "state"), policyText: text };
+  return { folder, policyPath, stateDir: join(folder, "state"), policyText: text, install };
+}
+
+/** A gate without rules begins in a folder with nothing else in it: another gate's record of what was used up, and of
+ * the latest time it has seen, would count for this one too. */
+async function mustBeEmpty({ folder, install }) {
+  const other = (await readdir(folder)).filter((n) => !KEPT.test(n) && !/^(node_modules|package(-lock)?\.json|\..*|desktop\.ini)$/i.test(n));
+  if (other.length === 1 && other[0] === "state") stop("The gate's folder has a log and a record (the folder state), and no rules (policy.json) that go with them. Move the folder state out of there by hand, keep it, and run this line again.");
+  if (other.length) stop(`The gate needs a folder of its own, and this one holds ${other.length === 1 ? "something" : `${other.length} things`} else. Install it into a new one: ${install}`);
 }
 
 /** Closes the gate's folder to the computer's other accounts, the system's and the administrators' apart: a new folder on
@@ -378,10 +438,13 @@ function policyThere(text) {
   try {
     return loadPolicy(text, sha256OfText(text));
   } catch (e) {
-    return stop(`The gate's rules (policy.json) aren't ones that the gate takes, so it wouldn't start. ${String(e.message).slice(0, 600)}`);
+    return stop(`The gate's rules (policy.json) aren't ones that the gate takes, so it wouldn't start. If you changed them, put that right. If not, begin anew: run setup --off, delete the gate's folder, and install it once more. ${plain(e.message, 600)}`);
   }
 }
 
+/** What an entry has beside the setup's own that can load something else into the gate before it starts, or turn a check off. */
+const steering = (entry) => Object.keys(entry.env).filter((n) => /^(node_options|node_path|node_tls_reject_unauthorized|ld_.*|dyld_.*)$/i.test(n));
+const STEERED = (names) => `has a setting that can load something else into the gate, or turn a check off (${names.map((n) => plain(n, 40)).join(", ")}): take it out of Claude's settings by hand`;
 /** A seat's entry. What the owner added to one of ours by hand stays in it. */
 const entryFor = (seat, was, { node, program, policyPath, policySha, stateDir, page, certificates }) => ({
   ...was,
@@ -423,7 +486,8 @@ async function putIn(ctx) {
   if (odd !== undefined) stop(`"${odd.replace(/[^\x20-\x7e]/g, "?").slice(0, 60)}" can't be a seat's name: letters, digits, dot, dash and underscore, no spaces.`);
   const long = args.seats.find((s) => s.length > LONGEST_SEAT);
   if (long !== undefined) stop(`"${long}" is too long for a seat's name: ${LONGEST_SEAT} characters at most. Claude puts words of its own around it, and a tool whose name gets too long can keep every chat from starting.`);
-  if (new Set(args.seats.map((s) => s.toLowerCase())).size !== args.seats.length) stop("Two seats have the same name. Give each chat a name of its own.");
+  const alike = (name) => name.toLowerCase().replace(/[^a-z0-9_-]/g, "_"); // Claude writes a dot in an entry's name as an underscore
+  if (new Set(args.seats.map(alike)).size !== args.seats.length) stop("Two seats have the same name, or nearly: capitals alone don't tell two names apart, nor does a dot in place of an underscore. Give each chat a name that is clearly its own.");
   if (args.seats.length > 40) stop("More than 40 seats don't fit on the approvals page.");
   if (args.key !== undefined && !/^[0-9a-f]{16}$/.test(args.key)) stop("The key_id has 16 characters, 0 to 9 and a to f. Read it once more on your phone.");
   const [major, minor] = process.versions.node.split(".").map(Number);
@@ -436,9 +500,11 @@ async function putIn(ctx) {
   const { REFEREE_KEY } = await import("../../src/server.mjs");
   say(`The gate: version ${GATE_VERSION}, in ${ctx.show(g.folder)}`);
   if (!(await canCheckSignatures())) stop("This computer can't check a signature like the ones your page makes, so the gate would never open anything here. A newer Node usually mends that: the LTS version from nodejs.org.");
-  const { key, frozen, records, clock } = await readPage(page, ctx);
-  if (clock) stop(clock);
+  const seen = await readPage(page, ctx);
+  const { key, frozen } = seen;
+  if (seen.clock) stop(seen.clock);
   say(`Your page: ${page} answers, and has a key.${frozen ? " It is frozen now, so every gate says no until you unfreeze it." : ""}`);
+  say(`Your agents: ${args.seats.join(", ")}`);
 
   // Rules that are there already keep their key, their page and their seats, and have to be the ones that Claude's
   // settings name: a change by something else is never taken on here.
@@ -446,24 +512,31 @@ async function putIn(ctx) {
   const files = await settingsFiles(ctx);
   const mine = files.flatMap((f) => ourEntries(f, g.stateDir, platform));
   if (mine.some(([, e]) => e.env.GATE_APPROVALS_URL !== `${page}/approvals`)) stop("The gate here reads another page. To move it to this one, run setup --off first.");
+  const steered = [...new Set(mine.flatMap(([, e]) => steering(e)))];
+  if (steered.length) stop(`An entry of this gate in Claude's settings ${STEERED(steered)}, then run this line again.`);
+  if (g.policyText === null && !mine.length) await mustBeEmpty(g);
   const inForce = await rulesInForce(g, mine);
   if (inForce !== g.policyText) say("An earlier run of this stopped half-way: it is taken up again from the rules that were in force then.");
   const old = policyThere(inForce);
   if (old && !old.approval_keys.includes(key)) stop("The gate here was set up with another key than this page's. If you made a new page on purpose, move policy.json and the folder state out of the gate's folder first, by hand, and keep them: they belong to the old key.");
-  const missing = old ? old.members.filter((m) => !args.seats.includes(m)) : [];
-  if (missing.length) stop(`The gate already has ${missing.length === 1 ? "a seat" : "seats"} that you didn't name: ${missing.join(", ")}. Name every seat, the old ones too.`);
+  // Its seats stay while Claude's settings have them: a name that is left out by a slip would end a gate without a word.
+  const gone = old ? old.members.filter((m) => !args.seats.includes(m)) : [];
+  if (gone.length && mine.length) stop(`The gate already has ${gone.length === 1 ? "a seat" : "seats"} that you didn't name: ${gone.join(", ")}. Name every seat, the old ones too. To leave one out, run setup --off first, then this line again.`);
   const added = old ? args.seats.filter((m) => !old.members.includes(m)) : args.seats;
-  const counted = old && added.length ? /^([\w.:-]*?)(\d{1,6})$/.exec(old.version) : null; // my-gate-1, then my-gate-2
-  if (old && added.length && !counted) stop(`To add a seat, the gate's rules need a new version, and "${String(old.version).replace(/[^\x20-\x7e]/g, "?").slice(0, 40)}" doesn't end with a number that can be counted up. Add the seat to policy.json by hand.`);
-  const version = !old ? await firstVersion(records, key, ctx.now().getTime()) : counted ? `${counted[1]}${Number(counted[2]) + 1}` : old.version;
+  const [first] = old ? checkChain(await readLog(g.stateDir)).lines : [];
+  const signed = await stillSigned(seen, ctx.now().getTime(), first === undefined);
+  const again = !!old && olderThanLog(signed, old.version, first);
+  const newRules = !old || added.length > 0 || gone.length > 0 || again;
+  const version = newRules ? nextVersion(old ? old.version : `${VERSIONS}0`, signed) : old.version;
+  if (version === null) stop(`The gate's rules need a new version for this, and "${plain(old.version, 40)}" doesn't end with a number that can be counted up. Raise it in policy.json by hand.`);
   const rules = old
-    ? { ...JSON.parse(inForce), version, members: [...old.members, ...added] }
+    ? { ...JSON.parse(inForce), version, members: [...old.members.filter((m) => !gone.includes(m)), ...added] }
     : { format: POLICY_FORMAT, version, members: args.seats, actions: Object.fromEntries(ACTIONS.map((a) => [a, "owner_only"])), approval_keys: [key], receipt_keys: [REFEREE_KEY], approval_max_hours: 24 };
-  const policyText = old && !added.length ? inForce : `${JSON.stringify(rules, null, 2)}\n`;
+  const policyText = newRules ? `${JSON.stringify(rules, null, 2)}\n` : inForce;
   const policySha = sha256OfText(policyText);
   loadPolicy(policyText, policySha); // by the gate's own loader, before it is written
   const names = rules.members.map((seat) => ENTRY + seat);
-  for (const f of files) for (const name of names) if (Object.hasOwn(f.servers, name) && !isOurs(f.servers[name], g.stateDir, platform)) stop(`Claude's settings already have an entry named ${name} that isn't this gate's. Give this seat another name.`);
+  for (const f of files) for (const name of names) if (Object.entries(f.servers).some(([n, e]) => alike(n) === alike(name) && !isOurs(e, g.stateDir, platform))) stop(`Claude's settings already have an entry named ${name}, or nearly so, that isn't this gate's. Give this seat another name.`);
   const certificates = env.NODE_EXTRA_CA_CERTS;
   const settled = { ...g, node, program: ctx.program, policySha, page, certificates };
   const entriesOf = (f) => Object.fromEntries(rules.members.map((seat) => [ENTRY + seat, entryFor(seat, f.servers[ENTRY + seat], settled)]));
@@ -471,15 +544,22 @@ async function putIn(ctx) {
   const others = (f) => Object.keys(f.servers).length - ourEntries(f, g.stateDir, platform).length;
   for (const f of files) say(`Claude's settings: ${f.shown} (${!f.there ? "not there yet" : others(f) === 0 ? "no other server in it" : `${others(f)} other server${others(f) === 1 ? "" : "s"} in it, not touched`})`);
   if (files.length > 1) say("  Claude reads one of these files, and which one can't be seen from here, so each gets the same entries.");
-  say(`The gate's rules: ${!old ? "none yet" : added.length ? `there, version ${old.version}; new: ${added.join(", ")}` : `there, version ${old.version}, for ${old.members.join(", ")}`}`);
+  const changes = [added.length && `new: ${added.join(", ")}`, gone.length && `left out: ${gone.join(", ")}`].filter(Boolean);
+  say(`The gate's rules: ${!old ? "none yet" : `there, version ${plain(old.version)}${changes.length ? `; ${changes.join("; ")}` : `, for ${old.members.join(", ")}`}`}`);
   if (!old && version !== `${VERSIONS}1`) say(`  Your page still lists what you signed for an earlier gate. That doesn't count at this one: its rules begin with version ${version}.`);
+  if (again) say(`  Your page lists something that you signed for this gate before its log began, so the gate can't know whether it was used up. Its rules get a new version, ${plain(version)}: what you signed before counts no more.`);
+  // Rules that Claude's settings name were taken on before. Any others that say more than usual need a word that only the
+  // look gives: the line with --key is one press of the up-arrow away, and it would take them on unread.
   const more = old ? beyondUsual(old, REFEREE_KEY, Object.keys(JSON.parse(inForce))) : [];
-  if (more.length) say(`  They say more than the setup's own rules do: ${more.join("; ")}. Go on only if you wrote that.`);
+  const word = old ? sha256OfText(inForce).slice(0, 12) : null;
+  const unread = more.length > 0 && !mine.length;
+  if (more.length) say(`  They say more than the setup's own rules do: ${more.join("; ")}.${unread ? ` Only if you wrote that, add this to the line:  --rules ${word}` : ""}`);
   if (certificates) say("Your network's own certificate file (NODE_EXTRA_CA_CERTS) goes into the entries too, since Claude doesn't hand it on by itself.");
+  if (/\d+\.\d+\.\d+[^\\/]*[\\/]/.test(node)) say("Node runs from a folder with its version in the name. After each update of Node run this line again: until then the gate may not start.");
   const inPlace = policyText === g.policyText && !plans.length;
 
   if (args.key === undefined) {
-    if (inPlace) return "LOOKED: everything is in place already. To see the log too, run setup --check.";
+    if (inPlace && first !== undefined) return "LOOKED: everything is in place already. To see the log too, run setup --check.";
     const open = await ctx.isOpen(ctx);
     say(`Next: 1. On your phone, open ${page}/pubkey and read the 16 characters after "key_id".`);
     say(`      2. ${open === false ? "Leave Claude closed" : `Quit Claude: ${howToQuit(ctx)}`}.`);
@@ -488,6 +568,7 @@ async function putIn(ctx) {
   }
   if (args.key !== keyId(key)) stop("The key_id you typed isn't the one that this computer got from the page. Read it once more on your phone. If you typed it right, don't go on: something between this computer and your page hands out another key.");
   say("The key: the same on your phone and on this computer.");
+  if ((unread || args.rules !== undefined) && args.rules?.toLowerCase() !== word) stop(unread ? `The rules in policy.json say more than the setup's own do (above). Only if you wrote that, add this to the line:  --rules ${word}  If you didn't, don't go on, and find out what did.` : "The 12 characters behind --rules aren't those of the rules that are there. Leave --rules out, or look again without --key.");
   if (!inPlace) await mustBeClosed(ctx);
   const notClosed = await ctx.close(g.folder, ctx);
   say(notClosed ? `The gate's folder couldn't be closed to this computer's other accounts (${notClosed}), so each of them can change the gate.` : "Closed: the gate's folder, to this computer's other accounts.");
@@ -495,23 +576,23 @@ async function putIn(ctx) {
   try {
     if (policyText !== g.policyText) {
       if (old) await keepOldRules(g, old.version, inForce);
-      await writeFile(g.policyPath, policyText, old ? {} : { flag: "wx" });
+      await putInPlace(g.policyPath, policyText, WITH_A_DOT, { isNew: g.policyText === null }).catch((e) => stop(`The gate's rules (policy.json) couldn't be written (${e?.code ?? "error"}), and Claude's settings weren't changed.`));
       if ((await readRegular(g.policyPath)) !== policyText) stop("policy.json was written and reads back otherwise. Run this once more.");
-      say(`Written: the gate's rules (policy.json), version ${version}.`);
+      say(`Written: the gate's rules (policy.json), version ${plain(version)}.`);
     }
     for (const [name, entry] of Object.entries(entriesOf(files[0]))) {
       const wrong = await ctx.ask(entry, ctx);
-      if (wrong) stop(`The gate was started once, as Claude will start it (${name}), and it didn't answer as it should: ${wrong} Claude's settings weren't changed.`);
+      if (wrong) stop(`The gate was started once, as Claude will start it (${name}), and it didn't answer as it should: ${plain(wrong, 400)} Claude's settings weren't changed.`);
     }
     say("Tried: the gate starts on this computer, and says no to a step that has no yes from you.");
     if (plans.length) say(`Written: ${names.join(", ")}, in Claude's settings.${kept(await writeSettings(plans, ctx))}`);
     else say("Claude's settings have every entry already.");
   } catch (e) {
     // The entries still name the old rules, so those come back: the seats that worked before go on working.
-    if (old && policyText !== g.policyText) await writeFile(g.policyPath, inForce);
+    if (old && policyText !== g.policyText) await putInPlace(g.policyPath, inForce, WITH_A_DOT);
     throw e;
   }
-  say(`On your page, under "Policy", there have to be: version  ${version}  and members  ${rules.members.join(", ")} . If your page says something else, type these there and press "Set it".`);
+  say(`On your page, under "Policy", there have to be: version  ${plain(version)}  and members  ${rules.members.join(", ")} . If your page says something else, type these there and press "Set it".`);
   return "READY: first your page, as the line above says; then open Claude again and ask for the test step.";
 }
 
@@ -526,7 +607,7 @@ async function rulesInForce(g, entries) {
   }
   return stop(CHANGED);
 }
-const CHANGED = "The gate's rules (policy.json) aren't the ones that it was set up with: something changed them, or took them away. If that wasn't you, don't go on, and find out what did. If it was you, run setup --off and then the setup line again: it says what the rules allow now, before it takes them on.";
+const CHANGED = "The gate's rules (policy.json) aren't the ones that it was set up with: something changed them, or took them away. If that wasn't you, don't go on, and find out what did. If it was you, run setup --off, and then the setup line without --key: it says what the rules allow now.";
 
 /** What rules that are there already say beyond the setup's own, in words; a part that has none here, by its name. */
 const TOLD = ["format", "version", "members", "actions", "approval_keys", "receipt_keys", "approval_max_hours", "steps", "budgets"];
@@ -547,45 +628,77 @@ function beyondUsual(p, refereeKey, parts) {
 const KEPT = /^policy-[\w.-]{1,64}\.json$/;
 async function keepOldRules(g, version, text) {
   const copy = join(g.folder, `policy-${version.replace(/[^\w.-]/g, "_")}.json`); // a colon can't stand in a file's name on Windows
-  await writeFile(copy, text, { flag: "wx" }).catch(async (e) => {
-    if (e?.code !== "EEXIST" || (await readRegular(copy)) !== text) stop(`The old rules couldn't be kept beside the new ones (${e?.code ?? "error"}), so nothing was changed.`);
-  });
+  const couldnt = (e) => stop(`The old rules couldn't be kept beside the new ones (${e?.code ?? "error"}), so nothing was changed.`);
+  const there = await readRegular(copy).catch((e) => (e?.code === "ENOENT" ? null : couldnt(e)));
+  if (there === null) await putInPlace(copy, text, WITH_A_DOT, { isNew: true }).catch(couldnt);
+  else if (there !== text) stop(`The old rules couldn't be kept beside the new ones, since ${basename(copy)} holds others, so nothing was changed. Move that file out of the gate's folder by hand, keep it, and run this line again.`);
 }
+
+/** The gate's log as it is on the disk; "" where there is none. */
+const readLog = (stateDir) => readRegular(join(stateDir, "decisions.jsonl")).catch((e) => (e?.code === "ENOENT" ? "" : stop(`The gate's log can't be read (${e?.code ?? "error"}).`)));
+
+/** What is wrong with an entry of this gate, held against what the setup writes; or null. */
+async function entryProblem(e, seat, g, { platform, program, node, env }) {
+  const same = (a, b) => pathForm(a, platform) === pathForm(b, platform);
+  if (e.env.GATE_MEMBER !== seat) return "is set for another seat";
+  if (!Array.isArray(e.args) || e.args.length !== 1 || !same(e.args[0], program)) return "doesn't start this gate, but something else";
+  if (!same(e.env.GATE_POLICY, g.policyPath)) return "names other rules than the ones in this folder";
+  if (!/^https:\/\/[^/]+\/approvals$/.test(String(e.env.GATE_APPROVALS_URL))) return "doesn't name an approvals page's list";
+  if (steering(e).length) return STEERED(steering(e));
+  if (env.NODE_EXTRA_CA_CERTS && e.env.NODE_EXTRA_CA_CERTS !== env.NODE_EXTRA_CA_CERTS) return "doesn't name your network's own certificate file (NODE_EXTRA_CA_CERTS) as this terminal does, so the gate may not reach your page";
+  const file = (p) => stat(String(p)).then((s) => s.isFile(), () => false);
+  if (!(await file(program)) || !(await file(e.command))) return "names a program that isn't there any more";
+  return (await realpath(e.command)) === realpathSync(node) ? null : "is started by another program than the Node that runs this line";
+}
+const OURS = ["command", "args", "env", "GATE_MEMBER", "GATE_POLICY", "GATE_POLICY_SHA256", "GATE_STATE_DIR", "GATE_APPROVALS_URL"];
+
+const ANEW = "move the folder state out of the gate's folder by hand, if it is there, and keep it; then run the setup line again, with --key. A new log begins, and what you signed before counts no more.";
 
 async function check(ctx) {
   const { say, platform } = ctx;
   const g = await gateFolder(ctx);
-  const policy = policyThere(g.policyText);
-  if (!policy) stop("No gate is set up in this folder yet.");
-  say(`The gate: version ${GATE_VERSION}, in ${ctx.show(g.folder)}`);
-  say(`The gate's rules: version ${policy.version}, for ${policy.members.join(", ")}.`);
   const files = await settingsFiles(ctx);
+  const policy = policyThere(g.policyText);
+  if (!policy) stop(files.some((f) => ourEntries(f, g.stateDir, platform).length) ? `${CHANGED} Until then the gate doesn't start.` : "No gate is set up in this folder yet.");
+  say(`The gate: version ${GATE_VERSION}, in ${ctx.show(g.folder)}`);
+  say(`The gate's rules: version ${plain(policy.version)}, for ${policy.members.join(", ")}.`);
   const pages = new Set();
-  const bad = [];
-  for (const seat of policy.members) {
-    const there = files.map((f) => f.servers[ENTRY + seat]).filter((e) => isOurs(e, g.stateDir, platform));
-    if (!there.length) bad.push(`${ENTRY}${seat} isn't in Claude's settings`);
-    for (const e of there) {
-      pages.add(String(e.env.GATE_APPROVALS_URL));
+  const [bad, more] = [[], new Set()];
+  // Which of the settings files Claude reads can't be seen from here, so every one of them has to have every entry.
+  for (const f of files)
+    for (const seat of policy.members) {
+      const e = f.servers[ENTRY + seat];
+      if (!isOurs(e, g.stateDir, platform)) {
+        bad.push(`${ENTRY}${seat} isn't in Claude's settings (${f.shown})`);
+        continue;
+      }
       if (String(e.env.GATE_POLICY_SHA256).toLowerCase() !== policy.sha256) stop(`${CHANGED} Until then the gate doesn't start.`);
-      if (e.env.GATE_MEMBER !== seat) bad.push(`${ENTRY}${seat} is set for another seat`);
-      else if (!(await stat(String(e.args?.[0])).then((s) => s.isFile(), () => false)) || !(await stat(String(e.command)).then((s) => s.isFile(), () => false))) bad.push(`${ENTRY}${seat} names a program that isn't there any more`);
+      const wrong = await entryProblem(e, seat, g, ctx);
+      if (wrong) bad.push(`${ENTRY}${seat} ${wrong}`);
+      else pages.add(e.env.GATE_APPROVALS_URL);
+      for (const name of [...Object.keys(e), ...Object.keys(e.env)]) if (!OURS.includes(name)) more.add(plain(name, 40));
     }
-  }
-  if (bad.length) stop(`${bad.join("; ")}. Run the setup line again, with --key.`);
-  say(`Claude's settings: ${policy.members.map((m) => ENTRY + m).join(", ")}, each with the right rules.`);
+  if (bad.length) stop(`${[...new Set(bad)].join("; ")}. If you don't know why, find out first. Then run the setup line again, with --key.`);
+  say(`Claude's settings: ${policy.members.map((m) => ENTRY + m).join(", ")}, each with the right rules.${more.size ? ` Beside what a setup usually writes there: ${[...more].join(", ")}.` : ""}`);
   if (pages.size !== 1) stop("The entries in Claude's settings name different pages. Run setup --off, then the setup line again.");
   const page = pageAddress([...pages][0]);
-  const { key, frozen, clock } = await readPage(page, ctx);
-  if (!policy.approval_keys.includes(key)) stop(`${page} has another key now than the gate's rules name, so no approval from it counts here.`);
+  const seen = await readPage(page, ctx);
+  const { key, frozen, clock } = seen;
+  if (!policy.approval_keys.includes(key)) stop(`${page} has another key now than the gate's rules name, so no approval from it counts here. If you didn't make a new page, sign nothing there, and find out why. If you did, run the setup line again: it says how to go on.`);
   say(`Your page: ${page} answers, with the same key.${frozen ? " It is frozen now, so every gate says no until you unfreeze it." : ""}`);
-  const log = await readRegular(join(g.stateDir, "decisions.jsonl")).catch((e) => (e?.code === "ENOENT" ? "" : stop(`The gate's log can't be read (${e?.code ?? "error"}).`)));
-  const { lines, broken } = checkChain(log);
-  say(`The gate's log: ${lines.length} line${lines.length === 1 ? "" : "s"}${lines.length > 20 ? ", the last 20:" : lines.length ? ":" : ""}`);
-  for (const l of lines.slice(-20)) say(`  ${logLine(l)}`);
-  if (broken.length) stop(`The log's chain is broken at line ${broken[0]}: a line was changed or taken out by something other than the gate.`);
+  // The gate's own look at its log, the one that a chat gets: the chain, and each use of an approval held against its record.
+  const own = createGateTools({ policy, state: new GateState(g.stateDir), member: policy.members[0], now: () => ctx.now().getTime() }).find((t) => t.name === "decision_log");
+  const { lines_total: n, lines: [first] } = await own.handler({ max_lines: 1 });
+  const { lines, chain, alarms } = await own.handler({ from_line: Math.max(1, n - 19) });
+  if (n) say(`The gate's log: ${n} line${n === 1 ? "" : "s"}${n > 20 ? ", the last 20:" : ":"}`);
+  for (const l of lines) say(`  ${logLine(l)}`);
+  const wrong = [...(chain.whole ? [] : [`The log's chain is broken at line ${chain.broken_at[0]}: a line was changed or taken out by something other than the gate.`]), ...alarms];
+  for (const w of wrong) say(`  ! ${plain(w, 600)}`);
+  if (wrong.length) stop(`The gate finds something wrong with its log (above). If you don't know why, find out first. To begin anew, ${ANEW}`);
+  if (!n) stop(`This gate has no log, though the setup itself wrote its first line. If you don't know why, find out first. To begin anew, ${ANEW}`);
+  if (olderThanLog(await stillSigned(seen, ctx.now().getTime(), false), policy.version, first)) stop("Your page lists something that you signed for this gate before its log began, so the gate can't know whether it was used up. Run the setup line again, with --key: its rules get a new version, and what you signed before counts no more.");
   if (clock) stop(clock);
-  return "READY: the gate is set up, and its log is whole.";
+  return "READY: the gate is set up, and it finds nothing wrong with its log.";
 }
 
 /** One line of the log in plain words. A chat chose some of it, so only printable characters come through. */
