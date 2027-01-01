@@ -99,7 +99,7 @@ test("the line that was typed: seats with or without commas, a key in groups, an
 test("the app's settings: our entry goes in and comes out again, and every other byte stays, in every way such a file is written", () => {
   const mine = { command: "C:\\Program Files\\nodejs\\node.exe", args: ["a\\b"], env: { A: "1" } };
   const pick = (list) => list[randomBytes(1)[0] % list.length];
-  const value = (d) => pick([() => 'a "quoted" } , { ] text \\ \u00e9 \n', () => -1.5e-7, () => null, () => true, () => "", () => [], () => ({}), () => (d ? [value(d - 1), value(d - 1)] : 0), () => (d ? { [`k ${hex(2)}`]: value(d - 1), 'odd "name" {': value(d - 1) } : "x")])();
+  const value = (d) => pick([() => 'a "quoted" } , { ] text \\ \u00e9 \n', () => '5" screen', () => -1.5e-7, () => null, () => true, () => "", () => [], () => ({}), () => (d ? [value(d - 1), value(d - 1)] : 0), () => (d ? { [`k ${hex(2)}`]: value(d - 1), 'odd "name" {': value(d - 1), '7" {': value(d - 1) } : "x")])();
   for (let n = 0; n < 600; n++) {
     const servers = Object.fromEntries(Array.from({ length: n % 4 }, (_, i) => [pick([`s${i}`, `mcpServers ${i}`, `é${i}`]), { command: "x", env: { K: value(1) } }]));
     const doc = n % 5 === 0 ? { before: value(2) } : { ...(n % 2 ? { before: value(2) } : {}), mcpServers: servers, ...(n % 3 ? { after: value(2), last: { mcpServers: { inner: 1 } } } : {}) };
@@ -163,6 +163,10 @@ test("each refusal says STOP and leaves every byte as it was", async () => {
     "two names that are one to Claude": [`--page ${PAGE} --seats 1.0 1_0 --key ${idOf(page)}`, {}, /same name, or nearly/],
     "an address without https": [DO.replace("https:", "http:"), {}, /https/],
     "an address with a password in it": [DO.replace("https://", "https://a:b@"), {}, /address alone/],
+    "an address with a name alone in it": [DO.replace("https://", "https://a@"), {}, /address alone/],
+    "an address with a password alone in it": [DO.replace("https://", "https://:b@"), {}, /address alone/],
+    "an address with a question behind it": [DO.replace(PAGE, `${PAGE}/?a=1`), {}, /address alone/],
+    "an address with a place in the page behind it": [DO.replace(PAGE, `${PAGE}/#a`), {}, /address alone/],
     "an address with more behind it": [DO.replace(PAGE, `${PAGE}/admin`), {}, /address alone/],
     "a page that isn't there": [DO, { fetchImpl: async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }); } }, /ENOTFOUND/],
     "a page that answers with something else": [DO, { fetchImpl: answers({ pubkey: "<html>" }) }, /isn't the page's own/],
@@ -173,6 +177,7 @@ test("each refusal says STOP and leaves every byte as it was", async () => {
     "a gate of that name in another folder": [DO, {}, /isn't this gate's/, { [COPY]: { mcpServers: { "agent-referee-gate-builder": { command: "node", env: { GATE_STATE_DIR: "/elsewhere" } } } } }],
     "a gate of nearly that name in another folder": [DO.replace("builder", "v1.0"), {}, /entry named agent-referee-gate-v1\.0, or nearly so, that isn't this gate's/, { [COPY]: { mcpServers: { "agent-referee-gate-v1_0": { command: "node", env: { GATE_STATE_DIR: "/elsewhere" } } } } }],
     "settings that aren't JSON": [DO, {}, /isn't valid JSON/, { [COPY]: `{"mcpServers": {"other": "${SECRET}",}}` }],
+    "an old settings file that isn't JSON, beside a good one": [DO, {}, /^STOP: %LOCALAPPDATA%.Packages.Claude_x.LocalCache.Roaming.Claude.claude_desktop_config\.json isn't valid JSON/, { [COPY]: {}, "Packages/Claude_x/LocalCache/Roaming/Claude": "{,}" }],
     "settings as a list": [DO, {}, /usual form/, { [COPY]: "[]" }],
     "mcpServers as a list": [DO, {}, /usual form/, { [COPY]: { mcpServers: [] } }],
     "mcpServers twice": [DO, {}, /twice/, { [COPY]: '{"mcpServers": {}, "mcpServers": {"a": {}}}' }],
@@ -312,10 +317,13 @@ test("a new gate begins with a version under which nothing on the page was signe
       if (line === DO) assert.ok(r.text.includes(`there have to be: version  my-gate-${number}  and members  builder .`), `${what}: ${r.text}`);
     }
     assert.equal(c.rules().version, `my-gate-${number}`, what);
-    // Once it is there, what is signed for this gate changes nothing, and a frozen page doesn't either.
+    // Once it is there, what is signed for this gate changes nothing; nor does a frozen page, a day later: the log is then
+    // older than anything that still counts. Before that, what was signed before the log can't be seen, and has to be.
     const after = c.all();
     const again = await c.run(DO, { fetchImpl: answers({ approvals: { approvals: [...approvals, signed(`my-gate-${number}`, { issued_at: iso(Date.now() + 1000) })] } }) });
-    const frozen = await c.run(DO, { fetchImpl: answers({ status: 423, approvals: { frozen: true } }) });
+    const ice = { fetchImpl: answers({ status: 423, approvals: { frozen: true } }) };
+    for (const line of [LINE, DO, "--check"]) assert.match((await c.run(line, ice)).last, /^STOP: Your page is frozen, .*younger than a yes of yours can last/, what);
+    const frozen = await c.run(DO, { ...ice, now: () => new Date(Date.now() + 25 * 3_600_000) });
     assert.deepEqual([again.code, frozen.code, frozen.text.includes("It is frozen now, so every gate says no until you unfreeze it."), c.all()], [0, 0, true, after], what);
   }
 });
@@ -331,18 +339,27 @@ test("what was signed before the gate's log began counts no more, since nothing 
   const told = /Your page lists something that you signed for this gate before its log began, so the gate can't know whether it was used up\./;
   // The folder state is taken away, or its log alone. What the page lists then, and the version that comes of it.
   for (const [versions, number] of [[["my-gate-1"], 2], [["my-gate-1", "my-gate-6"], 7], [["my-gate-6"], 1], [[], 1]])
-    for (const what of ["state", "state/decisions.jsonl"]) {
+    for (const alone of [false, true]) {
       const c = computer();
       await c.run(DO);
       const given = listing(5000, ...versions);
-      renameSync(join(c.gate, what), join(c.root, "kept"));
+      if (alone) {
+        renameSync(join(c.state, "decisions.jsonl"), join(c.root, "log"));
+        const before = c.all();
+        for (const line of [LINE, DO, "--check"]) {
+          const r = await c.run(line, given);
+          assert.match(r.text, /\n {2}! The log was begun, and it is gone\.\nSTOP: The gate finds something wrong with its log \(above\)\. .*move the folder state out/, line);
+          assert.deepEqual(c.all(), before, line);
+        }
+      }
+      renameSync(c.state, join(c.root, "kept"));
       const before = c.all();
       assert.match((await c.run(DO, FROZEN)).last, /^STOP: Your page is frozen, .*a gate that is new, or has no log, has to know it/);
       const look = await c.run(LINE, given);
       assert.deepEqual([look.last, told.test(look.text), c.all()], ["LOOKED: nothing was changed.", number > 1, before], look.text);
       const r = await c.run(DO, given);
       assert.deepEqual([r.code, told.test(r.text), c.rules().version, existsSync(join(c.gate, "policy-my-gate-1.json"))], [0, number > 1, `my-gate-${number}`, number > 1], r.text);
-      assert.equal((await c.run("--check", given)).last.startsWith("READY"), what === "state", "a second start of the log is the gate's own alarm");
+      assert.match((await c.run("--check", given)).last, /^READY/);
       assert.match((await c.run(LINE, given)).last, /^LOOKED: everything is in place already/);
     }
 
@@ -358,6 +375,8 @@ test("what was signed before the gate's log began counts no more, since nothing 
   const back = await c.run("--check", used);
   assert.deepEqual([back.code, c.all()], [1, before]);
   assert.match(back.last, /^STOP: Your page lists something that you signed for this gate before its log began, .*Run the setup line again, with --key/);
+  // While the page is frozen neither the check nor the line can see that, so neither says READY.
+  for (const line of ["--check", DO]) assert.deepEqual([(await c.run(line, FROZEN)).code, c.all()], [1, before], line);
   // A run that fails once the new log is there: the old rules come back, and the next run knows it still.
   const fails = await c.run(DO, { ...used, ask: async () => "no" });
   assert.deepEqual([fails.code, c.rules().version], [1, "my-gate-1"], fails.text);
@@ -621,6 +640,25 @@ test("settings that change while the setup runs aren't written over, and of two 
   const changed = await c.run(DO, { ask: async () => (writeFileSync(second, '{"new": 1}'), null) });
   assert.match(changed.last, /^STOP: .*another program changed them just now\)\. They are as they were\.$/);
   assert.deepEqual([readFileSync(first, "latin1"), readFileSync(second, "latin1")], [was, '{"new": 1}']);
+  // The first was changed, the second can't be, and then the first can't be put back either: that is said, with the way by hand.
+  const { rename } = fsp;
+  let calls = 0;
+  try {
+    fsp.rename = async (from, to) => {
+      if (String(to).includes("claude_desktop_config.json") && ++calls > 1) throw Object.assign(new Error(), { code: "EIO" });
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+    writeFileSync(second, was);
+    const stuck = await c.run(DO);
+    assert.match(stuck.last, /^STOP: Claude's settings couldn't be written \(EIO\), and not all of them could be put back\. By hand: copy .*\.before-gate-.* over .*claude_desktop_config\.json\.$/);
+    assert.equal(Object.keys(c.json(first).mcpServers).length, 2);
+  } finally {
+    Object.assign(fsp, { rename });
+    syncBuiltinESMExports();
+  }
+  assert.equal((await c.run("--off")).code, 0);
+  assert.equal(readFileSync(first, "latin1"), was);
   const gone = await c.run(DO, { ask: async () => (unlinkSync(second), mkdirSync(second), null) });
   assert.match(gone.last, /^STOP: .*couldn't be written/);
   assert.equal(readFileSync(first, "latin1"), was);
@@ -693,7 +731,7 @@ test("--check reads it all back, the last lines of the log in plain words, and h
     ["the end cut off", () => writeFileSync(log, `${lines.slice(0, 3).join("\n")}\n`), /! 1 use of an approval has no line in the log .*\nSTOP: The gate finds something wrong/],
     ["the record of a use taken away", () => unlinkSync(use), /! The gate has no record of the approval's use in line 4: .*\nSTOP: The gate finds something wrong/],
     ["the log taken away", () => unlinkSync(log), /! 1 use of an approval has no line[^]*\nSTOP: The gate finds something wrong/],
-    ["the log emptied, and the records gone", () => (writeFileSync(log, ""), unlinkSync(use)), /answers, with the same key\.\nSTOP: This gate has no log, though the setup itself wrote its first line/],
+    ["the log emptied, and the record of the use gone", () => (writeFileSync(log, ""), unlinkSync(use)), /! The log was begun, and it is gone\.\nSTOP: The gate finds something wrong/],
     ["the whole folder gone", () => renameSync(c.state, `${c.gate}-gone`), /answers, with the same key\.\nSTOP: This gate has no log/],
   ]) {
     harm();
@@ -701,7 +739,12 @@ test("--check reads it all back, the last lines of the log in plain words, and h
     const bad = await c.run("--check", given);
     assert.match(bad.text, said, what);
     assert.match(bad.last, /move the folder state out of the gate's folder by hand, if it is there, and keep it; then run the setup line again, with --key/, what);
-    if (existsSync(c.state)) renameSync(c.state, join(c.root, `kept-${hex(4)}`));
+    if (existsSync(c.state)) {
+      // The setup line looks at the log as well, so it doesn't say READY over the same harm.
+      const before = c.all();
+      for (const line of [LINE, DO]) assert.deepEqual([(await c.run(line, given)).last, c.all()], [bad.last, before], what);
+      renameSync(c.state, join(c.root, `kept-${hex(4)}`));
+    }
     const was = c.rules().version;
     const again = await c.run(DO, given);
     assert.deepEqual([again.code, c.rules().version === was], [0, false], again.text);
@@ -739,6 +782,8 @@ test("--check holds every entry against what the setup writes, in every settings
     "something that Node loads first": [(e) => ({ ...e, env: { ...e.env, Node_Options: "--import x" } }), /builder has a setting that can load something else into the gate, or turn a check off \(Node_Options\): take it out/, true],
     "a check of the page's certificate turned off": [(e) => ({ ...e, env: { ...e.env, NODE_TLS_REJECT_UNAUTHORIZED: "0" } }), /\(NODE_TLS_REJECT_UNAUTHORIZED\)/, true],
     "a library that is loaded first": [(e) => ({ ...e, env: { ...e.env, LD_PRELOAD: "x" } }), /\(LD_PRELOAD\)/, true],
+    "a file of OpenSSL's that names a library": [(e) => ({ ...e, env: { ...e.env, OPENSSL_CONF: "x" } }), /\(OPENSSL_CONF\)/, true],
+    "a folder of ready-made code": [(e) => ({ ...e, env: { ...e.env, Node_Compile_Cache: "x" } }), /\(Node_Compile_Cache\)/, true],
   };
   for (const [what, [change, said, byHand]] of Object.entries(cases))
     for (const file of c.files) {
@@ -768,7 +813,12 @@ test("--check holds every entry against what the setup writes, in every settings
   const s = c.json(c.files[1]);
   s.mcpServers[name] = { ...s.mcpServers[name], disabled: false, env: { ...s.mcpServers[name].env, MINE: SECRET } };
   writeFileSync(c.files[1], JSON.stringify(s));
-  assert.match((await c.run("--check")).text, /each with the right rules\. Beside what a setup usually writes there: NODE_EXTRA_CA_CERTS, disabled, MINE\.\n/);
+  s.mcpServers["my gate"] = s.mcpServers[name];
+  writeFileSync(c.files[1], JSON.stringify(s));
+  const besides = await c.run("--check");
+  assert.match(besides.text, /each with the right rules\. Beside what a setup usually writes there: NODE_EXTRA_CA_CERTS, disabled, MINE, an entry named my gate\.\n/);
+  assert.match(besides.last, /^READY: .* What else stands in Claude's settings for it \(above\) wasn't looked into: leave it only if you put it there\.$/);
+  assert.match((await c.run("--check", network)).text, /there: disabled, MINE, an entry named my gate\.\n/, "the network's certificate is the setup's own where this terminal has it");
   // Claude installed anew: another place, with no gate in it.
   const late = join(c.env.LOCALAPPDATA, "Claude-Data", "claude_new");
   mkdirSync(late);
@@ -790,7 +840,7 @@ test("--off takes out this gate's entries and nothing else, and keeps the folder
   assert.deepEqual([off.code, off.last], [0, "OFF: open Claude again. From now on nothing asks for your approval here."], off.text);
   assert.equal(readFileSync(c.files[0], "latin1"), settings);
   assert.deepEqual(readdirSync(c.gate), folder);
-  assert.match((await c.run("--off")).last, /^OFF: no entry of this gate/);
+  assert.match((await c.run("--off")).last, /^OFF: no entry of this gate is in %LOCALAPPDATA%.*claude_desktop_config\.json\. If you set it up with --settings, add that here too\.$/);
   assert.equal((await c.run(DO.replace("builder", "one two three"))).code, 0, "and it can be set up again");
 });
 

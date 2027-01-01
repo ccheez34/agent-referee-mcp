@@ -30,7 +30,7 @@ const ED_D = edMod(-121665n * edInv(121666n));
 const ED_SQRT_M1 = edPow(2n, (ED_P - 1n) / 4n);
 // Environment names a step may not be given: they change what a program loads or runs (or whether it checks who it
 // talks to), or they are the gate's own.
-const STEERS = /^(path|pathext|comspec|systemroot|windir|temp|tmp|tmpdir|shell|ifs|env|bash_env|zdotdir|psmodulepath|node_options|node_path|node_tls_reject_unauthorized|ld_.*|dyld_.*|python(path|home|startup|inspect)|perl5(lib|opt|db)|perllib|ruby(opt|lib)|(jdk_|_)?java_(tool_)?options|classpath|dotnet_startup_hooks|cor(eclr)?_.*|git_.*|npm_config_.*|gate_.*|ar_step_run)$/i;
+export const STEERS = /^(path|pathext|comspec|systemroot|windir|temp|tmp|tmpdir|shell|ifs|env|bash_env|zdotdir|psmodulepath|node_options|node_path|node_compile_cache|node_tls_reject_unauthorized|openssl_.*|ld_.*|dyld_.*|python(path|home|startup|inspect)|perl5(lib|opt|db)|perllib|ruby(opt|lib)|(jdk_|_)?java_(tool_)?options|classpath|dotnet_startup_hooks|cor(eclr)?_.*|git_.*|npm_config_.*|gate_.*|ar_step_run)$/i;
 
 /** Decodes a 32-byte encoding: { point } or { problem }. */
 export function edDecode(bytes) {
