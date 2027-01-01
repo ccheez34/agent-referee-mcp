@@ -29,6 +29,12 @@ From 0.8.6. Brings agent-referee-client 0.13.2.
 - **A wallet can pay on Node 18 too.** `x402-fetch` 1.2.0 asks for a global `crypto`, which Node 18 lacks. A paid review
   stopped there with `Dynamic require of "crypto" is not supported`, before anything was paid, and still counted against
   the day's limit.
+- **The day's spending record always gives an answer.** Where a wallet pays, every copy of the server writes the day's sum
+  into one file, under a lock. On Windows that lock can answer "not permitted" for a moment while another copy is just
+  letting go of it. That was taken for a refusal, so a review that had been paid for could stay in the record as one in
+  progress. Now it is tried again for two seconds. And an old lock that couldn't be removed sent the server round in a
+  circle at full speed, for good: now each wait ends, with the file's name and what to do. After a paid review the warning
+  no longer says that nothing was charged.
 - **Tested on more Nodes, and on a Mac.** Every push runs the package's and the gate's tests on Node 18.17.0, 20 and 24 as
   well as 22, on Linux and Windows, and the gate's on a Mac. One test of the gate was out of date on Node 24, where the platform itself now refuses a made-up
   signature that Node 22 takes; the gate has refused it on every Node since 0.8.4.

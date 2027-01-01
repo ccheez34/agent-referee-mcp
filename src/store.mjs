@@ -27,21 +27,42 @@ export const CARRY_RESERVATION_MS = 3 * 60 * 60_000;
 /** A lock file older than this was left by a crashed process and is taken over. Every locked step takes milliseconds. */
 const STALE_LOCK_MS = 30_000;
 const LOCK_WAIT_MS = 15_000;
+/** What Windows answers for a moment while another program (often antivirus) has a file open, or while a file is just being
+ * removed. A folder that this program may not write to gets the same answers, for good. */
+const IN_USE = ["EPERM", "EACCES", "EBUSY"];
+/** For how long the lock may answer like that before it counts as a refusal. */
+const IN_USE_WAIT_MS = 2_000;
+/** Said of a refusal only where it is true: before a call is sent. The record is written again after a paid call. */
+const NOT_CHARGED = " Nothing was charged.";
 
 async function writeJsonAtomic(path, data) {
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-  // On Windows a rename can briefly fail while another program (often antivirus) has the file open: retry a few times.
+  // On Windows a rename can briefly fail while another program has the file open: retry a few times.
   for (let i = 0; ; i++) {
     try {
       return await rename(tmp, path);
     } catch (e) {
-      if (i >= 9 || !["EPERM", "EACCES", "EBUSY"].includes(e?.code)) {
+      if (i >= 9 || !IN_USE.includes(e?.code)) {
         await unlink(tmp).catch(() => {});
         throw e;
       }
       await sleep(25 * (i + 1));
     }
+  }
+}
+
+/** Lets go of a lock taken at `since`. Where Windows won't remove the file at once, it is tried a few times more: a lock left
+ * behind holds up every copy of the server until it is old enough to be taken over. From then on it may be another copy's
+ * lock, so it is left alone. */
+async function letGo(path, since) {
+  for (let i = 1; i <= 10 && Date.now() - since < STALE_LOCK_MS; i++) {
+    try {
+      return await unlink(path);
+    } catch (e) {
+      if (!IN_USE.includes(e?.code)) return; // it is gone already
+    }
+    await sleep(25 * i);
   }
 }
 
@@ -79,43 +100,51 @@ export class Budget {
     return run;
   }
 
-  /** Runs fn(state) under the lock file; if fn returns a state, it is saved. */
-  async _locked(fn) {
-    await mkdir(this.dir, { recursive: true });
+  /** Takes the lock file and returns its handle. Whatever stands in the way, each way round the loop sleeps and counts
+   * against the wait, so the caller always gets an answer. */
+  async _take(charged) {
     const started = Date.now();
-    let handle;
+    let inUseSince = null;
     for (;;) {
       try {
-        handle = await open(this.lockPath, "wx");
-        break;
+        return await open(this.lockPath, "wx");
       } catch (e) {
-        if (e?.code !== "EEXIST") throw e;
-        try {
-          const s = await stat(this.lockPath);
-          if (Date.now() - s.mtimeMs > STALE_LOCK_MS) {
-            await unlink(this.lockPath).catch(() => {});
-            continue;
-          }
-        } catch {
-          continue; // the lock was just released
+        if (e?.code === "EEXIST") {
+          inUseSince = null;
+          const held = await stat(this.lockPath).catch(() => null); // null: it was just released
+          if (held && Date.now() - held.mtimeMs > STALE_LOCK_MS) await unlink(this.lockPath).catch(() => {});
+        } else {
+          inUseSince ??= Date.now();
+          if (!IN_USE.includes(e?.code) || Date.now() - inUseSince > IN_USE_WAIT_MS)
+            throw new Error(`Couldn't lock ${this.lockPath} (${e?.code ?? e?.message}). Check that this program can write in that folder.${charged}`);
         }
-        if (Date.now() - started > LOCK_WAIT_MS) throw new Error(`Couldn't lock ${this.lockPath}: another copy of the server seems stuck. Nothing was charged. If no other copy is running, delete that file.`);
-        await sleep(10 + Math.random() * 30);
       }
+      if (Date.now() - started > LOCK_WAIT_MS) throw new Error(`Couldn't lock ${this.lockPath}: another copy of the server seems stuck.${charged} If no other copy is running, delete that file.`);
+      await sleep(10 + Math.random() * 30);
     }
+  }
+
+  /** Runs fn(state) under the lock file; if fn returns a state, it is saved. `charged`: what a refusal says about money. */
+  async _locked(fn, charged = NOT_CHARGED) {
+    await mkdir(this.dir, { recursive: true });
+    const handle = await this._take(charged);
+    const since = Date.now();
     try {
-      await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`);
-      await handle.close();
-      const state = await this._load();
+      try {
+        await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`);
+      } finally {
+        await handle.close(); // also when the write failed: on Windows a file isn't gone until nobody has it open
+      }
+      const state = await this._load(charged);
       const out = await fn(state);
       if (out) await writeJsonAtomic(this.path, out);
       return out ?? state;
     } finally {
-      await unlink(this.lockPath).catch(() => {});
+      await letGo(this.lockPath, since);
     }
   }
 
-  async _load() {
+  async _load(charged = NOT_CHARGED) {
     const day = this.dayOf(this.now());
     let d;
     try {
@@ -123,15 +152,15 @@ export class Budget {
     } catch (e) {
       if (e?.code === "ENOENT") return { day, spent_micro: 0, paid_calls: 0, pending: {} };
       throw new CorruptSpendFile(
-        `The spend record ${this.path} can't be read (${e?.code ?? "not valid JSON"}). To keep the daily cap safe, paid calls are paused. Nothing was charged. Check the file, or delete it to start the day's count from zero.`,
+        `The spend record ${this.path} can't be read (${e?.code ?? "not valid JSON"}). To keep the daily cap safe, paid calls are paused.${charged} Check the file, or delete it to start the day's count from zero.`,
       );
     }
     if (!d || typeof d !== "object" || !Number.isInteger(d.spent_micro))
-      throw new CorruptSpendFile(`The spend record ${this.path} has an unexpected shape. To keep the daily cap safe, paid calls are paused. Nothing was charged. Check the file, or delete it to start the day's count from zero.`);
+      throw new CorruptSpendFile(`The spend record ${this.path} has an unexpected shape. To keep the daily cap safe, paid calls are paused.${charged} Check the file, or delete it to start the day's count from zero.`);
     // Every copy sharing this record must count the same day: copies that disagree would reset each other's count.
     if (d.zone !== undefined && d.zone !== this.dayLabel)
       throw new CorruptSpendFile(
-        `The spend record ${this.path} is counted per ${d.zone} day, but this copy of the server counts per ${this.dayLabel} day. Give every copy that shares this data folder the same setting. If the owner changed it on purpose for every copy, delete that file once nothing is in progress (it holds only today's count). To keep the daily cap safe, paid calls are paused. Nothing was charged.`,
+        `The spend record ${this.path} is counted per ${d.zone} day, but this copy of the server counts per ${this.dayLabel} day. Give every copy that shares this data folder the same setting. If the owner changed it on purpose for every copy, delete that file once nothing is in progress (it holds only today's count). To keep the daily cap safe, paid calls are paused.${charged}`,
       );
     d.pending = d.pending && typeof d.pending === "object" ? d.pending : {};
     d.unconfirmed = d.unconfirmed && typeof d.unconfirmed === "object" ? d.unconfirmed : {};
@@ -214,7 +243,7 @@ export class Budget {
             }
             if (d.unconfirmed && !Object.keys(d.unconfirmed).length) delete d.unconfirmed;
             return d;
-          }),
+          }, ""), // a call was sent: what it cost isn't for this record to say
         );
       };
       return { commit: () => finish(true), release: () => finish(false) };

@@ -1,7 +1,9 @@
 // The daily spending cap, receipt storage, config and argument checks.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile, writeFile, utimes } from "node:fs/promises";
+import fsp, { readFile, readdir, unlink, writeFile, utimes } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { Budget, ReceiptStore, toMicro, usd } from "../src/store.mjs";
@@ -124,6 +126,149 @@ test("a lock left by a crashed process is taken over", async () => {
   await utimes(join(dir, "spend.lock"), old, old);
   await (await b.reserve(50_000)).commit();
   assert.equal((await b.status()).spent_micro, 50_000);
+});
+
+test("a lock that another copy holds is waited for, not taken", async () => {
+  const dir = await tempDir();
+  const lock = join(dir, "spend.lock");
+  await writeFile(lock, "another copy's\n");
+  let taken = false;
+  const reserving = new Budget({ dir, dailyLimitMicro: 1_000_000 }).reserve(50_000).then((hold) => ((taken = true), hold));
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(taken, false);
+  assert.equal(await readFile(lock, "utf8"), "another copy's\n");
+  await unlink(lock);
+  await (await reserving).commit();
+});
+
+/**
+ * Runs fn while the system answers for the lock file as `answers` say: { open: (tries, path) => an error's code, or null for
+ * what it would do by itself }, and so for unlink and stat. Returns fn's result and how often each one was asked.
+ */
+async function lockAnswers(answers, fn) {
+  const real = { ...fsp };
+  const tries = {};
+  for (const [name, answer] of Object.entries(answers)) {
+    tries[name] = 0;
+    fsp[name] = async (path, ...rest) => {
+      const code = String(path).endsWith("spend.lock") ? answer(++tries[name], String(path)) : null;
+      if (code) throw Object.assign(new Error(`${code}: not now`), { code });
+      return real[name](path, ...rest);
+    };
+  }
+  syncBuiltinESMExports();
+  try {
+    return { result: await fn(), tries };
+  } finally {
+    for (const name of Object.keys(answers)) fsp[name] = real[name];
+    syncBuiltinESMExports();
+  }
+}
+const locksIn = async (dir) => (await readdir(dir)).filter((n) => n.endsWith(".lock"));
+
+test("Windows refuses the lock's name for a moment while another copy lets go of it: that isn't a refusal", async () => {
+  for (const code of ["EPERM", "EACCES", "EBUSY"]) {
+    const b = new Budget({ dir: await tempDir(), dailyLimitMicro: 1_000_000 });
+    const { tries } = await lockAnswers({ open: (n) => (n <= 3 || n === 5 ? code : null) }, async () => (await b.reserve(50_000)).commit());
+    assert.equal(tries.open, 6, `${code}: three refusals and the reservation, one more and the spend`);
+    assert.equal((await b.status()).spent_micro, 50_000, code);
+  }
+});
+
+test("a folder that can't be written to is told as that after two seconds, and another error at once", async () => {
+  const b = new Budget({ dir: await tempDir(), dailyLimitMicro: 1_000_000 });
+  const started = Date.now();
+  const closed = await lockAnswers({ open: () => "EACCES" }, () => assert.rejects(b.reserve(50_000), /^Error: Couldn't lock .*spend\.lock \(EACCES\)\. Check that this program can write in that folder\. Nothing was charged\.$/));
+  assert.ok(Date.now() - started >= 1_900, "it had its time");
+  assert.ok(closed.tries.open > 2 && closed.tries.open < 300, `it slept between its ${closed.tries.open} tries`);
+  const full = await lockAnswers({ open: () => "ENOSPC" }, () => assert.rejects(b.reserve(50_000), /\(ENOSPC\).*Nothing was charged\.$/));
+  assert.equal(full.tries.open, 1);
+  await (await b.reserve(50_000)).commit();
+  assert.equal((await b.status()).spent_micro, 50_000, "and it goes on once the folder is open again");
+});
+
+test("a lock that can't be taken over, or can't be looked at, ends in an answer too, and only before a call does that say that nothing was charged", async () => {
+  const [dir, other] = [await tempDir(), await tempDir()];
+  const copies = [dir, dir, other].map((d) => new Budget({ dir: d, dailyLimitMicro: 1_000_000 }));
+  const hold = await copies[0].reserve(50_000);
+  await writeFile(join(dir, "spend.lock"), "12345 old\n");
+  const old = new Date(Date.now() - 60_000);
+  await utimes(join(dir, "spend.lock"), old, old);
+  await writeFile(join(other, "spend.lock"), "12345 new\n");
+  const said = (p) => p.then(() => "no refusal", (e) => e.message);
+  let removals = 0;
+  // Three copies wait at the same moment, each for the full fifteen seconds: two for the old lock, which nobody can remove,
+  // one for a new one, which nobody can look at. Whoever still waits after a minute gets another error, so nothing hangs.
+  const started = Date.now();
+  const { result, tries } = await lockAnswers({ open: () => (Date.now() - started > 60_000 ? "ENOSPC" : null), unlink: (n, path) => (path.startsWith(other) && removals++, "EBUSY"), stat: (n, path) => (path.startsWith(other) ? "EPERM" : null) }, () =>
+    Promise.all([said(hold.commit()), said(copies[1].reserve(50_000)), said(copies[2].reserve(50_000))]),
+  );
+  const [afterACall, stale, unseen] = result;
+  for (const s of [stale, unseen]) assert.match(s, /^Couldn't lock .*another copy of the server seems stuck\. Nothing was charged\. If no other copy is running, delete that file\.$/);
+  assert.match(afterACall, /^Couldn't lock .*another copy of the server seems stuck\. If no other copy is running, delete that file\.$/);
+  assert.ok(tries.open > 30 && tries.open < 6_000, `they slept between their ${tries.open} tries`);
+  assert.equal(removals, 0, "a lock that can't be looked at isn't taken for an old one");
+});
+
+test("after a call was sent, a record that can't be read doesn't say that nothing was charged", async () => {
+  const dir = await tempDir();
+  const b = new Budget({ dir, dailyLimitMicro: 1_000_000 });
+  const holds = [await b.reserve(50_000), await b.reserve(50_000), await b.reserve(50_000), await b.reserve(50_000)];
+  await lockAnswers({ open: () => "ENOSPC" }, () => assert.rejects(holds.pop().commit(), (e) => /^Couldn't lock .*\(ENOSPC\)\./.test(e.message) && !/charged/.test(e.message)));
+  for (const text of ["{not json", JSON.stringify({ day: "x" }), JSON.stringify({ day: "x", spent_micro: 0, zone: "elsewhere" })]) {
+    await writeFile(join(dir, "spend.json"), text, "utf8");
+    await assert.rejects(b.reserve(50_000), /paid calls are paused\. Nothing was charged\./, text);
+    await assert.rejects(holds.pop().commit(), (e) => /paid calls are paused\./.test(e.message) && !/charged/.test(e.message), text);
+  }
+});
+
+test("a lock that Windows won't remove at once is let go a moment later", async () => {
+  const dir = await tempDir();
+  const b = new Budget({ dir, dailyLimitMicro: 1_000_000 });
+  const { tries } = await lockAnswers({ unlink: (n) => (n <= 3 ? "EBUSY" : null) }, () => b.reserve(50_000));
+  assert.equal(tries.unlink, 4);
+  assert.deepEqual(await locksIn(dir), [], "nothing is left that would hold up the next call");
+});
+
+test("a holder that was held up for longer than a lock counts leaves the lock alone: by then it is another copy's", async () => {
+  const dir = await tempDir();
+  const clock = Date.now;
+  const heldUp = () => {
+    // Asked for the time while it holds the lock: 31 seconds went by, and another copy has taken the lock over.
+    writeFileSync(join(dir, "spend.lock"), "another copy's\n");
+    Date.now = () => clock() + 31_000;
+    return new Date(clock());
+  };
+  try {
+    await new Budget({ dir, dailyLimitMicro: 1_000_000, now: heldUp }).status();
+  } finally {
+    Date.now = clock;
+  }
+  assert.equal(await readFile(join(dir, "spend.lock"), "utf8"), "another copy's\n");
+});
+
+test("a lock whose file couldn't be written is closed and let go", async () => {
+  const dir = await tempDir();
+  const b = new Budget({ dir, dailyLimitMicro: 1_000_000 });
+  const real = fsp.open;
+  let closed = 0;
+  fsp.open = async (...args) => {
+    const handle = await real(...args);
+    const close = handle.close.bind(handle);
+    handle.writeFile = () => Promise.reject(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }));
+    handle.close = () => (closed++, close());
+    return handle;
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(b.reserve(50_000), /ENOSPC/);
+  } finally {
+    fsp.open = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(closed, 1);
+  assert.deepEqual(await locksIn(dir), []);
+  await (await b.reserve(50_000)).commit();
 });
 
 test("a cap of 0 turns paid calls off", async () => {
